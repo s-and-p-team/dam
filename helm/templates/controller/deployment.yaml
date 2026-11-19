@@ -216,6 +216,12 @@ spec:
               value: {{ .port | default 9191 | quote }}
             - name: MCP_POLICY_TIMEOUT_SECONDS
               value: {{ .timeoutSeconds | default 10 | quote }}
+            {{- $checkIds := list }}
+            {{- range (.checks | default list) }}
+            {{- $checkIds = append $checkIds .id }}
+            {{- end }}
+            - name: MCP_POLICY_CHECKS
+              value: {{ join "," $checkIds | quote }}
             {{- end }}
             {{- end }}
             - name: POD_NAME

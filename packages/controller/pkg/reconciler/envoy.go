@@ -116,6 +116,8 @@ type envoyHostChain struct {
 	RequireAddress bool
 	// UNIT_BOUNDARY_DESCRIPTION: set on every chain of an agent whose owner turned on the experimental MCP policy enforcement. A credentialed chain that is not a model-provider chain then sends each request's whole body to the install's external MCP policy service, after the platform's own ext_authz check.
 	McpPolicyEnforcement bool
+	// UNIT_BOUNDARY_DESCRIPTION: the MCP policy checks the owner turned off for this agent, sorted and joined with commas; the enforcement point names the install's other checks to the policy service.
+	McpPolicyDisabled string
 	// UNIT_BOUNDARY_DESCRIPTION: set on every chain of an agent whose owner turned on web search control. A metered chain then sends each request's whole body to the ext_authz check, which holds a model call that declares a web search tool.
 	WebSearchControl bool
 	ChainID          string
@@ -993,10 +995,18 @@ type gatewayChoices struct {
 	RequireAddress       bool
 	WebSearchControl     bool
 	McpPolicyEnforcement bool
+	McpPolicyDisabled    string
 }
 
 func gatewayChoicesOf(spec *apiv1.AgentSpec) gatewayChoices {
-	return gatewayChoices{RequireAddress: spec.RequireConnectionAddress, WebSearchControl: spec.WebSearchControl, McpPolicyEnforcement: spec.McpPolicyEnforcement}
+	disabled := slices.Clone(spec.McpPolicyDisabledChecks)
+	slices.Sort(disabled)
+	return gatewayChoices{
+		RequireAddress:       spec.RequireConnectionAddress,
+		WebSearchControl:     spec.WebSearchControl,
+		McpPolicyEnforcement: spec.McpPolicyEnforcement,
+		McpPolicyDisabled:    strings.Join(slices.Compact(disabled), ","),
+	}
 }
 
 func (g gatewayChoices) applyTo(chains []envoyHostChain) {
@@ -1004,6 +1014,7 @@ func (g gatewayChoices) applyTo(chains []envoyHostChain) {
 		chains[i].RequireAddress = g.RequireAddress
 		chains[i].WebSearchControl = g.WebSearchControl
 		chains[i].McpPolicyEnforcement = g.McpPolicyEnforcement
+		chains[i].McpPolicyDisabled = g.McpPolicyDisabled
 	}
 }
 
@@ -1107,7 +1118,7 @@ func envoyGatewayRev(cfg *config.Config, secrets []corev1.Secret, l7Hosts []stri
 		rev += "\nweb-search-control"
 	}
 	if choices.McpPolicyEnforcement {
-		rev += "\nmcp-policy-enforcement=" + mcpPolicyRenderRev + ";" + cfg.McpPolicyHost
+		rev += "\nmcp-policy-enforcement=" + mcpPolicyRenderRev + ";" + cfg.McpPolicyHost + ";" + strings.Join(mcpPolicyOnChecks(cfg.McpPolicyChecks, choices.McpPolicyDisabled), ",")
 	}
 	sum := sha256.Sum256([]byte(rev))
 	return hex.EncodeToString(sum[:8])

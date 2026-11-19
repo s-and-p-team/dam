@@ -327,6 +327,7 @@ func ownerGatewayFingerprint(members map[string]ownerGatewayMember, names []stri
 	for _, name := range names {
 		m := members[name]
 		fmt.Fprintf(h, "%q %d %q %d %q %t %t %t %q\n", name, m.slot, m.clusterIP, len(m.secrets), m.agent.Spec.L7Hosts, m.agent.Spec.RequireConnectionAddress, m.agent.Spec.WebSearchControl, m.agent.Spec.McpPolicyEnforcement, m.agent.Spec.TelemetryAttributionID)
+		fmt.Fprintf(h, "%q\n", gatewayChoicesOf(&m.agent.Spec).McpPolicyDisabled)
 		for _, secret := range m.secrets {
 			fmt.Fprintf(h, "%q %q\n", secret.Name, secret.ResourceVersion)
 		}

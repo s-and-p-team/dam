@@ -133,6 +133,8 @@ export interface ApiContext {
   e2eEnabled: boolean;
   featureModes: FeatureModes;
   telemetryBackend: boolean;
+  /* UNIT_BOUNDARY_DESCRIPTION: the checks the install's MCP policy service offers, in order (Helm controller.mcpPolicy.checks); empty when it names none. */
+  mcpPolicyChecks: { id: string; label: string; description?: string }[];
   actOnAgent: (
     target: AgentTarget,
     permission: AgentPermission,

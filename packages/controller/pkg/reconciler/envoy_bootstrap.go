@@ -47,6 +47,7 @@ type bootstrapParams struct {
 	McpPolicyHost          string
 	McpPolicyPort          int
 	McpPolicyTimeout       int
+	McpPolicyChecks        []string
 	Telemetry              bool
 	TelemetryCollectorHost string
 	TelemetryCollectorPort int
@@ -138,6 +139,7 @@ func newBootstrapParams(instanceID, attributionID string, cfg *config.Config, ch
 		McpPolicyHost:          cfg.McpPolicyHost,
 		McpPolicyPort:          cfg.McpPolicyPort,
 		McpPolicyTimeout:       cfg.McpPolicyTimeout,
+		McpPolicyChecks:        cfg.McpPolicyChecks,
 		Telemetry:              telemetry,
 		TelemetryCollectorHost: cfg.TelemetryCollectorHost,
 		TelemetryCollectorPort: cfg.TelemetryCollectorPort,
@@ -538,7 +540,7 @@ func buildChainHTTPFilters(p bootstrapParams, c envoyHostChain) []any {
 		filters = append(filters, extAuthzHTTPFilter(p))
 	}
 	if mcpPolicyEnforced(p, c) {
-		filters = append(filters, mcpPolicyHTTPFilter(p))
+		filters = append(filters, mcpPolicyHTTPFilter(p, c))
 	}
 	for _, cred := range c.Credentials {
 		sdsFile, sdsDir := p.credentialFile(cred.VolumeName, cred.SDSFileKey)
@@ -1123,7 +1125,7 @@ func mcpPolicyEnforced(p bootstrapParams, c envoyHostChain) bool {
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: a second ext_authz in HTTP mode, under its own name so the routes that turn the platform's check off never turn this one off, sending the whole request body to the install's MCP policy service as POST /check/<agent id><path>. A 2xx answer allows; any other status denies, and its status, body and x-mcp-policy-* headers reach the agent. It runs after the platform's check, so an owner's hold and deny still come first, and before credential injection, so the service never sees the real credential. It fails closed, and a body larger than it reads is refused rather than passed in part.
-func mcpPolicyHTTPFilter(p bootstrapParams) ev {
+func mcpPolicyHTTPFilter(p bootstrapParams, c envoyHostChain) ev {
 	return ev{
 		"name": "platform.mcp_policy.ext_authz",
 		"typed_config": ev{
@@ -1143,7 +1145,7 @@ func mcpPolicyHTTPFilter(p bootstrapParams) ev {
 				},
 				// The agent this gateway serves, set by the controller as the first path segment
 				// of every check: the agent's own path only follows it, so it cannot name another.
-				"path_prefix": "/check/" + p.InstanceID,
+				"path_prefix": "/check/" + p.InstanceID + "/" + mcpPolicyChecksSegment(p.McpPolicyChecks, c.McpPolicyDisabled),
 				"authorization_request": ev{
 					"allowed_headers": ev{"patterns": []any{
 						ev{"exact": "content-type", "ignore_case": true},
@@ -1163,7 +1165,27 @@ func mcpPolicyHTTPFilter(p bootstrapParams) ev {
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: the revision of how the MCP policy enforcement point is rendered. It is part of the gateway revision of every agent with the setting on, so a change to the rendering rolls exactly those gateways, which read their bootstrap only at start. Bump it with any change to mcpPolicyHTTPFilter or mcpPolicyCluster.
-const mcpPolicyRenderRev = "2"
+const mcpPolicyRenderRev = "3"
+
+// UNIT_BOUNDARY_DESCRIPTION: the install's checks that apply to an agent: every check it offers, in order, but the ones the owner turned off.
+func mcpPolicyOnChecks(offered []string, disabled string) []string {
+	off := strings.Split(disabled, ",")
+	var on []string
+	for _, id := range offered {
+		if !slices.Contains(off, id) {
+			on = append(on, id)
+		}
+	}
+	return on
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: the path segment that names the applying checks to the policy service, `none` when the owner turned every one off; the controller writes it, after the agent id, so the agent cannot change it.
+func mcpPolicyChecksSegment(offered []string, disabled string) string {
+	if on := mcpPolicyOnChecks(offered, disabled); len(on) > 0 {
+		return strings.Join(on, ",")
+	}
+	return "none"
+}
 
 // UNIT_BOUNDARY_DESCRIPTION: the most of a request body the MCP policy enforcement reads; an MCP tool call is small, and a larger body is answered 413 rather than read in part.
 const mcpPolicyBodyLimitBytes = 4 << 20

@@ -61,7 +61,10 @@ const (
 	// Agent gen 23: mcpPolicyEnforcement added to AgentSpec (experimental) — the
 	// agent's gateway sends credentialed non-model request bodies to an
 	// external MCP policy service; an older CRD would prune it.
-	AgentSchemaGeneration = 23
+	// Agent gen 24: mcpPolicyDisabledChecks added to AgentSpec (experimental) —
+	// the install's MCP policy checks an owner turned off for an agent; an
+	// older CRD would prune it.
+	AgentSchemaGeneration = 24
 	// UserBudget gen 1: per-user concurrent-compute ceiling (#1900).
 	// Ceilings must be positive quantities; owner must be name-constructible
 	// (DNS-1123, ≤246 chars) so `budget-<owner>` is a legal object name.

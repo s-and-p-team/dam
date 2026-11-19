@@ -137,6 +137,13 @@ export interface AgentSpecCR {
    */
   linkFrom?: string;
   /**
+   * McpPolicyDisabledChecks (experimental) names the install's MCP policy
+   * checks (Helm controller.mcpPolicy.checks) the owner turned off for this
+   * agent. Every other check the install offers applies; the gateway names
+   * the checks that apply on each request it sends the policy service.
+   */
+  mcpPolicyDisabledChecks?: string[];
+  /**
    * McpPolicyEnforcement (experimental) makes the agent's gateway send the whole
    * body of every request on a credentialed, non-model chain — an MCP
    * server's JSON-RPC among them — to the install's external MCP policy

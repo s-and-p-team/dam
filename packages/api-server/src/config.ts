@@ -305,6 +305,27 @@ const configSchema = z.object({
   vmPoolMemory: z.string().default(""),
   vmMachineCpus: z.coerce.number().int().nonnegative().default(0),
   featureModes: featureModesSchema,
+  // UNIT_BOUNDARY_DESCRIPTION: the checks the install's MCP policy service offers, as the chart lists them; a value that is not a list of {id, label} starts nothing rather than guessing.
+  mcpPolicyChecks: z
+    .string()
+    .default("[]")
+    .transform((raw, ctx) => {
+      try {
+        return JSON.parse(raw) as unknown;
+      } catch {
+        ctx.addIssue({ code: "custom", message: "MCP_POLICY_CHECKS_JSON must be a JSON list" });
+        return z.NEVER;
+      }
+    })
+    .pipe(
+      z.array(
+        z.object({
+          id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/),
+          label: z.string().min(1),
+          description: z.string().optional(),
+        }),
+      ),
+    ),
   curveBenderDeployment: curveBenderDeploymentSchema,
   activityTrackingEnabled: z.coerce.boolean().default(false),
   activityHmacKey: z.string().min(1, "ACTIVITY_HMAC_KEY must be set"),
@@ -526,6 +547,7 @@ export function loadConfig(): Config {
     vmPoolStorage: process.env.VM_POOL_STORAGE,
     vmPoolMemory: process.env.VM_POOL_MEMORY,
     vmMachineCpus: process.env.VM_MACHINE_CPUS,
+    mcpPolicyChecks: process.env.MCP_POLICY_CHECKS_JSON,
     featureModes: {
       named: process.env.FEATURE_MODES,
       fallback: process.env.FEATURE_DEFAULT_MODE,

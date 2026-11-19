@@ -21,6 +21,9 @@ function toMemoryMi(v: string): number {
     : Number(v.slice(0, -2));
 }
 
+/* UNIT_BOUNDARY_DESCRIPTION: an id of a check the install's MCP policy service offers (Helm controller.mcpPolicy.checks): a short lowercase name the controller writes into a request path. */
+export const mcpPolicyCheckIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/);
+
 export const storageQuantitySchema = z
   .string()
   .regex(/^\d+(Mi|Gi)$/, "storage must look like '512Mi' or '10Gi'")
@@ -124,6 +127,7 @@ export const agentPatchSchema = z.object({
   whisper: z.boolean().optional(),
   webSearchControl: z.boolean().optional(),
   mcpPolicyEnforcement: z.boolean().optional(),
+  mcpPolicyDisabledChecks: z.array(mcpPolicyCheckIdSchema).max(16).optional(),
 });
 
 export const agentUpdateInputSchema = agentPatchSchema.pick({
@@ -156,6 +160,12 @@ export const agentSetWhisperInputSchema = z.object({
 export const agentSetWebSearchControlInputSchema = z.object({
   id: z.string().min(1),
   webSearchControl: z.boolean(),
+});
+
+/* UNIT_BOUNDARY_DESCRIPTION: the checks an owner turns off for one agent, by the ids the install's policy service offers. */
+export const agentSetMcpPolicyChecksInputSchema = z.object({
+  id: z.string().min(1),
+  mcpPolicyDisabledChecks: z.array(mcpPolicyCheckIdSchema).max(16),
 });
 
 export const agentSetMcpPolicyEnforcementInputSchema = z.object({

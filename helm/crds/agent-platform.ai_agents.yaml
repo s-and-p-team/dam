@@ -4,7 +4,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    agent-platform.ai/crd-schema-generation: "23"
+    agent-platform.ai/crd-schema-generation: "24"
     controller-gen.kubebuilder.io/version: v0.23.0
     helm.sh/resource-policy: keep
   name: agents.agent-platform.ai
@@ -223,6 +223,15 @@ spec:
                 x-kubernetes-validations:
                 - message: linkFrom cannot change
                   rule: self == oldSelf
+              mcpPolicyDisabledChecks:
+                description: |-
+                  McpPolicyDisabledChecks (experimental) names the install's MCP policy
+                  checks (Helm controller.mcpPolicy.checks) the owner turned off for this
+                  agent. Every other check the install offers applies; the gateway names
+                  the checks that apply on each request it sends the policy service.
+                items:
+                  type: string
+                type: array
               mcpPolicyEnforcement:
                 description: |-
                   McpPolicyEnforcement (experimental) makes the agent's gateway send the whole

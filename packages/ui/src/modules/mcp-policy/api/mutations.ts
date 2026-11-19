@@ -12,3 +12,13 @@ export function useSetMcpPolicyEnforcement() {
     },
   });
 }
+
+export function useSetMcpPolicyChecks() {
+  return useMutation({
+    ...trpc.agents.setMcpPolicyChecks.mutationOptions(),
+    meta: {
+      invalidates: [agentsKeys.listWithChannels()],
+      errorToast: "Couldn't change the policy checks",
+    },
+  });
+}

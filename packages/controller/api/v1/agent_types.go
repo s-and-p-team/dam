@@ -192,6 +192,12 @@ type AgentSpec struct {
 	// configured, the gateway renders no such check.
 	// +optional
 	McpPolicyEnforcement bool `json:"mcpPolicyEnforcement,omitempty"`
+	// McpPolicyDisabledChecks (experimental) names the install's MCP policy
+	// checks (Helm controller.mcpPolicy.checks) the owner turned off for this
+	// agent. Every other check the install offers applies; the gateway names
+	// the checks that apply on each request it sends the policy service.
+	// +optional
+	McpPolicyDisabledChecks []string `json:"mcpPolicyDisabledChecks,omitempty"`
 }
 
 // Backend is a discriminated union selecting the agent's isolation substrate
@@ -489,7 +495,7 @@ type ResourceSpec struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Namespaced,shortName=agt
 // +kubebuilder:metadata:annotations=helm.sh/resource-policy=keep
-// +kubebuilder:metadata:annotations=agent-platform.ai/crd-schema-generation=23
+// +kubebuilder:metadata:annotations=agent-platform.ai/crd-schema-generation=24
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
 // +kubebuilder:printcolumn:name="Image",type=string,JSONPath=`.spec.image`,priority=1
