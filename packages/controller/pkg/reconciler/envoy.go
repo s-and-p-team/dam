@@ -114,6 +114,8 @@ type envoyPathRewrite struct {
 
 type envoyHostChain struct {
 	RequireAddress bool
+	// UNIT_BOUNDARY_DESCRIPTION: set on every chain of an agent whose owner turned on the experimental MCP policy enforcement. A credentialed chain that is not a model-provider chain then sends each request's whole body to the install's external MCP policy service, after the platform's own ext_authz check.
+	McpPolicyEnforcement bool
 	// UNIT_BOUNDARY_DESCRIPTION: set on every chain of an agent whose owner turned on web search control. A metered chain then sends each request's whole body to the ext_authz check, which holds a model call that declares a web search tool.
 	WebSearchControl bool
 	ChainID          string
@@ -988,18 +990,20 @@ func newEnvoyOTelView(instanceName string, cfg *config.Config) envoyOTelView {
 
 // UNIT_BOUNDARY_DESCRIPTION: the owner's per-agent choices that change what the agent's gateway renders, so each one also moves the gateway's revision and rolls it.
 type gatewayChoices struct {
-	RequireAddress   bool
-	WebSearchControl bool
+	RequireAddress       bool
+	WebSearchControl     bool
+	McpPolicyEnforcement bool
 }
 
 func gatewayChoicesOf(spec *apiv1.AgentSpec) gatewayChoices {
-	return gatewayChoices{RequireAddress: spec.RequireConnectionAddress, WebSearchControl: spec.WebSearchControl}
+	return gatewayChoices{RequireAddress: spec.RequireConnectionAddress, WebSearchControl: spec.WebSearchControl, McpPolicyEnforcement: spec.McpPolicyEnforcement}
 }
 
 func (g gatewayChoices) applyTo(chains []envoyHostChain) {
 	for i := range chains {
 		chains[i].RequireAddress = g.RequireAddress
 		chains[i].WebSearchControl = g.WebSearchControl
+		chains[i].McpPolicyEnforcement = g.McpPolicyEnforcement
 	}
 }
 
@@ -1101,6 +1105,9 @@ func envoyGatewayRev(cfg *config.Config, secrets []corev1.Secret, l7Hosts []stri
 	}
 	if choices.WebSearchControl {
 		rev += "\nweb-search-control"
+	}
+	if choices.McpPolicyEnforcement {
+		rev += "\nmcp-policy-enforcement=" + mcpPolicyRenderRev + ";" + cfg.McpPolicyHost
 	}
 	sum := sha256.Sum256([]byte(rev))
 	return hex.EncodeToString(sum[:8])

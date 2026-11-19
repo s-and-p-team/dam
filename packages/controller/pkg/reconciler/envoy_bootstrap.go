@@ -44,6 +44,9 @@ type bootstrapParams struct {
 	ExtAuthzHost           string
 	ExtAuthzPort           int
 	ExtAuthzTimeoutSeconds int
+	McpPolicyHost          string
+	McpPolicyPort          int
+	McpPolicyTimeout       int
 	Telemetry              bool
 	TelemetryCollectorHost string
 	TelemetryCollectorPort int
@@ -132,6 +135,9 @@ func newBootstrapParams(instanceID, attributionID string, cfg *config.Config, ch
 		ExtAuthzHost:           cfg.ExtAuthzHostFor(instanceID),
 		ExtAuthzPort:           cfg.ExtAuthzPort,
 		ExtAuthzTimeoutSeconds: extAuthzTimeoutSeconds,
+		McpPolicyHost:          cfg.McpPolicyHost,
+		McpPolicyPort:          cfg.McpPolicyPort,
+		McpPolicyTimeout:       cfg.McpPolicyTimeout,
 		Telemetry:              telemetry,
 		TelemetryCollectorHost: cfg.TelemetryCollectorHost,
 		TelemetryCollectorPort: cfg.TelemetryCollectorPort,
@@ -530,6 +536,9 @@ func buildChainHTTPFilters(p bootstrapParams, c envoyHostChain) []any {
 		filters = append(filters, spendMeterHTTPFilter(p, c), extAuthz)
 	} else {
 		filters = append(filters, extAuthzHTTPFilter(p))
+	}
+	if mcpPolicyEnforced(p, c) {
+		filters = append(filters, mcpPolicyHTTPFilter(p))
 	}
 	for _, cred := range c.Credentials {
 		sdsFile, sdsDir := p.credentialFile(cred.VolumeName, cred.SDSFileKey)
@@ -1084,6 +1093,9 @@ func buildClusters(p bootstrapParams) []any {
 	}
 	clusters = append(clusters, agentKeyClusters(p)...)
 	clusters = append(clusters, extAuthzCluster(p))
+	if slices.ContainsFunc(p.Chains, func(c envoyHostChain) bool { return mcpPolicyEnforced(p, c) }) {
+		clusters = append(clusters, mcpPolicyCluster(p))
+	}
 	if p.OTel.Collector {
 		clusters = append(clusters, buildOTelExportCluster(p))
 	}
@@ -1102,6 +1114,68 @@ func internalListenerCluster(name string) ev {
 				}},
 			},
 		},
+	}
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: the experimental MCP policy enforcement runs on a chain of an agent with mcpPolicyEnforcement, when the install names a policy service, and only on a credentialed chain that is not a model-provider chain: an MCP server's chain is one, and model calls keep their own body rule (web search control).
+func mcpPolicyEnforced(p bootstrapParams, c envoyHostChain) bool {
+	return c.McpPolicyEnforcement && p.McpPolicyHost != "" && c.Credentialed() && !c.Metered()
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: a second ext_authz in HTTP mode, under its own name so the routes that turn the platform's check off never turn this one off, sending the whole request body to the install's MCP policy service as POST /check/<agent id><path>. A 2xx answer allows; any other status denies, and its status, body and x-mcp-policy-* headers reach the agent. It runs after the platform's check, so an owner's hold and deny still come first, and before credential injection, so the service never sees the real credential. It fails closed, and a body larger than it reads is refused rather than passed in part.
+func mcpPolicyHTTPFilter(p bootstrapParams) ev {
+	return ev{
+		"name": "platform.mcp_policy.ext_authz",
+		"typed_config": ev{
+			"@type":                 "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",
+			"transport_api_version": "V3",
+			"failure_mode_allow":    false,
+			"with_request_body": ev{
+				"max_request_bytes":     mcpPolicyBodyLimitBytes,
+				"allow_partial_message": false,
+				"pack_as_bytes":         true,
+			},
+			"http_service": ev{
+				"server_uri": ev{
+					"uri":     fmt.Sprintf("http://%s:%d", p.McpPolicyHost, p.McpPolicyPort),
+					"cluster": p.named("mcp_policy_cluster"),
+					"timeout": fmt.Sprintf("%ds", p.McpPolicyTimeout),
+				},
+				// The agent this gateway serves, set by the controller as the first path segment
+				// of every check: the agent's own path only follows it, so it cannot name another.
+				"path_prefix": "/check/" + p.InstanceID,
+				"authorization_request": ev{
+					"allowed_headers": ev{"patterns": []any{
+						ev{"exact": "content-type", "ignore_case": true},
+						ev{"exact": "mcp-session-id", "ignore_case": true},
+						ev{"exact": "x-platform-conn", "ignore_case": true},
+					}},
+				},
+				"authorization_response": ev{
+					"allowed_client_headers": ev{"patterns": []any{
+						ev{"exact": "content-type", "ignore_case": true},
+						ev{"prefix": "x-mcp-policy-", "ignore_case": true},
+					}},
+				},
+			},
+		},
+	}
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: the revision of how the MCP policy enforcement point is rendered. It is part of the gateway revision of every agent with the setting on, so a change to the rendering rolls exactly those gateways, which read their bootstrap only at start. Bump it with any change to mcpPolicyHTTPFilter or mcpPolicyCluster.
+const mcpPolicyRenderRev = "2"
+
+// UNIT_BOUNDARY_DESCRIPTION: the most of a request body the MCP policy enforcement reads; an MCP tool call is small, and a larger body is answered 413 rather than read in part.
+const mcpPolicyBodyLimitBytes = 4 << 20
+
+func mcpPolicyCluster(p bootstrapParams) ev {
+	name := p.named("mcp_policy_cluster")
+	return ev{
+		"name":            name,
+		"connect_timeout": "1s",
+		"type":            "STRICT_DNS",
+		"lb_policy":       "ROUND_ROBIN",
+		"load_assignment": socketLoadAssignment(name, p.McpPolicyHost, p.McpPolicyPort),
 	}
 }
 

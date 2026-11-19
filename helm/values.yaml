@@ -2051,6 +2051,18 @@ controller:
   # with --set-file, e.g.
   # `--set-file controller.gatewayUpstreamExtraCAs=proxy-ca.crt`.
   gatewayUpstreamExtraCAs: ""
+  # -- Experimental MCP policy enforcement. An install that names a policy service
+  # here lets an owner turn on `mcpPolicyEnforcement` for an agent (behind the
+  # `mcp-policy-enforcement` feature): its gateway then sends the whole body of each
+  # request on a credentialed, non-model chain (an MCP server's, for one) to
+  # this HTTP ext_authz service (POST /check/<agent id><path>, 2xx allows), after the platform's own check and before the
+  # credential is injected. The service answers allow or deny and fails
+  # closed. The gateway must be able to reach it: add it to
+  # `gatewayEgress.peers`. Empty host: no check is rendered anywhere.
+  mcpPolicy:
+    host: ""
+    port: 9191
+    timeoutSeconds: 10
   # -- Where each agent gateway may send traffic. The controller renders a
   # per-agent egress NetworkPolicy so an approved hostname that resolves to a
   # private address (an owner's DNS record, or DNS rebinding after approval)

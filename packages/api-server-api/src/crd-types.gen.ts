@@ -137,6 +137,16 @@ export interface AgentSpecCR {
    */
   linkFrom?: string;
   /**
+   * McpPolicyEnforcement (experimental) makes the agent's gateway send the whole
+   * body of every request on a credentialed, non-model chain — an MCP
+   * server's JSON-RPC among them — to the install's external MCP policy
+   * service, after the platform's own ext_authz check. The service reads the
+   * tool call and answers allow or deny. A body larger than the gateway
+   * reads is refused rather than passed. Off, or with no policy service
+   * configured, the gateway renders no such check.
+   */
+  mcpPolicyEnforcement?: boolean;
+  /**
    * Mounts declares the agent's volumes; a persisted mount becomes a PVC.
    *
    * Items: Mount declares a volume mounted into the agent container.

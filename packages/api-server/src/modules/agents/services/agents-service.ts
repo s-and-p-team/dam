@@ -1874,6 +1874,8 @@ export function createAgentsService(deps: {
         patch.whispersOff = input.whisper ? null : true;
       if (input.webSearchControl !== undefined)
         patch.webSearchControl = input.webSearchControl || null;
+      if (input.mcpPolicyEnforcement !== undefined)
+        patch.mcpPolicyEnforcement = input.mcpPolicyEnforcement || null;
       const infra =
         Object.keys(patch).length > 0
           ? await deps.repo.updateSpec(input.id, deps.owner, patch)
@@ -1906,7 +1908,8 @@ export function createAgentsService(deps: {
         input.secretRef !== undefined ||
         input.requireConnectionAddress !== undefined ||
         input.whisper !== undefined ||
-        input.webSearchControl !== undefined
+        input.webSearchControl !== undefined ||
+        input.mcpPolicyEnforcement !== undefined
       ) {
         securityLog("info", "agent.update", {
           category: "resource",
@@ -1919,6 +1922,9 @@ export function createAgentsService(deps: {
             ...(input.whisper !== undefined ? { whisper: input.whisper } : {}),
             ...(input.webSearchControl !== undefined
               ? { webSearchControl: input.webSearchControl }
+              : {}),
+            ...(input.mcpPolicyEnforcement !== undefined
+              ? { mcpPolicyEnforcement: input.mcpPolicyEnforcement }
               : {}),
             ...(input.requireConnectionAddress !== undefined
               ? { requireConnectionAddress: input.requireConnectionAddress }

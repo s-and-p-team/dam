@@ -270,6 +270,8 @@ export function createControlAgentsRepository(
       values.requireConnectionAddress = patch.requireConnectionAddress === true;
     if (patch.webSearchControl !== undefined)
       values.webSearchControl = patch.webSearchControl === true;
+    if (patch.mcpPolicyEnforcement !== undefined)
+      values.mcpPolicyEnforcement = patch.mcpPolicyEnforcement === true;
     if (patch.nestedVirtualization !== undefined)
       values.nestedVirtualization = patch.nestedVirtualization === true;
     if (patch.storageSize !== undefined)

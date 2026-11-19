@@ -183,6 +183,15 @@ type AgentSpec struct {
 	// refused rather than passed. Off, the gateway reads no body.
 	// +optional
 	WebSearchControl bool `json:"webSearchControl,omitempty"`
+	// McpPolicyEnforcement (experimental) makes the agent's gateway send the whole
+	// body of every request on a credentialed, non-model chain — an MCP
+	// server's JSON-RPC among them — to the install's external MCP policy
+	// service, after the platform's own ext_authz check. The service reads the
+	// tool call and answers allow or deny. A body larger than the gateway
+	// reads is refused rather than passed. Off, or with no policy service
+	// configured, the gateway renders no such check.
+	// +optional
+	McpPolicyEnforcement bool `json:"mcpPolicyEnforcement,omitempty"`
 }
 
 // Backend is a discriminated union selecting the agent's isolation substrate
@@ -480,7 +489,7 @@ type ResourceSpec struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Namespaced,shortName=agt
 // +kubebuilder:metadata:annotations=helm.sh/resource-policy=keep
-// +kubebuilder:metadata:annotations=agent-platform.ai/crd-schema-generation=22
+// +kubebuilder:metadata:annotations=agent-platform.ai/crd-schema-generation=23
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
 // +kubebuilder:printcolumn:name="Image",type=string,JSONPath=`.spec.image`,priority=1

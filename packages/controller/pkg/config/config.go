@@ -58,6 +58,10 @@ type Config struct {
 	// UNIT_BOUNDARY_DESCRIPTION: the install's environments domain, empty when it serves no Environments, and the api-server's public port, where its Environment gate answers; an agent's gateway sends that domain there with the Agent's key.
 	EnvironmentsDomain string
 	APIServerPort      int
+	// UNIT_BOUNDARY_DESCRIPTION: the install's external MCP policy service (experimental), an HTTP ext_authz server; an agent with mcpPolicyEnforcement sends its credentialed non-model request bodies there. Empty host: no such service, and no gateway renders the check. The timeout is in seconds.
+	McpPolicyHost    string
+	McpPolicyPort    int
+	McpPolicyTimeout int
 
 	GatewayUpstreamTrustBundle string
 	ExtraTrustedCAs            string
@@ -273,6 +277,9 @@ func LoadFromEnv() (*Config, error) {
 	cfg.VMRunnerCAIssuer = envOrDefault("VM_RUNNER_CA_ISSUER", "platform-vm-runner-ca-issuer")
 	cfg.ExtAuthzPort = envOrDefaultInt("EXT_AUTHZ_PORT", 4002)
 	cfg.ExtAuthzHoldSeconds = envOrDefaultInt("EXT_AUTHZ_HOLD_SECONDS", 1800)
+	cfg.McpPolicyHost = os.Getenv("MCP_POLICY_HOST")
+	cfg.McpPolicyPort = envOrDefaultInt("MCP_POLICY_PORT", 9191)
+	cfg.McpPolicyTimeout = envOrDefaultInt("MCP_POLICY_TIMEOUT_SECONDS", 10)
 	cfg.IstioTrustDomain = envOrDefault("PLATFORM_ISTIO_TRUST_DOMAIN", "cluster.local")
 	cfg.IstioWaypointName = envOrDefault("PLATFORM_ISTIO_WAYPOINT_NAME", "apiserver-waypoint")
 	probeSNAT, err := hostProbeSNAT(os.Getenv("PLATFORM_ISTIO_HOST_PROBE_SNAT"))

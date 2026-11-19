@@ -205,6 +205,19 @@ spec:
               value: {{ .Values.apiServer.extAuthzPort | quote }}
             - name: EXT_AUTHZ_HOLD_SECONDS
               value: {{ .Values.apiServer.approvalHoldSeconds | quote }}
+            {{- with .Values.controller.mcpPolicy }}
+            {{- if .host }}
+            # Experimental MCP policy enforcement: the external HTTP ext_authz
+            # service an agent with mcpPolicyEnforcement sends its credentialed
+            # non-model request bodies to.
+            - name: MCP_POLICY_HOST
+              value: {{ .host | quote }}
+            - name: MCP_POLICY_PORT
+              value: {{ .port | default 9191 | quote }}
+            - name: MCP_POLICY_TIMEOUT_SECONDS
+              value: {{ .timeoutSeconds | default 10 | quote }}
+            {{- end }}
+            {{- end }}
             - name: POD_NAME
               valueFrom:
                 fieldRef:

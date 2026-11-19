@@ -8,6 +8,7 @@ import type { DialogSlice } from "../platform/store/dialog.js";
 import { fetchEgressRulesForAgent } from "./api/queries.js";
 import {
   AGENT_KEEPS_RUNNING,
+  describeMcpPolicyEnforcementRestart,
   describeWebSearchControlRestart,
   GATEWAY_RESTART_TITLE,
 } from "./gateway-restart-copy.js";
@@ -80,6 +81,21 @@ export function describeGatewayRestart(impact: StagedGatewayRestart): string {
     return `Network access ${timing}. ${AGENT_KEEPS_RUNNING}`;
   }
   return `Network access ${timing} to ${joinClauses(clauses)}. ${AGENT_KEEPS_RUNNING}`;
+}
+
+export async function confirmMcpPolicyEnforcementRestart(
+  showConfirm: ShowConfirm,
+  on: boolean,
+): Promise<boolean> {
+  try {
+    return await showConfirm(
+      describeMcpPolicyEnforcementRestart(on),
+      GATEWAY_RESTART_TITLE,
+      { confirmLabel: on ? "Turn on & restart" : "Turn off & restart" },
+    );
+  } catch {
+    return false;
+  }
 }
 
 export async function confirmWebSearchControlRestart(

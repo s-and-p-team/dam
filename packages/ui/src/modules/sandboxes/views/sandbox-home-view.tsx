@@ -28,6 +28,7 @@ import { routeToPath, type SandboxSection } from "../../platform/lib/routes.js";
 import { useProcesses } from "../../processes/api/queries.js";
 import { useApplyPendingRestartWithConfirm } from "../../processes/components/pending-restart-banner.js";
 import { SchedulesPanel } from "../../schedules/components/schedules-panel.js";
+import { McpPolicyEnforcementCard } from "../../mcp-policy/components/mcp-policy-enforcement-card.js";
 import { WebSearchControlCard } from "../../web-search/components/web-search-control-card.js";
 import {
   AgentDescriptionSection,
@@ -155,6 +156,7 @@ function AgentHome({ agent }: { agent: AgentView }) {
             <>
               <AgentEgressEditor agentId={agent.id} header={header} />
               <WebSearchControlCard agent={agent} />
+              <McpPolicyEnforcementCard agent={agent} />
             </>
           ) : section === "environment" ? (
             <EnvTab agent={agent} header={header} />

@@ -58,7 +58,10 @@ const (
 	// Agent gen 22: webSearchControl added to AgentSpec — the agent's gateway
 	// reads model-provider request bodies so a web search can be held for
 	// approval (#4311); an older CRD would prune it.
-	AgentSchemaGeneration = 22
+	// Agent gen 23: mcpPolicyEnforcement added to AgentSpec (experimental) — the
+	// agent's gateway sends credentialed non-model request bodies to an
+	// external MCP policy service; an older CRD would prune it.
+	AgentSchemaGeneration = 23
 	// UserBudget gen 1: per-user concurrent-compute ceiling (#1900).
 	// Ceilings must be positive quantities; owner must be name-constructible
 	// (DNS-1123, ≤246 chars) so `budget-<owner>` is a legal object name.

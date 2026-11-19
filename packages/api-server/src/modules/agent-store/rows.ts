@@ -533,6 +533,7 @@ export function rowsFromResource(
         nestedVirtualization: nestedVirtualizationOf(spec),
         requireConnectionAddress: spec.requireConnectionAddress === true,
         webSearchControl: spec.webSearchControl === true,
+        mcpPolicyEnforcement: spec.mcpPolicyEnforcement === true,
         telemetryAttributionId: nullable(spec.telemetryAttributionId),
         cpuLimit,
         memoryLimit,
@@ -704,6 +705,8 @@ export function resourceFromRows(
     spec.requireConnectionAddress = agent.requireConnectionAddress;
   if (agent.webSearchControl || complete)
     spec.webSearchControl = agent.webSearchControl;
+  if (agent.mcpPolicyEnforcement || complete)
+    spec.mcpPolicyEnforcement = agent.mcpPolicyEnforcement;
   putSpec("telemetryAttributionId", agent.telemetryAttributionId);
   putSpec("environmentOf", agent.environmentOf);
   putSpec("linkFrom", agent.linkFrom);

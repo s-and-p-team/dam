@@ -13,6 +13,7 @@ export const featureIdSchema = z.enum([
   "chat-network-approvals",
   "one-time-tasks",
   "security-check",
+  "mcp-policy-enforcement",
 ]);
 
 export const featureModeSchema = z.enum(["off", "experimental", "on"]);

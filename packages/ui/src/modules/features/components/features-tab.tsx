@@ -90,6 +90,12 @@ const FEATURE_ROWS: FeatureRow[] = [
     description:
       "Create a schedule that runs once, at a set time or right away, in a session of its own, and edit one before it runs.",
   },
+  {
+    id: "mcp-policy-enforcement",
+    label: "MCP policy enforcement",
+    description:
+      "Offer a switch in an agent's Network settings that sends each MCP tool call to your install's policy service, which allows or denies it. Needs an install that names a policy service.",
+  },
 ];
 
 function FeatureRowCard({

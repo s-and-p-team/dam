@@ -3,6 +3,10 @@ export const GATEWAY_RESTART_TITLE = "Restart network access?";
 export const AGENT_KEEPS_RUNNING =
   "The agent keeps running — its outbound requests are briefly interrupted.";
 
+export function describeMcpPolicyEnforcementRestart(on: boolean): string {
+  return `Network access restarts (~5–15s) to ${on ? "start" : "stop"} sending the agent's MCP tool calls to the policy service. ${AGENT_KEEPS_RUNNING}`;
+}
+
 export function describeWebSearchControlRestart(
   on: boolean,
   storedRuleLabel?: string,
