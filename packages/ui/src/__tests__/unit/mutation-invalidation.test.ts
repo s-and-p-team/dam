@@ -39,3 +39,29 @@ it("settles a mutation only after its invalidated queries refetch", async () => 
   expect(queryClient.getQueryData(key)).toBe("new");
   unsubscribe();
 });
+
+// TEST_SCENARIO: a mutation with an onSuccess of its own (the feature switch has one) still refetches what its meta.invalidates names: the refetch must not live in the default mutation options, which a mutation's own onSuccess replaces.
+it("refetches meta.invalidates even when the mutation has its own onSuccess", async () => {
+  vi.stubGlobal("window", new EventTarget());
+  const { queryClient } = await import("../../query-client.js");
+  const key = ["mutation-invalidation-own-onsuccess-test"];
+  let server = "old";
+  const unsubscribe = new QueryObserver(queryClient, {
+    queryKey: key,
+    queryFn: () => server,
+  }).subscribe(() => {});
+  await queryClient.refetchQueries({ queryKey: key });
+
+  const ownOnSuccess = vi.fn();
+  const mutation = new MutationObserver(queryClient, {
+    mutationFn: async () => {
+      server = "new";
+    },
+    onSuccess: ownOnSuccess,
+    meta: { invalidates: [key] },
+  });
+  await mutation.mutate(undefined);
+  expect(ownOnSuccess).toHaveBeenCalledOnce();
+  expect(queryClient.getQueryData(key)).toBe("new");
+  unsubscribe();
+});
