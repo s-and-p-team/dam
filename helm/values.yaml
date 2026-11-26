@@ -2063,6 +2063,11 @@ controller:
     host: ""
     port: 9191
     timeoutSeconds: 10
+    # What an agent's MCP policy enforcement card calls the policy service and
+    # says it does, e.g. a product name. Empty: "MCP policy enforcement" and
+    # the generic description.
+    name: ""
+    description: ""
   # -- Where each agent gateway may send traffic. The controller renders a
   # per-agent egress NetworkPolicy so an approved hostname that resolves to a
   # private address (an owner's DNS record, or DNS rebinding after approval)

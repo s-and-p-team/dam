@@ -5,7 +5,10 @@ import { useStore } from "../../../store.js";
 import type { AgentView } from "../../../types.js";
 import { holds } from "../../agents/lib/agent-permissions.js";
 import { confirmMcpPolicyEnforcementRestart } from "../../egress-rules/gateway-restart.js";
-import { useFeatures } from "../../features/api/queries.js";
+import {
+  useFeatures,
+  useInstallCapabilities,
+} from "../../features/api/queries.js";
 import { useSetMcpPolicyEnforcement } from "../api/mutations.js";
 
 /**
@@ -13,14 +16,16 @@ import { useSetMcpPolicyEnforcement } from "../api/mutations.js";
  */
 export function McpPolicyEnforcementCard({ agent }: { agent: AgentView }) {
   const { data: flags } = useFeatures();
+  const policy = useInstallCapabilities().data?.mcpPolicy;
   const showConfirm = useStore((s) => s.showConfirm);
   const setEnforcement = useSetMcpPolicyEnforcement();
   if (!flags?.["mcp-policy-enforcement"]) return null;
 
   const editable = holds(agent.access, "egressRules");
   const on =
-    (setEnforcement.isPending ? setEnforcement.variables.mcpPolicyEnforcement : undefined) ??
-    agent.mcpPolicyEnforcement;
+    (setEnforcement.isPending
+      ? setEnforcement.variables.mcpPolicyEnforcement
+      : undefined) ?? agent.mcpPolicyEnforcement;
 
   const toggle = async (next: boolean) => {
     if (!(await confirmMcpPolicyEnforcementRestart(showConfirm, next))) return;
@@ -34,15 +39,17 @@ export function McpPolicyEnforcementCard({ agent }: { agent: AgentView }) {
     >
       <ToggleRow
         className="w-full gap-3"
-        title="MCP policy enforcement"
+        title={policy?.name ?? "MCP policy enforcement"}
         description={
-          <>
-            Send each MCP tool call the agent makes to your install&apos;s
-            policy service, which allows or denies it by the tool and its
-            arguments, after the agent&apos;s network rules. Covers MCP servers
-            and other connections the gateway adds a credential to; model calls
-            are not checked. Experimental.
-          </>
+          policy?.description ?? (
+            <>
+              Send each MCP tool call the agent makes to your install&apos;s
+              policy service, which allows or denies it by the tool and its
+              arguments, after the agent&apos;s network rules. Covers MCP
+              servers and other connections the gateway adds a credential to;
+              model calls are not checked. Experimental.
+            </>
+          )
         }
         control={
           <Switch
@@ -50,7 +57,7 @@ export function McpPolicyEnforcementCard({ agent }: { agent: AgentView }) {
             checked={on}
             disabled={!editable || setEnforcement.isPending}
             onCheckedChange={(next) => void toggle(next)}
-            label="MCP policy enforcement"
+            label={policy?.name ?? "MCP policy enforcement"}
           />
         }
       />

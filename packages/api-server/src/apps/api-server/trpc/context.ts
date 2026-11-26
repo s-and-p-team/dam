@@ -942,6 +942,12 @@ export function createApiContextFactory(boot: ApiServerDeps) {
       e2eEnabled: config.e2eEnabled,
       featureModes: config.featureModes,
       telemetryBackend: telemetryReader !== null,
+      mcpPolicy: {
+        name: config.mcpPolicyName,
+        ...(config.mcpPolicyDescription !== undefined && {
+          description: config.mcpPolicyDescription,
+        }),
+      },
       actOnAgent,
     };
     return ctx;

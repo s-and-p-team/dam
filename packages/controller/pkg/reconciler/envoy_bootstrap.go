@@ -1141,8 +1141,6 @@ func mcpPolicyHTTPFilter(p bootstrapParams) ev {
 					"cluster": p.named("mcp_policy_cluster"),
 					"timeout": fmt.Sprintf("%ds", p.McpPolicyTimeout),
 				},
-				// The agent this gateway serves, set by the controller as the first path segment
-				// of every check: the agent's own path only follows it, so it cannot name another.
 				"path_prefix": "/check/" + p.InstanceID,
 				"authorization_request": ev{
 					"allowed_headers": ev{"patterns": []any{

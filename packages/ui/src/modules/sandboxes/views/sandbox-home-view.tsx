@@ -23,12 +23,12 @@ import {
 } from "../../environments/api/queries.js";
 import { AgentEnvironmentsSection } from "../../environments/components/agent-environment-members.js";
 import { environmentsShown } from "../../environments/lib/environments-tab.js";
+import { McpPolicyEnforcementCard } from "../../mcp-policy/components/mcp-policy-enforcement-card.js";
 import { SandboxUsageSection } from "../../metrics/components/sandbox-usage-section.js";
 import { routeToPath, type SandboxSection } from "../../platform/lib/routes.js";
 import { useProcesses } from "../../processes/api/queries.js";
 import { useApplyPendingRestartWithConfirm } from "../../processes/components/pending-restart-banner.js";
 import { SchedulesPanel } from "../../schedules/components/schedules-panel.js";
-import { McpPolicyEnforcementCard } from "../../mcp-policy/components/mcp-policy-enforcement-card.js";
 import { WebSearchControlCard } from "../../web-search/components/web-search-control-card.js";
 import {
   AgentDescriptionSection,

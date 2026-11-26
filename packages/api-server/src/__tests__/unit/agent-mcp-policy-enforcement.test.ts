@@ -9,7 +9,9 @@ describe("an agent's MCP policy enforcement", () => {
   it("is off on a new agent", async () => {
     const { agents, persist } = stubAgentsService();
     await agents.create(create);
-    expect(persist.mock.calls[0]![0]).not.toHaveProperty("mcpPolicyEnforcement");
+    expect(persist.mock.calls[0]![0]).not.toHaveProperty(
+      "mcpPolicyEnforcement",
+    );
   });
 
   // TEST_SCENARIO: the settings switch sets the field to turn the check on and removes it to turn it off, so an agent switched off looks like one that never had it.
@@ -19,7 +21,9 @@ describe("an agent's MCP policy enforcement", () => {
   ])("is set from settings: %s patches %s", async (value, patched) => {
     const { agents, patchSpec } = stubAgentsService();
     await agents.update({ id: "agent-1", mcpPolicyEnforcement: value });
-    expect(patchSpec.mock.calls[0]![2]).toEqual({ mcpPolicyEnforcement: patched });
+    expect(patchSpec.mock.calls[0]![2]).toEqual({
+      mcpPolicyEnforcement: patched,
+    });
   });
 
   // TEST_SCENARIO: the check lives in the gateway alone, so turning it pushes no runtime state to the agent's machine.

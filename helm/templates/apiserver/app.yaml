@@ -310,6 +310,18 @@ spec:
             - name: TELEGRAM_BOT_USERNAME
               value: {{ .Values.apiServer.telegramBotName | quote }}
             {{- end }}
+            {{- with .Values.controller.mcpPolicy }}
+            {{- if .host }}
+            {{- with .name }}
+            - name: MCP_POLICY_NAME
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .description }}
+            - name: MCP_POLICY_DESCRIPTION
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.e2e.enabled }}
             - name: E2E_ENABLED
               value: "true"

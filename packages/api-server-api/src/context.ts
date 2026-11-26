@@ -133,6 +133,8 @@ export interface ApiContext {
   e2eEnabled: boolean;
   featureModes: FeatureModes;
   telemetryBackend: boolean;
+  /* UNIT_BOUNDARY_DESCRIPTION: the install's name for its MCP policy service and what it does, for an agent's MCP policy enforcement card. */
+  mcpPolicy: { name: string; description?: string };
   actOnAgent: (
     target: AgentTarget,
     permission: AgentPermission,
