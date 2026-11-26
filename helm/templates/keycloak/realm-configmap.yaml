@@ -228,7 +228,8 @@ data:
         ]
       },
       {{- end }}
-      {{- if or .Values.keycloak.requiredRole .Values.keycloak.inspectorRole .Values.keycloak.slackInstallerRole .Values.keycloak.operatorRole }}
+      {{- $extraRoles := .Values.keycloak.extraRealmRoles | default list }}
+      {{- if or .Values.keycloak.requiredRole .Values.keycloak.inspectorRole .Values.keycloak.slackInstallerRole .Values.keycloak.operatorRole $extraRoles }}
       "roles": {
         "realm": [
           {{- $first := true }}
@@ -261,6 +262,17 @@ data:
             "name": {{ .Values.keycloak.operatorRole | quote }},
             "description": {{ printf "Lets a person manage %s for all users, such as their spend ceilings" .Values.brand.name | quote }}
           }
+          {{- end }}
+          {{- range $extraRoles }}
+          {{- if not .name }}
+          {{- fail "keycloak.extraRealmRoles: every entry needs a name" }}
+          {{- end }}
+          {{- if not $first }},{{ end }}
+          {
+            "name": {{ .name | quote }},
+            "description": {{ .description | default "" | quote }}
+          }
+          {{- $first = false }}
           {{- end }}
         ]
       },
@@ -356,8 +368,22 @@ data:
               "temporary": false
             }
           ]
+          {{- $userRoles := list }}
           {{- if $.Values.keycloak.requiredRole }}
-          ,"realmRoles": [{{ $.Values.keycloak.requiredRole | quote }}]
+          {{- $userRoles = append $userRoles $.Values.keycloak.requiredRole }}
+          {{- end }}
+          {{- $declared := list }}
+          {{- range ($.Values.keycloak.extraRealmRoles | default list) }}
+          {{- $declared = append $declared .name }}
+          {{- end }}
+          {{- range (.realmRoles | default list) }}
+          {{- if not (has . $declared) }}
+          {{- fail (printf "keycloak.extraTestUsers: realm role %q is not in keycloak.extraRealmRoles" .) }}
+          {{- end }}
+          {{- $userRoles = append $userRoles . }}
+          {{- end }}
+          {{- if $userRoles }}
+          ,"realmRoles": {{ toJson $userRoles }}
           {{- end }}
           {{- if $groups }}
           ,"groups": {{ toJson $groups }}

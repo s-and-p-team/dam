@@ -1194,9 +1194,16 @@ keycloak:
   # more than one account. Empty by default — the same rule as `testUser`.
   # Each entry: `username`, `password`, optional `firstName`/`lastName`, and
   # `groups` — any of `inspectors`, `slack-installers`, `operators` (ignored
-  # when that role is disabled). The email is `<username>@platform.local`; `requiredRole`,
-  # when set, is granted as for `testUser`.
+  # when that role is disabled), and `realmRoles` — any of `extraRealmRoles`.
+  # The email is `<username>@platform.local`; `requiredRole`, when set, is
+  # granted as for `testUser`.
   extraTestUsers: []
+
+  # -- More realm roles, each `name` and optional `description`, for what an
+  # install connects to Keycloak (an MCP policy service that decides tool
+  # calls by the role of the person who asked, for one). The platform gives
+  # them no meaning of its own.
+  extraRealmRoles: []
 
   # -- Database connection (empty host = use shared local postgres)
   db:
