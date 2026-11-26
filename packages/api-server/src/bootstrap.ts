@@ -2,6 +2,7 @@ import { createRemoteJWKSet } from "jose";
 import { readFileSync } from "node:fs";
 import { composeLoginTestimonialsModule } from "./modules/login-testimonials/index.js";
 import { createActingFor } from "./modules/mcp-policy/index.js";
+import { composeCompanyPolicyModule } from "./modules/company-policy/index.js";
 import {
   controlAgents,
   createDb,
@@ -846,6 +847,7 @@ export async function bootstrap() {
     },
     config.backchannel,
   );
+  const companyPolicy = composeCompanyPolicyModule({ db });
   const loginTestimonials = composeLoginTestimonialsModule({
     db,
     photoUrl: (id) => `${addresses.public.uiBaseUrl}/api/public/avatars/${id}`,
@@ -2966,6 +2968,7 @@ export async function bootstrap() {
     spendCeilingsForOperator: spend.ceilingsForOperator,
     spendHold,
     loginTestimonials,
+    companyPolicy,
     userBudgetsForOperator: composeUserBudgetsAdmin({
       k8s: k8sClient,
       agentStore: { authority: config.agentStore, db },

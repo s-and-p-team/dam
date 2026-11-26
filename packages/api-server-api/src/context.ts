@@ -5,6 +5,7 @@ import type {
 } from "./modules/agents/permissions.js";
 import type { ApiKeysService, Scope } from "./modules/api-keys/types.js";
 import type { LoginTestimonialsService } from "./modules/login-testimonials/types.js";
+import type { CompanyPolicyService } from "./modules/company-policy/types.js";
 import type { ArtifactLibraryService } from "./modules/artifact-library/types.js";
 import type {
   BudgetsService,
@@ -121,6 +122,7 @@ export interface ApiContext {
   budgets: BudgetsService;
   userBudgets: UserBudgetsService;
   loginTestimonials: LoginTestimonialsService;
+  companyPolicy: CompanyPolicyService;
   spend: SpendService;
   spendCeilings: SpendCeilingsService;
   providerStatus: ProviderStatusService;
@@ -133,8 +135,12 @@ export interface ApiContext {
   e2eEnabled: boolean;
   featureModes: FeatureModes;
   telemetryBackend: boolean;
-  /* UNIT_BOUNDARY_DESCRIPTION: the install's name for its MCP policy service and what it does, for an agent's MCP policy enforcement card. */
-  mcpPolicy: { name: string; description?: string };
+  /* UNIT_BOUNDARY_DESCRIPTION: the install's name for its MCP policy service and what it does, for an agent's MCP policy enforcement card, and whether the service reads the company security policy (the chart gave it the in-cluster API's token), for the Operator page. */
+  mcpPolicy: {
+    name: string;
+    description?: string;
+    readsCompanyPolicy: boolean;
+  };
   actOnAgent: (
     target: AgentTarget,
     permission: AgentPermission,

@@ -87,6 +87,7 @@ export function mountRoutes(app: App, boot: ApiServerDeps): void {
       createMcpPolicyRoutes({
         token: config.mcpPolicyServiceToken,
         actingFor: boot.mcpPolicyActingFor,
+        companyPolicy: boot.companyPolicy.read,
       }),
     );
   app.route("/api/avatars", avatarImages.upload);

@@ -1746,6 +1746,17 @@ export const loginTestimonials = pgTable(
   (t) => [uniqueIndex("login_testimonials_position_idx").on(t.position)],
 );
 
+export const companySecurityPolicy = pgTable("company_security_policy", {
+  id: text("id").primaryKey(),
+  text: text("text").notNull(),
+  version: integer("version").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+  updatedBy: text("updated_by").notNull(),
+  updatedByEmail: text("updated_by_email"),
+});
+
 export const spendDaily = pgTable(
   "spend_daily",
   {

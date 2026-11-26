@@ -1,4 +1,6 @@
 import type { ActingFor } from "../../modules/mcp-policy/index.js";
+import type { CompanyPolicyForOperator } from "../../modules/company-policy/index.js";
+import type { CompanyPolicy } from "api-server-api";
 import type { ChildInheritance } from "api-server-api";
 import type { AgentAccess } from "../../modules/agent-keys/index.js";
 import type { CoreV1Api } from "@kubernetes/client-node";
@@ -119,6 +121,10 @@ export interface ApiServerDeps {
   loginTestimonials: {
     forOperator: LoginTestimonialsForOperator;
     readPublic: PublicTestimonials;
+  };
+  companyPolicy: {
+    forOperator: CompanyPolicyForOperator;
+    read: () => Promise<CompanyPolicy>;
   };
   providerStatus: ProviderStatusService;
   outageAlerts: OutageAlertNotices;

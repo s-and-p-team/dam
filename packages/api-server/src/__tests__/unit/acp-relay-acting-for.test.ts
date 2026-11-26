@@ -1,4 +1,4 @@
-// TEST_OVERVIEW: the ACP relay records whom each Agent acts for, for the install's MCP policy service: the person signed in on the socket while their prompt's turn is open, and anyone who steers that Session meanwhile. Only frames the relay itself stamps count, so a Sender the client claims never lands in the list, and a prompt the platform makes adds no one. The prompt's response, seen on the way back, closes the turn. The in-cluster API answers the list only to a request bearing the service token.
+// TEST_OVERVIEW: the ACP relay records whom each Agent acts for, for the install's MCP policy service: the person signed in on the socket while their prompt's turn is open, and anyone who steers that Session meanwhile. Only frames the relay itself stamps count, so a Sender the client claims never lands in the list, and a prompt the platform makes adds no one. The prompt's response, seen on the way back, closes the turn. The in-cluster API answers the list, and the company security policy, only to a request bearing the service token.
 import { STEER_METHOD } from "api-server-api";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer, type Server } from "node:http";
@@ -237,7 +237,17 @@ describe("the in-cluster MCP policy API", () => {
     sub: "bob-sub",
     username: "bob",
   });
-  const routes = createMcpPolicyRoutes({ token: "t".repeat(32), actingFor });
+  const policy = {
+    text: "Only testers close an issue.",
+    version: 3,
+    updatedAt: "2026-11-26T10:00:00.000Z",
+    updatedByEmail: "dev@platform.local",
+  };
+  const routes = createMcpPolicyRoutes({
+    token: "t".repeat(32),
+    actingFor,
+    companyPolicy: async () => policy,
+  });
 
   // TEST_SCENARIO: the policy service presents its token and reads whom the Agent acts for; the answer is never cached.
   it("answers the people to the service token", async () => {
@@ -249,6 +259,17 @@ describe("the in-cluster MCP policy API", () => {
     expect(await res.json()).toEqual({
       people: [{ sub: "bob-sub", username: "bob" }],
     });
+  });
+
+  // TEST_SCENARIO: the policy service reads the company security policy with its version, so it re-reads its rules only when an operator saved a new one.
+  it("answers the company security policy to the service token", async () => {
+    const res = await routes.request("/company-policy", {
+      headers: { Authorization: `Bearer ${"t".repeat(32)}` },
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(policy);
+    const anonymous = await routes.request("/company-policy");
+    expect(anonymous.status).toBe(401);
   });
 
   // TEST_SCENARIO: a request without the token, or with another one, learns nothing about who uses which Agent.

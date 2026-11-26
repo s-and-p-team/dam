@@ -1121,6 +1121,13 @@
       "when": 1795067733851,
       "tag": "0159_mcp_policy_enforcement",
       "breakpoints": true
+    },
+    {
+      "idx": 160,
+      "version": "7",
+      "when": 1795703997031,
+      "tag": "0160_company_security_policy",
+      "breakpoints": true
     }
   ]
 }

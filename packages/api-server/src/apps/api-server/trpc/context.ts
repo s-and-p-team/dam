@@ -163,6 +163,7 @@ export function createApiContextFactory(boot: ApiServerDeps) {
     spendHold,
     userBudgetsForOperator,
     loginTestimonials,
+    companyPolicy,
     providerStatus,
     outageAlerts,
     wrapperFrameSender,
@@ -927,6 +928,10 @@ export function createApiContextFactory(boot: ApiServerDeps) {
       spendCeilings: spendCeilingsForOperator(user.sub),
       userBudgets: userBudgetsForOperator(user.sub),
       loginTestimonials: loginTestimonials.forOperator(user.sub),
+      companyPolicy: companyPolicy.forOperator({
+        sub: user.sub,
+        email: user.email ?? null,
+      }),
       providerStatus,
       user,
       assistants: {
@@ -944,6 +949,7 @@ export function createApiContextFactory(boot: ApiServerDeps) {
       telemetryBackend: telemetryReader !== null,
       mcpPolicy: {
         name: config.mcpPolicyName,
+        readsCompanyPolicy: config.mcpPolicyServiceToken !== undefined,
         ...(config.mcpPolicyDescription !== undefined && {
           description: config.mcpPolicyDescription,
         }),
