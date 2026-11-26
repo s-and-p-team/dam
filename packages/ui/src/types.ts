@@ -172,7 +172,6 @@ export interface AgentView {
   whisper: boolean;
   webSearchControl: boolean;
   mcpPolicyEnforcement: boolean;
-  mcpPolicyDisabledChecks: string[];
   grantedSecretIds: string[];
   grantedConnectionIds: string[];
   state: AgentState;

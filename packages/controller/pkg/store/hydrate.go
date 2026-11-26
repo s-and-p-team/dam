@@ -3,7 +3,6 @@ package store
 import (
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -39,33 +38,32 @@ const (
 // UNIT_BOUNDARY_DESCRIPTION: with it. The columns are the ones the controller's login is granted: nothing
 // UNIT_BOUNDARY_DESCRIPTION: display-only, nothing the api-server alone writes.
 type agentRow struct {
-	ID                      string
-	Incarnation             string
-	OwnerSub                string
-	TemplateID              *string
-	EnvironmentOf           *string
-	LinkFrom                *string
-	Name                    string
-	Image                   string
-	Harness                 *string
-	ImagePullSecretRef      *string
-	SecretRef               *string
-	HibernationTimeoutNs    *int64
-	NestedVirtualization    bool
-	RequireConnectionAddr   bool
-	WebSearchControl        bool
-	McpPolicyEnforcement    bool
-	McpPolicyDisabledChecks string
-	TelemetryAttribution    *string
-	CPULimit                string
-	MemoryLimit             string
-	DiskSize                *string
-	MemoryFallbackBytes     *int64
-	DiskFloorBytes          *int64
-	Sweepable               bool
-	LifetimeMs              *int64
-	Generation              int64
-	CreatedAt               time.Time
+	ID                    string
+	Incarnation           string
+	OwnerSub              string
+	TemplateID            *string
+	EnvironmentOf         *string
+	LinkFrom              *string
+	Name                  string
+	Image                 string
+	Harness               *string
+	ImagePullSecretRef    *string
+	SecretRef             *string
+	HibernationTimeoutNs  *int64
+	NestedVirtualization  bool
+	RequireConnectionAddr bool
+	WebSearchControl      bool
+	McpPolicyEnforcement  bool
+	TelemetryAttribution  *string
+	CPULimit              string
+	MemoryLimit           string
+	DiskSize              *string
+	MemoryFallbackBytes   *int64
+	DiskFloorBytes        *int64
+	Sweepable             bool
+	LifetimeMs            *int64
+	Generation            int64
+	CreatedAt             time.Time
 
 	SignalVersion        int64
 	LastActivityAt       *time.Time
@@ -156,9 +154,6 @@ func hydrate(namespace string, row agentRow, children agentChildren) *unstructur
 	}
 	if row.McpPolicyEnforcement {
 		spec["mcpPolicyEnforcement"] = true
-	}
-	if row.McpPolicyDisabledChecks != "" {
-		spec["mcpPolicyDisabledChecks"] = strings.Split(row.McpPolicyDisabledChecks, ",")
 	}
 	if disk := diskOf(row); disk != "" {
 		spec["storageSize"] = disk

@@ -316,13 +316,6 @@ spec:
             {{- end }}
             - name: FEATURE_MODES
               value: {{ include "platform.featureModes" . | quote }}
-            {{- with .Values.controller.mcpPolicy }}
-            {{- if and .host .checks }}
-            # The checks the MCP policy service offers, for the agent settings' switches.
-            - name: MCP_POLICY_CHECKS_JSON
-              value: {{ .checks | toJson | quote }}
-            {{- end }}
-            {{- end }}
             - name: FEATURE_DEFAULT_MODE
               value: {{ include "platform.featureDefault" . | quote }}
             {{- with dig "curveBenderDeployment" dict .Values.apiServer }}

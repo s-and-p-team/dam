@@ -2063,17 +2063,6 @@ controller:
     host: ""
     port: 9191
     timeoutSeconds: 10
-    # The checks the policy service offers, each one a switch in an enforcing
-    # agent's MCP policy enforcement card, on until its owner turns it off.
-    # The gateway names the checks that apply in each request's path, as
-    # `/check/<agent id>/<id,id>/...` (`none` when every one is off), so the
-    # service applies exactly those. `id` is lowercase letters, digits and
-    # hyphens; DAM gives the ids no meaning of its own.
-    #   checks:
-    #     - id: aiac
-    #       label: Automated access control (aiac)
-    #       description: Which tools the agent may use, from its description.
-    checks: []
   # -- Where each agent gateway may send traffic. The controller renders a
   # per-agent egress NetworkPolicy so an approved hostname that resolves to a
   # private address (an owner's DNS record, or DNS rebinding after approval)

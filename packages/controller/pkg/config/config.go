@@ -62,8 +62,6 @@ type Config struct {
 	McpPolicyHost    string
 	McpPolicyPort    int
 	McpPolicyTimeout int
-	// The ids of the checks the policy service offers, in order (Helm controller.mcpPolicy.checks).
-	McpPolicyChecks []string
 
 	GatewayUpstreamTrustBundle string
 	ExtraTrustedCAs            string
@@ -282,11 +280,6 @@ func LoadFromEnv() (*Config, error) {
 	cfg.McpPolicyHost = os.Getenv("MCP_POLICY_HOST")
 	cfg.McpPolicyPort = envOrDefaultInt("MCP_POLICY_PORT", 9191)
 	cfg.McpPolicyTimeout = envOrDefaultInt("MCP_POLICY_TIMEOUT_SECONDS", 10)
-	for _, id := range strings.Split(os.Getenv("MCP_POLICY_CHECKS"), ",") {
-		if id = strings.TrimSpace(id); id != "" {
-			cfg.McpPolicyChecks = append(cfg.McpPolicyChecks, id)
-		}
-	}
 	cfg.IstioTrustDomain = envOrDefault("PLATFORM_ISTIO_TRUST_DOMAIN", "cluster.local")
 	cfg.IstioWaypointName = envOrDefault("PLATFORM_ISTIO_WAYPOINT_NAME", "apiserver-waypoint")
 	probeSNAT, err := hostProbeSNAT(os.Getenv("PLATFORM_ISTIO_HOST_PROBE_SNAT"))

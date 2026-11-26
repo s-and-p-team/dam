@@ -32,7 +32,6 @@ import {
   agentSetWhisperInputSchema,
   agentSetWebSearchControlInputSchema,
   agentSetMcpPolicyEnforcementInputSchema,
-  agentSetMcpPolicyChecksInputSchema,
   agentSleepInputSchema,
   agentUpgradeInputSchema,
   agentWakeInputSchema,
@@ -187,11 +186,6 @@ export const agentsRouter = t.router({
 
   setMcpPolicyEnforcement: manageAgentsProcedure
     .input(agentSetMcpPolicyEnforcementInputSchema)
-    .use(agentPermission("egressRules", (input) => agentTarget(input.id)))
-    .mutation(({ ctx, input }) => updated(ctx, input)),
-
-  setMcpPolicyChecks: manageAgentsProcedure
-    .input(agentSetMcpPolicyChecksInputSchema)
     .use(agentPermission("egressRules", (input) => agentTarget(input.id)))
     .mutation(({ ctx, input }) => updated(ctx, input)),
 

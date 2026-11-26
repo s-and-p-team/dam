@@ -20,7 +20,6 @@ const agent = (id: string, overrides: Partial<AgentView> = {}): AgentView => ({
   requireConnectionAddress: false,
   webSearchControl: false,
   mcpPolicyEnforcement: false,
-  mcpPolicyDisabledChecks: [],
   whisper: true,
   grantedSecretIds: [],
   grantedConnectionIds: [],

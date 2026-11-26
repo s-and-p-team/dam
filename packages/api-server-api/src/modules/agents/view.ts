@@ -38,7 +38,6 @@ export function toAgentView(agent: Agent, spawnedBy: string | null = null) {
     whisper: agent.spec.whispersOff !== true,
     webSearchControl: agent.spec.webSearchControl === true,
     mcpPolicyEnforcement: agent.spec.mcpPolicyEnforcement === true,
-    mcpPolicyDisabledChecks: agent.spec.mcpPolicyDisabledChecks ?? [],
     grantedSecretIds: agent.spec.grantedSecretIds ?? [],
     grantedConnectionIds: agent.spec.grantedConnectionIds ?? [],
     state: agent.state,

@@ -35,7 +35,6 @@ const AGENT_READ_COLUMNS = [
   "require_connection_address",
   "web_search_control",
   "mcp_policy_enforcement",
-  "mcp_policy_disabled_checks",
   "telemetry_attribution_id",
   "cpu_limit",
   "memory_limit",

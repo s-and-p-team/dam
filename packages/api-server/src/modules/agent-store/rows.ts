@@ -534,9 +534,6 @@ export function rowsFromResource(
         requireConnectionAddress: spec.requireConnectionAddress === true,
         webSearchControl: spec.webSearchControl === true,
         mcpPolicyEnforcement: spec.mcpPolicyEnforcement === true,
-        mcpPolicyDisabledChecks: Array.isArray(spec.mcpPolicyDisabledChecks)
-          ? (spec.mcpPolicyDisabledChecks as string[]).join(",")
-          : "",
         telemetryAttributionId: nullable(spec.telemetryAttributionId),
         cpuLimit,
         memoryLimit,
@@ -710,9 +707,6 @@ export function resourceFromRows(
     spec.webSearchControl = agent.webSearchControl;
   if (agent.mcpPolicyEnforcement || complete)
     spec.mcpPolicyEnforcement = agent.mcpPolicyEnforcement;
-  if (agent.mcpPolicyDisabledChecks)
-    spec.mcpPolicyDisabledChecks = agent.mcpPolicyDisabledChecks.split(",");
-  else if (complete) spec.mcpPolicyDisabledChecks = [];
   putSpec("telemetryAttributionId", agent.telemetryAttributionId);
   putSpec("environmentOf", agent.environmentOf);
   putSpec("linkFrom", agent.linkFrom);

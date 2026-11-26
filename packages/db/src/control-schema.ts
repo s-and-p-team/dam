@@ -53,7 +53,6 @@ export const controlAgents = control.table(
       .default(false),
     webSearchControl: boolean("web_search_control").notNull().default(false),
     mcpPolicyEnforcement: boolean("mcp_policy_enforcement").notNull().default(false),
-    mcpPolicyDisabledChecks: text("mcp_policy_disabled_checks").notNull().default(""),
     telemetryAttributionId: text("telemetry_attribution_id"),
     cpuLimit: text("cpu_limit").notNull(),
     memoryLimit: text("memory_limit").notNull(),

@@ -21,7 +21,6 @@ func mcpPolicyCfg(host string) *config.Config {
 	cfg.McpPolicyHost = host
 	cfg.McpPolicyPort = 9191
 	cfg.McpPolicyTimeout = 10
-	cfg.McpPolicyChecks = []string{"aiac", "dg"}
 	return &cfg
 }
 
@@ -87,8 +86,8 @@ func TestMcpPolicyEnforcement_CredentialedChainSendsBodyToThePolicyService(t *te
 	}, cfg["with_request_body"])
 	assert.Contains(t, clusterNames(doc), "mcp_policy_cluster")
 
-	assert.Equal(t, "/check/inst-1/aiac,dg", cfg["http_service"].(map[string]any)["path_prefix"],
-		"the controller names the agent and the applying checks; the agent's path only follows them")
+	assert.Equal(t, "/check/inst-1", cfg["http_service"].(map[string]any)["path_prefix"],
+		"the controller names the agent as the first path segment; the agent's path only follows it")
 }
 
 // TEST_SCENARIO: model-provider chains are left to web search control: the policy enforcement point never reads a model call's body.
@@ -125,38 +124,4 @@ func TestMcpPolicyEnforcement_TogglingRollsTheGateway(t *testing.T) {
 // TEST_SCENARIO: the Agent spec is the one source of the choice.
 func TestMcpPolicyEnforcement_ComesFromTheAgentSpec(t *testing.T) {
 	assert.Equal(t, gatewayChoices{McpPolicyEnforcement: true}, gatewayChoicesOf(&apiv1.AgentSpec{McpPolicyEnforcement: true}))
-	assert.Equal(t, "aiac,dg", gatewayChoicesOf(&apiv1.AgentSpec{McpPolicyDisabledChecks: []string{"dg", "aiac", "dg"}}).McpPolicyDisabled)
-}
-
-func policyPathPrefix(t *testing.T, doc map[string]any) string {
-	t.Helper()
-	for _, f := range httpFiltersForHost(t, doc, "api.github.com") {
-		if f["name"] == mcpPolicyFilterName {
-			return f["typed_config"].(map[string]any)["http_service"].(map[string]any)["path_prefix"].(string)
-		}
-	}
-	require.FailNow(t, "no policy filter")
-	return ""
-}
-
-// TEST_SCENARIO: a check the owner turned off is left out of the path the policy service reads; with every check off the path says none, so the service applies nothing rather than everything.
-func TestMcpPolicyEnforcement_DisabledChecksLeaveThePath(t *testing.T) {
-	cfg := mcpPolicyCfg("policy.sentry-dam.svc.cluster.local")
-	dgOff := gatewayChoicesOf(&apiv1.AgentSpec{McpPolicyEnforcement: true, McpPolicyDisabledChecks: []string{"dg"}})
-	assert.Equal(t, "/check/inst-1/aiac", policyPathPrefix(t, renderMcpPolicy(t, cfg, dgOff, githubSecret())))
-
-	allOff := gatewayChoicesOf(&apiv1.AgentSpec{McpPolicyEnforcement: true, McpPolicyDisabledChecks: []string{"dg", "aiac"}})
-	assert.Equal(t, "/check/inst-1/none", policyPathPrefix(t, renderMcpPolicy(t, cfg, allOff, githubSecret())))
-}
-
-// TEST_SCENARIO: turning a check off or on is part of the gateway's revision, so it rolls that agent's gateway; the order the owner turned them off in does not matter.
-func TestMcpPolicyEnforcement_ChecksRollTheGateway(t *testing.T) {
-	cfg := mcpPolicyCfg("policy.sentry-dam.svc.cluster.local")
-	secrets := []corev1.Secret{githubSecret()}
-	on := envoyGatewayRev(cfg, secrets, nil, gatewayChoicesOf(&apiv1.AgentSpec{McpPolicyEnforcement: true}))
-	dgOff := envoyGatewayRev(cfg, secrets, nil, gatewayChoicesOf(&apiv1.AgentSpec{McpPolicyEnforcement: true, McpPolicyDisabledChecks: []string{"dg"}}))
-	assert.NotEqual(t, on, dgOff)
-	ab := gatewayChoicesOf(&apiv1.AgentSpec{McpPolicyEnforcement: true, McpPolicyDisabledChecks: []string{"aiac", "dg"}})
-	ba := gatewayChoicesOf(&apiv1.AgentSpec{McpPolicyEnforcement: true, McpPolicyDisabledChecks: []string{"dg", "aiac"}})
-	assert.Equal(t, ab, ba)
 }

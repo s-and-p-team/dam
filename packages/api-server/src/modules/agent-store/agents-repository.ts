@@ -272,10 +272,6 @@ export function createControlAgentsRepository(
       values.webSearchControl = patch.webSearchControl === true;
     if (patch.mcpPolicyEnforcement !== undefined)
       values.mcpPolicyEnforcement = patch.mcpPolicyEnforcement === true;
-    if (patch.mcpPolicyDisabledChecks !== undefined)
-      values.mcpPolicyDisabledChecks = Array.isArray(patch.mcpPolicyDisabledChecks)
-        ? (patch.mcpPolicyDisabledChecks as string[]).join(",")
-        : "";
     if (patch.nestedVirtualization !== undefined)
       values.nestedVirtualization = patch.nestedVirtualization === true;
     if (patch.storageSize !== undefined)

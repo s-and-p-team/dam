@@ -20,7 +20,6 @@ const agent: AgentView = {
   requireConnectionAddress: false,
   webSearchControl: false,
   mcpPolicyEnforcement: false,
-  mcpPolicyDisabledChecks: [],
   whisper: true,
   grantedSecretIds: [],
   grantedConnectionIds: ["provider"],

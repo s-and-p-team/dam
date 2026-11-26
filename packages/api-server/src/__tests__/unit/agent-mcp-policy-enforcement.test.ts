@@ -31,14 +31,4 @@ describe("an agent's MCP policy enforcement", () => {
       expect(pushRuntimeState).not.toHaveBeenCalled();
     },
   );
-
-  // TEST_SCENARIO: the checks an owner turns off are stored sorted and once each, and turning every one back on removes the field, so an agent with all checks on looks like one that never changed them.
-  it.each([
-    [["dg", "aiac", "dg"], ["aiac", "dg"]],
-    [[], null],
-  ])("turns checks %j off as %j", async (value, patched) => {
-    const { agents, patchSpec } = stubAgentsService();
-    await agents.update({ id: "agent-1", mcpPolicyDisabledChecks: value });
-    expect(patchSpec.mock.calls[0]![2]).toEqual({ mcpPolicyDisabledChecks: patched });
-  });
 });
