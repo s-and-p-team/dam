@@ -2068,6 +2068,11 @@ controller:
     # the generic description.
     name: ""
     description: ""
+    # A Secret in the release namespace whose `token` key the policy service
+    # presents as a bearer to read the in-cluster MCP policy API on the
+    # api-server (`/internal/mcp-policy`: whom an agent acts for). Empty, or
+    # the Secret missing: that API is not mounted.
+    serviceTokenSecret: ""
   # -- Where each agent gateway may send traffic. The controller renders a
   # per-agent egress NetworkPolicy so an approved hostname that resolves to a
   # private address (an owner's DNS record, or DNS rebinding after approval)

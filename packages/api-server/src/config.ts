@@ -303,6 +303,9 @@ const configSchema = z.object({
   // UNIT_BOUNDARY_DESCRIPTION: what an agent's MCP policy enforcement card calls the install's policy service and says it does, as the chart names it (Helm controller.mcpPolicy.name and description); an install that names nothing shows the generic title.
   mcpPolicyName: z.string().min(1).default("MCP policy enforcement"),
   mcpPolicyDescription: z.string().min(1).optional(),
+  // UNIT_BOUNDARY_DESCRIPTION: the bearer token the install's MCP policy service presents to read the in-cluster MCP policy API (whom an Agent acts for); unset, that API is not mounted. A turn whose end the relay never sees stops counting after the time limit.
+  mcpPolicyServiceToken: z.string().min(16).optional(),
+  mcpPolicyActingForTtlSeconds: z.coerce.number().int().positive().default(900),
   // UNIT_BOUNDARY_DESCRIPTION: the pool each owner's VM runner is created at, as the chart sizes it, read before any runner exists to ask. The storage is the claim every machine disk shares; a memory the install does not set leaves the runner sized by the owner's UserBudget alone, whose own absence refuses nothing. The vCPUs every machine gets are 0 when the chart does not say.
   vmPoolStorage: z.string().default("100Gi"),
   vmPoolMemory: z.string().default(""),
@@ -528,6 +531,9 @@ export function loadConfig(): Config {
     e2eEnabled: process.env.E2E_ENABLED,
     mcpPolicyName: process.env.MCP_POLICY_NAME || undefined,
     mcpPolicyDescription: process.env.MCP_POLICY_DESCRIPTION || undefined,
+    mcpPolicyServiceToken: process.env.MCP_POLICY_SERVICE_TOKEN || undefined,
+    mcpPolicyActingForTtlSeconds:
+      process.env.MCP_POLICY_ACTING_FOR_TTL_SECONDS || undefined,
     vmPoolStorage: process.env.VM_POOL_STORAGE,
     vmPoolMemory: process.env.VM_POOL_MEMORY,
     vmMachineCpus: process.env.VM_MACHINE_CPUS,

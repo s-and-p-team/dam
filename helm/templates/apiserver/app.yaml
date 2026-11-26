@@ -320,6 +320,14 @@ spec:
             - name: MCP_POLICY_DESCRIPTION
               value: {{ . | quote }}
             {{- end }}
+            {{- with .serviceTokenSecret }}
+            - name: MCP_POLICY_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: token
+                  optional: true
+            {{- end }}
             {{- end }}
             {{- end }}
             {{- if .Values.e2e.enabled }}

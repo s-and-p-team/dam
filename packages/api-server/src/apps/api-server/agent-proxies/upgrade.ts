@@ -200,6 +200,7 @@ interface UpgradeTarget {
 }
 export interface RelayActor {
   sub: string;
+  username?: string;
   email: string | null;
   surface: string;
   editor: RelayEditor | null;
@@ -302,6 +303,7 @@ export function relayRoute(
     );
     relay.handleUpgrade(req, socket, head, agentId, {
       sub: admitted.user.sub,
+      username: admitted.user.preferredUsername,
       email: admitted.user.email ?? null,
       surface: admitted.surface,
       editor: admitted.editor,

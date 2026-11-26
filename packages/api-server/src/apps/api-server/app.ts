@@ -186,6 +186,7 @@ export function startApiServerApp(deps: ApiServerDeps) {
     deps.sessionPresence,
     deps.firePair,
     deps.runBoundary,
+    deps.mcpPolicyActingFor,
   );
   const terminalRelay = createTerminalRelay(
     config.namespace,

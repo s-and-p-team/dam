@@ -16,6 +16,7 @@ import {
 } from "./agent-discovery.js";
 import { createBrandRoutes } from "./brand.js";
 import { createLoginTestimonialsRoutes } from "./login-testimonials.js";
+import { createMcpPolicyRoutes } from "./mcp-policy.js";
 import { mountBrowserStreamPage } from "./browser-stream.js";
 import {
   createAvatarImageRoutes,
@@ -80,6 +81,14 @@ export function mountRoutes(app: App, boot: ApiServerDeps): void {
       addresses: boot.addresses,
     }),
   );
+  if (config.mcpPolicyServiceToken !== undefined)
+    app.route(
+      "/internal/mcp-policy",
+      createMcpPolicyRoutes({
+        token: config.mcpPolicyServiceToken,
+        actingFor: boot.mcpPolicyActingFor,
+      }),
+    );
   app.route("/api/avatars", avatarImages.upload);
   app.route(
     "/api/public",

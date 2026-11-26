@@ -1,6 +1,7 @@
 import { createRemoteJWKSet } from "jose";
 import { readFileSync } from "node:fs";
 import { composeLoginTestimonialsModule } from "./modules/login-testimonials/index.js";
+import { createActingFor } from "./modules/mcp-policy/index.js";
 import {
   controlAgents,
   createDb,
@@ -1086,6 +1087,9 @@ export async function bootstrap() {
     ...(sharedCurveBenderConfigured && {
       onNoProvider: (agentId) => void grantSharedCurveBender(agentId),
     }),
+  });
+  const mcpPolicyActingFor = createActingFor({
+    ttlMs: config.mcpPolicyActingForTtlSeconds * 1000,
   });
   /* UNIT_BOUNDARY_DESCRIPTION: the one helper every path that builds a run's payload uses, so a channel fallback, a schedule following its default and the defaults event cannot skip the derivation (D193B). */
   const runBoundary = createRunBoundary({
@@ -3026,6 +3030,7 @@ export async function bootstrap() {
     linkedKits,
     firePair,
     runBoundary,
+    mcpPolicyActingFor,
     apiKeysModule,
     satellitesBoot,
     auth,

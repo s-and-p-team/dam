@@ -1,3 +1,4 @@
+import type { ActingFor } from "../../modules/mcp-policy/index.js";
 import type { ChildInheritance } from "api-server-api";
 import type { AgentAccess } from "../../modules/agent-keys/index.js";
 import type { CoreV1Api } from "@kubernetes/client-node";
@@ -168,6 +169,7 @@ export interface ApiServerDeps {
   harnessCatalog: HarnessCatalog;
   firePair: FirePair;
   runBoundary: RunBoundary;
+  mcpPolicyActingFor: ActingFor;
   starterKitsRepo: StarterKitsRepository;
   kitUpstream: KitUpstream;
   linkedKits: LinkedKits;

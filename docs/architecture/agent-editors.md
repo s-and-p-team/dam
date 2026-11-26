@@ -94,6 +94,13 @@ A Sender is the user id, which decides "You", and the email at the time, which i
 Only a person is a Sender: a prompt the platform makes has none, and a scheduled or channel Session has no Session Starter.
 Attribution never depends on the Agent being shared now, so a Session an editor wrote to still names them after they leave.
 
+The relay also records whom each Agent acts for right now, for an install's MCP policy service (Helm `controller.mcpPolicy`).
+A prompt the relay stamps opens a turn for its Sender, a steer, queue edit or rewrite adds its Sender to the open turns of its Session, and the prompt's response closes the turn.
+A turn whose end the relay never sees expires after a time limit.
+The policy service reads the list at `GET /internal/mcp-policy/agents/<id>/acting-for` with the token of `controller.mcpPolicy.serviceTokenSecret`; the public ingress sends only `/api` to the api-server.
+It allows a call only when every person listed may make it, so a stale entry restricts and never permits.
+The list is per replica, kept in memory.
+
 The chat marks a change of Sender with a divider that names the email, or "You": the first message a person sent gets one only when that person is not the viewer, so a Session only one person wrote to looks as it always did.
 A divider that falls on a day divider joins it into one line, and messages the Agent took as one batch are split where the Sender changes.
 While a turn runs, "Working for" names its Sender beside the working indicator, unless the turn is the viewer's own or has no Sender.
