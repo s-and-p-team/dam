@@ -8,6 +8,8 @@ import {
 import {
   batchedToolCalls,
   bodyNotCheckedRefusal,
+  dataRefusedToolCall,
+  dataUncheckedToolCalls,
   methodRefusal,
   refusedToolCalls,
   undecidedToolCalls,
@@ -94,6 +96,33 @@ export type ToolAccessDecision =
 /* UNIT_BOUNDARY_DESCRIPTION: the tool-access policy, in the OPA sidecar, which decides each tool call from the tool rules. */
 export interface ToolAccessDecisions {
   decide(query: ToolAccessQuery): Promise<ToolAccessDecision>;
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the question Sentry's data check answers for one tool call the policy allowed or asks about: the Agent, by id and name, the Connection whose grant decided the call, the host, the tool and its operations, the people the Agent acts for (null for nobody), and the call's arguments as the body the gateway sent carries them. */
+export interface DataCheckQuery {
+  readonly agent: { readonly id: string; readonly name: string };
+  readonly connection: { readonly id: string; readonly name: string };
+  readonly host: string;
+  readonly tool: string;
+  readonly operations: readonly string[];
+  readonly people: readonly ToolAccessPerson[] | null;
+  readonly arguments: unknown;
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the data check's answer for one tool call. Allow: no data rule of the company security policy refuses the data. Deny: the call carries data a data rule refuses; `policy` are the policy's own sentences that refuse it and `carries` says, in plain words, what data the call carries. Undecided: no verdict could be had (the check unreachable, no answer in time, or an answer that is not a verdict), so the call is refused. */
+export type DataCheckVerdict =
+  | { readonly kind: "allow" }
+  | {
+      readonly kind: "deny";
+      readonly policy: readonly string[];
+      readonly carries: string;
+    }
+  | { readonly kind: "undecided"; readonly reason: string };
+
+/* UNIT_BOUNDARY_DESCRIPTION: Sentry's data check, which an Agent with Sentry on asks after the policy allowed a tool call or before it asks for an approval. `sentryAgent` answers the Agent's name when it has Sentry on, or null when it has not, which skips the check. The data rules themselves are Sentry's and never reach the platform; the gate acts only on the verdict. */
+export interface DataCheck {
+  sentryAgent(agentId: string): Promise<{ readonly name: string } | null>;
+  check(query: DataCheckQuery): Promise<DataCheckVerdict>;
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: the tool-access limits of one Agent, read from the database once for each request, so a change of the owner's rules holds from the next request and one check never reads twice.
@@ -219,11 +248,12 @@ const NO_CHAIN_METHODS: ReadonlySet<string> = new Set(["CONNECT", "*"]);
 
 const MAX_LOGGED_NAME = 100;
 
-// UNIT_BOUNDARY_DESCRIPTION: the tool access step of the ext_authz gate, which holds an Agent to the tool access of its grant of an MCP Connection. The tool-access policy in the OPA sidecar decides each tool: allow passes, ask holds the call as a tool-call approval, and deny refuses it at once as a blocked tool. An Ask once rule with a remembered answer follows it: a remembered deny is refused with a text that says the call was denied before, by whom and when, and a call held for an Ask once rule names the rules its answer is remembered for. A tool the policy cannot decide (the sidecar unreachable, an answer that is not a decision, a decision from data older than the last change, or one that names no Connection the database shows limiting the request) refuses the whole body with a retry, so the step fails closed. The database still says which grants limit a request; the policy says what each tool call gets. For a request that a grant limits, it reads the whole body the gateway sent. A body with a `tools/call` of a blocked tool is refused, also in a batch. A body of one `tools/call` of a tool that asks is answered with a hold, which the gate files as a tool-call approval; a batch that holds such a call is refused, since one approval answers one call. A call that names no tool is refused, since its rule cannot be told. A body whose tool calls are all allowed passes, also in a batch. A refusal is an error the agent can read, and it answers every request of a batch, since no part of a refused body is sent. The limit is looked up for the TLS server name as well as for the Host header, so a forged Host does not skip it. A request that the gateway's address step names a Connection for, one this Agent holds no grant of, is refused rather than sent: the gateway may still carry that Connection's credential until it reloads, and spending it is what no grant rules. The grant is the Agent's own, which is the one its gateway mounts the credential from. A gateway that has not yet restarted onto the body check sends no server name, so the Host header alone could hide the Connection's MCP host: while the Agent holds a limiting grant, a TLS request that can carry a body and comes without a server name is refused with the restart's retry. A POST with no body in the check is refused too, even when its headers declare none, because an HTTP/2 request can carry a body without a length header; so is a body read in part or one that is not strict JSON, since a call could hide in it. Every other request passes on to the gate's other checks.
+// UNIT_BOUNDARY_DESCRIPTION: the tool access step of the ext_authz gate, which holds an Agent to the tool access of its grant of an MCP Connection. The tool-access policy in the OPA sidecar decides each tool: allow passes, ask holds the call as a tool-call approval, and deny refuses it at once as a blocked tool. An Ask once rule with a remembered answer follows it: a remembered deny is refused with a text that says the call was denied before, by whom and when, and a call held for an Ask once rule names the rules its answer is remembered for. For an Agent with Sentry on, every call the policy allowed or asks about is then put to Sentry's data check, before any approval is asked for, so an approval never releases data the check refuses: a call that carries data a rule of the company security policy refuses is refused with the policy's sentence, and a call the check gives no verdict for is refused with a retry. A tool the policy cannot decide (the sidecar unreachable, an answer that is not a decision, a decision from data older than the last change, or one that names no Connection the database shows limiting the request) refuses the whole body with a retry, so the step fails closed. The database still says which grants limit a request; the policy says what each tool call gets. For a request that a grant limits, it reads the whole body the gateway sent. A body with a `tools/call` of a blocked tool is refused, also in a batch. A body of one `tools/call` of a tool that asks is answered with a hold, which the gate files as a tool-call approval; a batch that holds such a call is refused, since one approval answers one call. A call that names no tool is refused, since its rule cannot be told. A body whose tool calls are all allowed passes, also in a batch. A refusal is an error the agent can read, and it answers every request of a batch, since no part of a refused body is sent. The limit is looked up for the TLS server name as well as for the Host header, so a forged Host does not skip it. A request that the gateway's address step names a Connection for, one this Agent holds no grant of, is refused rather than sent: the gateway may still carry that Connection's credential until it reloads, and spending it is what no grant rules. The grant is the Agent's own, which is the one its gateway mounts the credential from. A gateway that has not yet restarted onto the body check sends no server name, so the Host header alone could hide the Connection's MCP host: while the Agent holds a limiting grant, a TLS request that can carry a body and comes without a server name is refused with the restart's retry. A POST with no body in the check is refused too, even when its headers declare none, because an HTTP/2 request can carry a body without a length header; so is a body read in part or one that is not strict JSON, since a call could hide in it. Every other request passes on to the gate's other checks.
 export function createToolAccessGate(deps: {
   connections: ToolAccessConnections;
   decisions: ToolAccessDecisions;
   people: ToolAccessPeople;
+  dataCheck?: DataCheck;
 }): ToolAccessGate {
   function refuse(
     input: ToolAccessGateInput,
@@ -299,6 +329,75 @@ export function createToolAccessGate(deps: {
     if (input.connectionId === null || caller.granted(input.connectionId))
       return caller;
     return null;
+  }
+
+  async function dataVerdictsOf(
+    input: ToolAccessGateInput,
+    calls: readonly {
+      readonly name: string;
+      readonly operations: readonly string[];
+      readonly arguments: unknown;
+      readonly connection: ToolAccessConnection;
+    }[],
+    host: string,
+    people: readonly ToolAccessPerson[] | null,
+  ): Promise<
+    | { readonly kind: "unchecked" }
+    | {
+        readonly kind: "checked";
+        readonly verdicts: readonly {
+          readonly call: (typeof calls)[number];
+          readonly verdict: DataCheckVerdict;
+        }[];
+      }
+  > {
+    const check = deps.dataCheck;
+    if (!check) return { kind: "unchecked" };
+    let agent: { readonly name: string } | null;
+    try {
+      agent = await check.sentryAgent(input.agentId);
+    } catch (error) {
+      const reason = `the Agent's Sentry switch could not be read: ${error instanceof Error ? error.message : String(error)}`;
+      return {
+        kind: "checked",
+        verdicts: calls.map((call) => ({
+          call,
+          verdict: { kind: "undecided", reason },
+        })),
+      };
+    }
+    if (!agent) return { kind: "unchecked" };
+    const named = agent;
+    const verdicts = await Promise.all(
+      calls.map(async (call) => {
+        try {
+          return {
+            call,
+            verdict: await check.check({
+              agent: { id: input.agentId, name: named.name },
+              connection: {
+                id: call.connection.connectionId,
+                name: call.connection.connectionName,
+              },
+              host,
+              tool: call.name,
+              operations: call.operations,
+              people,
+              arguments: call.arguments,
+            }),
+          };
+        } catch (error) {
+          return {
+            call,
+            verdict: {
+              kind: "undecided" as const,
+              reason: error instanceof Error ? error.message : String(error),
+            },
+          };
+        }
+      }),
+    );
+    return { kind: "checked", verdicts };
   }
 
   return {
@@ -480,6 +579,57 @@ export function createToolAccessGate(deps: {
           unnamedToolCall(shown, { ids, batch: request.batch }),
           logged,
         );
+
+      const data = await dataVerdictsOf(input, ruled, found.host, people);
+      if (data.kind === "checked") {
+        const denied = data.verdicts.find(
+          ({ verdict }) => verdict.kind === "deny",
+        );
+        if (denied && denied.verdict.kind === "deny")
+          return refuse(
+            input,
+            denied.call.connection,
+            "tool-access-data-denied",
+            dataRefusedToolCall(
+              { ...denied.call.connection, host: found.host },
+              {
+                refused: {
+                  tool: denied.call.name,
+                  ...(denied.call.operations.length === 1
+                    ? { operation: denied.call.operations[0]! }
+                    : {}),
+                },
+                policy: denied.verdict.policy,
+                carries: denied.verdict.carries,
+                ids,
+                batch: request.batch,
+              },
+            ),
+            {
+              ...logged,
+              source: "company-data",
+              why: denied.verdict.policy.join(" "),
+            },
+          );
+        const unchecked = data.verdicts.find(
+          ({ verdict }) => verdict.kind === "undecided",
+        );
+        if (unchecked && unchecked.verdict.kind === "undecided")
+          return refuse(
+            input,
+            unchecked.call.connection,
+            "tool-access-data-undecided",
+            dataUncheckedToolCalls(
+              { ...unchecked.call.connection, host: found.host },
+              { ids, batch: request.batch },
+            ),
+            {
+              ...logged,
+              source: "company-data",
+              why: unchecked.verdict.reason,
+            },
+          );
+      }
 
       const asked = ruled.find((call) => call.rule === "ask");
       if (!asked) return PASS;

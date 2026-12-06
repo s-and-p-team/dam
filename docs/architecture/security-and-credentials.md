@@ -109,6 +109,7 @@ The rules work like this:
 The same check passes a granted model provider's own hosts, enforces [spend limits](spend-limits.md) and [web search control](web-search-control.md), and holds MCP tool calls set to ask.
 
 Its tool-access step asks a policy in an OPA sidecar about each MCP tool call, and fails closed ([tool-access](tool-access.md)).
+For an Agent with Sentry on, it then asks Sentry's data check about the data the call carries, before any approval, and fails closed there too ([tool-access](tool-access.md#the-data-check)).
 
 The check decides on the name, and Envoy then dials whatever the name resolves to.
 So the gateway's egress NetworkPolicy admits only public addresses, the DNS pods and the platform pods the gateway needs.

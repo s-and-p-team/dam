@@ -1,6 +1,6 @@
 # Tool access
 
-Last verified: 2026-12-06
+Last verified: 2026-12-07
 
 **Tool access** is what one Agent may do with the tools of one MCP Connection, and it belongs to the grant.
 Each tool has a **tool rule**: allow sends the call, ask always holds every call for the owner, ask once holds the first call and remembers its answer, and block refuses it.
@@ -126,6 +126,21 @@ A company rule never allows: an allow, an ask or a remembered allow of the tool 
 The refusal quotes the policy's sentence and names the person, such as `the company security policy says: "Only testers may close issues." and alice does not hold tester`, or says nobody signed in is behind the call, and says only an Operator changes the policy.
 The rules go to the policy's data with the tool rules, under `company`, with the Agents that have Sentry on under `sentry_agents`; a write of the rules or a change of an Agent's Sentry switch pushes a new data version.
 
+### The data check
+
+The company security policy can also say which data may leave, such as "Personal data may not leave the company.".
+Such data rules are Sentry's own: they are not stored in the database, not shown in any screen and not sent to the policy.
+The gate asks **Sentry's data check** about them instead, for an Agent with Sentry on, on an install whose Helm `apiServer.sentry.dataCheck.url` names it.
+
+Once the policy allows a call, or before it asks for an approval, the gate sends each tool call of the body to the check, `POST /v1/data-check` with the install's data check token as a bearer (Helm `apiServer.sentry.dataCheck.tokenSecret`).
+The question names the Agent by id and name, the Connection whose grant decided the call by id and name, the host, the tool, its operations, the people the Agent acts for, or null, and the call's arguments as the body the gateway sent carries them.
+The check answers `{"verdict": "allow"}`, `{"verdict": "deny", "policy": [sentences], "carries": what}` or `{"verdict": "undecided"}`.
+A deny refuses the call, quoting the policy's sentence and what the call carries, such as `the company security policy says: "Personal data may not leave the company." and this call carries personal contact details`, and says only an Operator changes the policy.
+A company policy with no data rule refuses nothing here.
+The check runs before the approval, so nobody is asked about a call it refuses, and an approval never releases data it would refuse; the approved call then still passes the egress rules.
+A call the policy refuses never reaches the check, and an Agent with Sentry off is not checked.
+The check fails closed: an answer that is undecided, an error status, an answer that is not a verdict, no answer within the timeout (Helm `apiServer.sentry.dataCheck.timeoutSeconds`, 6 seconds, which covers the check's own wait for its verdict), a check that cannot be reached or an install with no token refuses the call with a retry.
+
 ### The people the Agent acts for
 
 The policy's input names the people the Agent acts for, so a rule can depend on the person who asked.
@@ -155,6 +170,7 @@ The company security policy's rules read the people.
 - A tool call the policy cannot decide is refused with a retry: the sidecar unreachable, no decision, or a decision from data older than the last change.
 - Approve once sends exactly one call.
 - Company rules are written by Sentry alone, through the Sentry API, for the policy version an Operator saved, and nobody edits one in the app.
+- On an Agent with Sentry on and an install with a data check, no tool call is sent or held for approval without an allow from the data check.
 - The people the Agent acts for are the Senders the relay stamped and the realm roles of their verified sign-in, never a Sender the client claims.
 
 ## Related

@@ -468,6 +468,7 @@ import { mcpServerOf } from "./modules/connections/domain/tool-access.js";
 import { composeToolPolicy } from "./modules/tool-policy/compose.js";
 import { createActingFor } from "./modules/tool-policy/domain/acting-for.js";
 import { createSessionPeople } from "./modules/tool-policy/services/session-people.js";
+import { createSentryDataCheck } from "./modules/tool-policy/infrastructure/sentry-data-check.js";
 import { agentServiceClient } from "./core/agent-service-client.js";
 import { oauthCallbackUrl } from "./modules/connections/domain/oauth-callback-url.js";
 import { configureOutboundTargets } from "./modules/connections/infrastructure/refused-target.js";
@@ -2705,6 +2706,23 @@ export async function bootstrap() {
       agentHasSentry,
     ),
     toolAccessDecisions: toolPolicy.decisions,
+    ...(config.sentryEnabled && config.sentryDataCheckUrl
+      ? {
+          dataCheck: {
+            sentryAgent: async (agentId: string) => {
+              const agent = await agentsRepo.get(agentId);
+              return agent?.spec.sentry === true
+                ? { name: agent.spec.name ?? agent.name }
+                : null;
+            },
+            ...createSentryDataCheck({
+              url: config.sentryDataCheckUrl,
+              token: config.sentryDataCheckToken,
+              timeoutMs: config.sentryDataCheckTimeoutMs,
+            }),
+          },
+        }
+      : {}),
     toolAccessPeople: createSessionPeople({
       actingFor,
       sessionOfRef: async (agentId, ref) =>

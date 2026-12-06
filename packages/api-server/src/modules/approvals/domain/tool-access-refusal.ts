@@ -164,6 +164,34 @@ export function refusedToolCalls(
   return jsonRpcErrors(message, input.ids, input.batch);
 }
 
+// UNIT_BOUNDARY_DESCRIPTION: the answer to a tool call that carries data a rule of the company security policy says may not go where the call goes. It quotes the policy's own sentences and says, in plain words, what data the call carries, names the tool and the Connection, and says only an Operator changes the policy. It answers every request of the body, in the same shape as a refusal of a blocked tool, since no part of a refused body is sent.
+export function dataRefusedToolCall(
+  limit: ToolAccessLimit,
+  input: {
+    refused: RefusedTool;
+    policy: readonly string[];
+    carries: string;
+    ids: readonly JsonRpcId[];
+    batch: boolean;
+  },
+): ToolAccessRefusal {
+  const unsent = input.batch ? " No request of this batch was sent." : "";
+  const sentences = input.policy.map((text) => `"${quoted(text)}"`);
+  const says = sentences.length > 0 ? sentences.join(" and ") : '""';
+  const message = `Refused by the platform's egress gateway, not by ${limit.host}: this call of ${namedCall(input.refused)} on the Connection "${limit.connectionName}" was not made, because the company security policy says: ${says} and this call carries ${quoted(input.carries)}.${unsent} The company security policy applies to every agent; only an Operator can change it, on the Operator page.`;
+  return jsonRpcErrors(message, input.ids, input.batch);
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: the answer to a tool call whose data could not be checked against the company security policy just now: the check gave no verdict in time, could not be reached, or answered something that is not a verdict. Nothing is sent, so the gate fails closed, and the text asks for a retry. It answers every request of the body, in the same shape as a refusal of a blocked tool.
+export function dataUncheckedToolCalls(
+  limit: ToolAccessLimit,
+  input: { ids: readonly JsonRpcId[]; batch: boolean },
+): ToolAccessRefusal {
+  const unsent = input.batch ? " No request of this batch was sent." : "";
+  const message = `Refused by the platform's egress gateway, not by ${limit.host}: the data this call carries on the Connection "${limit.connectionName}" could not be checked against the company security policy just now, so the call was not made.${unsent} Retry in a few seconds.`;
+  return jsonRpcErrors(message, input.ids, input.batch);
+}
+
 function operationsOf(call: {
   tool: string;
   operations: readonly string[];

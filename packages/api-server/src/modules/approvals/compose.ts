@@ -52,6 +52,7 @@ import {
 } from "./services/ext-authz-gate.js";
 import {
   createToolAccessGate,
+  type DataCheck,
   type ToolAccessConnections,
   type ToolAccessDecisions,
   type ToolAccessPeople,
@@ -152,6 +153,7 @@ interface ComposeApprovalsSystemDeps {
   toolAccessConnections: ToolAccessConnections;
   toolAccessDecisions: ToolAccessDecisions;
   toolAccessPeople: ToolAccessPeople;
+  dataCheck?: DataCheck;
   toolCallLabels: ToolCallLabels;
   attendance: EgressAttendance;
   cardReach: OwnerCardReach;
@@ -234,6 +236,7 @@ export function composeApprovalsSystem(deps: ComposeApprovalsSystemDeps): {
       connections: deps.toolAccessConnections,
       decisions: deps.toolAccessDecisions,
       people: deps.toolAccessPeople,
+      ...(deps.dataCheck ? { dataCheck: deps.dataCheck } : {}),
     }),
     toolCallLabels: deps.toolCallLabels,
     holdSeconds: deps.holdSeconds,
