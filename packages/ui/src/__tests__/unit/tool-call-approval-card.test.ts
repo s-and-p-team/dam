@@ -10,8 +10,9 @@ import {
   type ToolCallCardContext,
   toolCallCardCopy,
 } from "../../modules/approvals/lib/tool-call-card-copy.js";
+import { approvalToolCallSource } from "../../modules/home/lib/approval-copy.js";
 
-// TEST_OVERVIEW: a held tool call shows as one card that reads as what it will do, the same in the chat and on Home. A Slack post, a thread reply, a scheduled message and a draft each have their own title ("Standup writer wants to post in #launch-team"), the account the call acts as, stamps for when and how it goes out, the "Allow once" / "Deny" buttons every approval uses, and the line shown after the answer. A tool with no renderer says it wants to use the tool and lists its arguments as names and values. The card counts down to the refusal from the approval's `expiresAt`, and keeps the Connection, the exact tool and the raw arguments behind "Details". A call held for a tool set to Ask once says its answer is remembered.
+// TEST_OVERVIEW: a held tool call shows as one card that reads as what it will do, the same in the chat and on Home. A Slack post, a thread reply, a scheduled message and a draft each have their own title ("Standup writer wants to post in #launch-team"), the account the call acts as, stamps for when and how it goes out, the "Allow once" / "Deny" buttons every approval uses, and the line shown after the answer. A tool with no renderer says it wants to use the tool and lists its arguments as names and values. The card counts down to the refusal from the approval's `expiresAt`, and keeps the Connection, the exact tool and the raw arguments behind "Details". A call held for a tool set to Ask once says its answer is remembered, and a call held by the rule of one operation names that operation.
 
 vi.mock("@/components/ui/tooltip", () => ({
   Tooltip: ({ children }: { children: ReactElement }) => children,
@@ -337,6 +338,30 @@ describe("the card on the page", () => {
     expect(markup).toContain(">Broken build</dd>");
     expect(markup).toContain(">Allow once</button>");
     expect(markup).toContain(">Deny</button>");
+  });
+
+  // TEST_SCENARIO: a call of issue_write held by the rule of its close operation names the operation in the card's title, in the line after the answer and in the source under Details; a call held as the whole tool keeps its title.
+  it("names the operation whose rule held the call", () => {
+    const close = {
+      ...genericCall({ method: "update", state: "closed" }),
+      tool: "issue_write",
+      operation: "close",
+    };
+    expect(titleOf(close)).toBe(
+      "Standup writer wants to use the close operation of issue_write",
+    );
+    expect(toolCallCardCopy(close, OWNER).allow.done).toBe(
+      "Allowed once: the close operation of issue_write",
+    );
+    expect(render(close)).toContain(
+      'wants to use <strong class="font-semibold">the close operation of issue_write</strong>',
+    );
+    expect(approvalToolCallSource(approval(close))).toBe(
+      "linear-mcp · issue_write · close",
+    );
+    expect(titleOf(genericCall({ title: "Broken build" }))).toBe(
+      "Standup writer wants to use create_issue",
+    );
   });
 
   // TEST_SCENARIO: a call an Ask once rule held says on the card that the answer is remembered and later calls follow it until someone chooses Ask again; a call an Ask always rule held says nothing of the kind.

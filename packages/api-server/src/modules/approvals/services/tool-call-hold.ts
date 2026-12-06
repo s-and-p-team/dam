@@ -173,7 +173,13 @@ export function createToolCallHold(deps: {
             host: toolCall.host,
             connectionName: connection.connectionName,
           },
-          { tool, id: toolCall.id },
+          {
+            tool,
+            ...(toolCall.operation !== undefined
+              ? { operation: toolCall.operation }
+              : {}),
+            id: toolCall.id,
+          },
           end,
           deps.holdSeconds,
         ),
@@ -246,6 +252,9 @@ export function createToolCallHold(deps: {
             ...label,
             ...(toolCall.askOnceRules.length > 0
               ? { askOnceRules: [...toolCall.askOnceRules] }
+              : {}),
+            ...(toolCall.operation !== undefined
+              ? { operation: toolCall.operation }
               : {}),
             ...(via ? { viaAgentId: via } : {}),
             ...(identity.environment

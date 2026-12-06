@@ -58,13 +58,14 @@ export interface RememberedToolAnswer {
   readonly answeredAt: string;
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the policy's answer to one tool call. Decided: the verdict, its reason, the Connections whose rules gave it (the deciding one first), the Ask once rules without an answer that it read (by id), whose answer is remembered when the call asks, the remembered answer the deciding rule followed, if any, and the data version it was made from. Undecided: the policy could not be reached, answered something that is not a decision, or decided from data older than the last change, so the call is refused. */
+/* UNIT_BOUNDARY_DESCRIPTION: the policy's answer to one tool call. Decided: the verdict, its reason, the Connections whose rules gave it (the deciding one first), the operation of the call that decided it, when a rule of one operation did, the Ask once rules without an answer that it read (by id), whose answer is remembered when the call asks, the remembered answer the deciding rule followed, if any, and the data version it was made from. Undecided: the policy could not be reached, answered something that is not a decision, or decided from data older than the last change, so the call is refused. */
 export type ToolAccessDecision =
   | {
       readonly kind: "decided";
       readonly verdict: "allow" | "ask" | "deny";
       readonly reason: string;
       readonly connections: readonly string[];
+      readonly operation?: string;
       readonly remember: readonly string[];
       readonly answer?: RememberedToolAnswer;
       readonly version: number;
@@ -110,7 +111,7 @@ export interface ToolAccessGateInput {
   body: ModelCallBody | undefined;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: one `tools/call` of a tool whose rule for this Agent is ask, which the gate holds as a tool-call approval. `connection` is the Connection whose grant gave the rule. `host` is the host the refusals name, `id` the call's JSON-RPC id, and `arguments` the call's arguments as sent. `askOnceRules` are the Ask once rules that asked, by id, whose answer the approval's answer is remembered as; empty when only Ask always rules asked.
+// UNIT_BOUNDARY_DESCRIPTION: one `tools/call` of a tool whose rule for this Agent is ask, which the gate holds as a tool-call approval. `connection` is the Connection whose grant gave the rule. `host` is the host the refusals name, `id` the call's JSON-RPC id, and `arguments` the call's arguments as sent. `askOnceRules` are the Ask once rules that asked, by id, whose answer the approval's answer is remembered as; empty when only Ask always rules asked. `operation` is the operation of the call whose rule asked, when a rule of one operation did.
 export interface HeldToolCall {
   readonly connection: ToolAccessConnection;
   readonly host: string;
@@ -118,6 +119,7 @@ export interface HeldToolCall {
   readonly arguments: unknown;
   readonly id: JsonRpcId | undefined;
   readonly askOnceRules: readonly string[];
+  readonly operation?: string;
 }
 
 export type ToolAccessGateOutcome =
@@ -150,6 +152,7 @@ function ruleOfDecision(
   readonly reason: string;
   readonly remember: readonly string[];
   readonly answer?: RememberedToolAnswer;
+  readonly operation?: string;
 } {
   if (decision.kind === "undecided")
     return {
@@ -174,6 +177,9 @@ function ruleOfDecision(
     reason: decision.reason,
     remember: decision.remember,
     ...(decision.answer ? { answer: decision.answer } : {}),
+    ...(decision.operation !== undefined
+      ? { operation: decision.operation }
+      : {}),
   };
 }
 
@@ -393,7 +399,11 @@ export function createToolAccessGate(deps: {
           input,
           limit,
           "tool-access-undecided",
-          undecidedToolCalls(shown, { ids, batch: request.batch }),
+          undecidedToolCalls(shown, {
+            ids,
+            batch: request.batch,
+            call: { tool: undecided.name, operations: undecided.operations },
+          }),
           { ...logged, why: undecided.reason },
         );
 
@@ -401,6 +411,12 @@ export function createToolAccessGate(deps: {
       const [firstBlocked] = blocked;
       if (firstBlocked) {
         const tools = blocked.map((call) => call.name);
+        const refused = blocked.map((call) => ({
+          tool: call.name,
+          ...(call.operation !== undefined
+            ? { operation: call.operation }
+            : {}),
+        }));
         return refuse(
           input,
           firstBlocked.connection,
@@ -408,7 +424,7 @@ export function createToolAccessGate(deps: {
           refusedToolCalls(
             { ...firstBlocked.connection, host: found.host },
             {
-              refused: tools,
+              refused,
               ids,
               batch: request.batch,
               ...(tools.length === 1 && firstBlocked.answer
@@ -452,6 +468,9 @@ export function createToolAccessGate(deps: {
           arguments: asked.arguments,
           id: asked.id,
           askOnceRules: asked.remember,
+          ...(asked.operation !== undefined
+            ? { operation: asked.operation }
+            : {}),
         },
       };
     },

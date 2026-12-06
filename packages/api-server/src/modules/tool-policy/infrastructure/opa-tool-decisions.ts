@@ -16,6 +16,7 @@ const decisionSchema = z.object({
   rules: z.array(
     z.looseObject({
       connection: z.string(),
+      operation: z.string().optional(),
       remember: z.array(z.string()).optional(),
       answer: answerSchema.optional(),
     }),
@@ -29,6 +30,7 @@ type Decision =
       readonly verdict: "allow" | "ask" | "deny";
       readonly reason: string;
       readonly connections: readonly string[];
+      readonly operation?: string;
       readonly remember: readonly string[];
       readonly answer?: {
         readonly verdict: "allow" | "deny";
@@ -39,7 +41,7 @@ type Decision =
     }
   | { readonly kind: "undecided"; readonly reason: string };
 
-/* UNIT_BOUNDARY_DESCRIPTION: asks the OPA sidecar's tool-access policy for the decision on one tool call, and fails closed. A decision names the ask once rules whose answer is to be remembered (every deciding rule's, each once) and the remembered answer the deciding rule followed, if any. A sidecar that cannot be reached, an answer that is not a decision (no data at all gives none), and a decision made from a data version older than the last change this process made are each undecided, which the gate refuses. The version required is read before the question is sent. An answer from missing or old data, or a deny that names no rule, as the policy gives on data that does not hold the Agent's grant, also asks the sync to refill the sidecar. */
+/* UNIT_BOUNDARY_DESCRIPTION: asks the OPA sidecar's tool-access policy for the decision on one tool call, and fails closed. A decision names the ask once rules whose answer is to be remembered (every deciding rule's, each once) and the remembered answer the deciding rule followed, if any, and the operation of the call that decided it, when a rule of one operation did. A sidecar that cannot be reached, an answer that is not a decision (no data at all gives none), and a decision made from a data version older than the last change this process made are each undecided, which the gate refuses. The version required is read before the question is sent. An answer from missing or old data, or a deny that names no rule, as the policy gives on data that does not hold the Agent's grant, also asks the sync to refill the sidecar. */
 export function createOpaToolDecisions(deps: {
   opa: OpaClient;
   requiredVersion: () => number;
@@ -75,11 +77,13 @@ export function createOpaToolDecisions(deps: {
       }
       if (decision.rules.length === 0) deps.refill();
       const remembered = decision.rules[0]?.answer;
+      const operation = decision.rules[0]?.operation;
       return {
         kind: "decided",
         verdict: decision.verdict,
         reason: decision.reason,
         connections: decision.rules.map((rule) => rule.connection),
+        ...(operation !== undefined ? { operation } : {}),
         remember: [
           ...new Set(decision.rules.flatMap((rule) => rule.remember ?? [])),
         ],

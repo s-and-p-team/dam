@@ -1014,7 +1014,10 @@ export type {
   ApprovalListOptions,
   ApprovalActionOutcome,
 } from "./modules/approvals/types.js";
-export { describeApprovalPayload } from "./modules/approvals/format.js";
+export {
+  describeApprovalPayload,
+  toolCallObject,
+} from "./modules/approvals/format.js";
 export type {
   SlackMessageCall,
   TemplateToolCall,

@@ -44,6 +44,8 @@ export interface OwnerRequestViewData {
     argumentsBytes: number;
     /* UNIT_BOUNDARY_DESCRIPTION: the call was held for Ask once rules, so its answer is remembered and later calls follow it without asking. */
     remembered?: true;
+    /* UNIT_BOUNDARY_DESCRIPTION: the operation of the call whose rule held it, when a rule of one operation of the tool did. */
+    operation?: string;
   } | null;
   network: {
     method: string;
@@ -122,6 +124,9 @@ function callOf(row: PendingApprovalRow): OwnerRequestViewData["call"] {
     argumentsBytes: payload.argumentsBytes,
     ...((payload.askOnceRules?.length ?? 0) > 0
       ? { remembered: true as const }
+      : {}),
+    ...(payload.operation !== undefined
+      ? { operation: payload.operation }
       : {}),
   };
 }

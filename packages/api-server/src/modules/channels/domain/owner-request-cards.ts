@@ -3,6 +3,7 @@ import {
   messageVerb,
   targetName,
   templateToolCallOf,
+  toolCallObject,
   type TemplateToolCall,
 } from "api-server-api";
 
@@ -154,6 +155,8 @@ export interface OwnerRequestView {
     argumentsBytes: number;
     /* UNIT_BOUNDARY_DESCRIPTION: the call was held for Ask once rules, so its answer is remembered and later calls follow it without asking. */
     remembered?: true;
+    /* UNIT_BOUNDARY_DESCRIPTION: the operation of the call whose rule held it, when a rule of one operation of the tool did. */
+    operation?: string;
   } | null;
   network: {
     method: string;
@@ -825,7 +828,7 @@ function templateCallOf(view: OwnerRequestView): TemplateToolCall | null {
   });
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the title of an MCP call in the web's words when its Connection's Template renders the tool: who wants to do what where ("Standup writer wants to post in #launch-team"), or what the call does when its arguments are cut or gone, as after it settled. Any other tool keeps "<agent> wants to call <tool> on <Connection>". It names no scheduled time, because that time comes from the agent's arguments.
+// UNIT_BOUNDARY_DESCRIPTION: the title of an MCP call in the web's words when its Connection's Template renders the tool: who wants to do what where ("Standup writer wants to post in #launch-team"), or what the call does when its arguments are cut or gone, as after it settled. Any other tool keeps "<agent> wants to call <tool> on <Connection>", where a call held for a rule of one operation names it ("the close operation of issue_write"). It names no scheduled time, because that time comes from the agent's arguments.
 function callTitle(view: OwnerRequestView): string {
   const template = templateCallOf(view);
   const message = template?.message;
@@ -836,7 +839,7 @@ function callTitle(view: OwnerRequestView): string {
   if (template) return `${view.agentName} wants to ${template.action}`;
   return view.call
     ? visible(
-        `${view.agentName} wants to call ${view.call.tool} on ${view.call.connectionName}`,
+        `${view.agentName} wants to call ${toolCallObject(view.call)} on ${view.call.connectionName}`,
       )
     : cut(view.summary, SUMMARY_MAX);
 }

@@ -4,6 +4,7 @@ import {
   type SpendLimitPayload,
   type SpendLimitScope,
   templateToolCallOf,
+  toolCallObject,
   WEB_SEARCH_FOLLOW_UP_QUERIES,
   wildcardHostReach,
 } from "api-server-api";
@@ -77,7 +78,7 @@ export function approvalHeadline(approval: ApprovalView): string {
       const call = templateToolCallOf(payload);
       return call
         ? `Wants to ${call.action}`
-        : `Wants to use ${payload.tool} on ${payload.connectionName}`;
+        : `Wants to use ${toolCallObject(payload)} on ${payload.connectionName}`;
     })
     .exhaustive();
 }
@@ -113,7 +114,7 @@ export function approvalToolCallSource(approval: ApprovalView): string | null {
   return toolCallLine(
     approval,
     payload,
-    `${payload.connectionName} · ${payload.tool}`,
+    `${payload.connectionName} · ${payload.tool}${payload.operation !== undefined ? ` · ${payload.operation}` : ""}`,
   );
 }
 
@@ -175,7 +176,7 @@ export function approvalDetail(
     return toolCallLine(
       approval,
       payload,
-      `${payload.tool} on ${payload.connectionName}`,
+      `${toolCallObject(payload)} on ${payload.connectionName}`,
     );
   if (payload.kind === "web_search") {
     const query = payload.query ?? "The model chooses the query";
