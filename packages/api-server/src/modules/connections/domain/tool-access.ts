@@ -149,6 +149,7 @@ export function readToolsOf(
 const STRICTNESS: Readonly<Record<ToolRule, number>> = {
   allow: 0,
   ask: 1,
+  ask_once: 1,
   block: 2,
 };
 

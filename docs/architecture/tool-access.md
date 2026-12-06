@@ -3,7 +3,7 @@
 Last verified: 2026-12-06
 
 **Tool access** is what one Agent may do with the tools of one MCP Connection, and it belongs to the grant.
-Each tool has a **tool rule**: allow sends the call, ask holds it for the owner, and block refuses it.
+Each tool has a **tool rule**: allow sends the call, ask always holds every call for the owner, ask once holds the first call and remembers its answer, and block refuses it.
 The gateway enforces it on the Connection's MCP host, and a policy in an OPA sidecar of the api-server decides each call.
 
 ## How it works
@@ -15,7 +15,7 @@ A tool the server adds later follows the rule for every other tool.
 
 Tool rules are stored in a table of their own, one rule per row, not on the grant or the Connection.
 A row names an Agent and a Connection, and either a group of tools (the read tools, or every other tool) or one tool.
-Its mode is allow, ask always or block, and its origin says who set it; ask once and rules per operation are reserved for later.
+Its mode is allow, ask always, ask once or block, and its origin says who set it; rules per operation are reserved for later.
 A row with no Agent is the Connection's tool mode, and a grant's rows go with the grant.
 The Connection still stores the tools it last read from the server: they, or the Template's own read list, decide which tools are read tools.
 
@@ -31,8 +31,23 @@ The gateway reads the request body on the Connection's MCP host and finds the to
 A request that names one Connection gets that grant's rules; any other request gets, for each tool, the strictest rule among the Agent's grants on the host.
 A blocked tool is refused with an error the agent can read.
 A call of a tool that asks becomes a **tool-call approval**, shown where network approvals show and also in Slack ([slack-owner-requests](slack-owner-requests.md)).
-The owner answers approve once or deny once; nothing is remembered.
+The owner answers approve once or deny once.
+Under ask always nothing is remembered, and the next call asks again.
 No answer within the hold window refuses the call.
+
+### Ask once
+
+An ask once rule asks on its first call, and its answer becomes the rule's **remembered answer**: the verdict, who gave it and when.
+Later calls follow it without asking: a remembered allow sends the call on to the egress rules, and a remembered deny refuses it with a text that says it was denied before.
+An answer covers exactly what its rule covers, the read tools, every other tool or one tool, and holds until it is reset; it never expires.
+Answers are stored in a table of their own, one per rule, and go with their rule: a rule that is deleted, written again or set to another mode drops its answer.
+Saving a tool access writes again only the rules it changes, so the answers of the others stay.
+**Ask again**, on the remembered answer in the tool access dialog, forgets it, and the next call asks.
+
+The approval of a call held for an ask once rule names the rules its answer is remembered for, and its card says the answer will be remembered, in the app and in Slack.
+The answer releases the held call at once, and every identical call that joined the same approval: approve once lets them all through, since the remembered allow would.
+The approvals service then writes the answer, which reaches the policy like any other change.
+For now anyone who can use the Agent may answer and reset: the owner and its editors, the person asking included.
 A custom MCP server with no auth has no Secret, so the gateway does not read its requests, and every tool is allowed.
 
 ### The policy
@@ -50,13 +65,16 @@ It pushes again after every write that can change a decision: a tool rule, a gra
 Each change takes a new data version, larger than every earlier one, and the gate refuses a decision from an older version.
 A sidecar that restarted empty is filled again as soon as a decision finds no data.
 
-Ask once asks as ask always does, until remembered answers exist.
+Each row goes with its id and its remembered answer, and an ask once row with an answer gives that answer's verdict.
+A decision names the ask once rules without an answer that it read, so the gate can hold the call for them, and the answer it followed, so a refusal can say it was denied before.
 Operations and the people the Agent acts for are part of the policy's input, sent empty for now.
 
 ## Guarantees
 
 - A new grant never starts looser than its Connection's tool mode.
 - Only the Connection's owner sets a grant's tool access, and every change is written to the security log.
+- Every remembered answer, and every reset of one (Ask again or a change of the rule's mode), is written to the security log.
+- No rule is decided by an answer given under another mode.
 - The gateway reads which grants limit a request on every request, with no cache; an access it cannot read blocks every tool.
 - A tool call the policy cannot decide is refused with a retry: the sidecar unreachable, no decision, or a decision from data older than the last change.
 - Approve once sends exactly one call.

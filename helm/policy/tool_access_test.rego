@@ -273,3 +273,122 @@ test_an_agent_the_data_holds_no_grant_of_is_refused if {
 test_no_data_decides_nothing if {
 	not tool_access.decision with input as call("w_tool")
 }
+
+# A row with its id, and with the remembered answer of an ask_once row.
+id_row(id, group, tool, mode) := object.union(row(group, tool, null, mode), {"id": id, "answer": null})
+
+answered_row(id, group, tool, mode, verdict) := object.union(id_row(id, group, tool, mode), {"answer": {
+	"verdict": verdict,
+	"answered_by": "ann",
+	"answered_at": "2026-12-06T10:00:00Z",
+}})
+
+test_ask_once_without_an_answer_asks_and_names_the_rule_to_remember if {
+	rules := [
+		id_row("r-read", "read", null, "allow"),
+		id_row("r-other", "other", null, "ask_once"),
+	]
+	d := decided(one_connection(null, [], rules), call("w_tool"))
+	d.verdict == "ask"
+	d.rules[0].remember == ["r-other"]
+	not d.rules[0].answer
+}
+
+test_ask_once_follows_a_remembered_allow if {
+	rules := [
+		id_row("r-read", "read", null, "allow"),
+		answered_row("r-other", "other", null, "ask_once", "allow"),
+	]
+	d := decided(one_connection(null, [], rules), call("w_tool"))
+	d.verdict == "allow"
+	d.rules[0].remember == []
+	d.rules[0].answer.answered_by == "ann"
+	d.reason == "the tool \"w_tool\" is allowed: it was allowed before, by ann at 2026-12-06T10:00:00Z, and the Agent's rule for every other tool remembers that answer"
+}
+
+test_ask_once_follows_a_remembered_deny_with_a_reason_that_says_so if {
+	rules := [
+		id_row("r-read", "read", null, "allow"),
+		answered_row("r-other", "other", null, "ask_once", "deny"),
+	]
+	d := decided(one_connection(null, [], rules), call("w_tool"))
+	d.verdict == "deny"
+	d.reason == "the tool \"w_tool\" is blocked: it was denied before, by ann at 2026-12-06T10:00:00Z, and the Agent's rule for every other tool remembers that answer"
+}
+
+# An answer covers exactly what its rule covers: the answer of the rule of
+# every other tool covers a tool the server adds later, not the read tools;
+# the answer of one tool's rule covers that tool and no other.
+test_an_answer_covers_exactly_its_rule if {
+	group_rules := [
+		id_row("r-read", "read", null, "ask_once"),
+		answered_row("r-other", "other", null, "ask_once", "allow"),
+	]
+	verdict_of(one_connection(null, [], group_rules), call("w_tool")) == "allow"
+	verdict_of(one_connection(null, [], group_rules), call("new_tool")) == "allow"
+	verdict_of(one_connection(null, [], group_rules), call("r_tool")) == "ask"
+
+	tool_rules := [
+		id_row("r-read", "read", null, "allow"),
+		id_row("r-other", "other", null, "ask_once"),
+		answered_row("r-w", null, "w_tool", "ask_once", "deny"),
+	]
+	verdict_of(one_connection(null, [], tool_rules), call("w_tool")) == "deny"
+	d := decided(one_connection(null, [], tool_rules), call("new_tool"))
+	d.verdict == "ask"
+	d.rules[0].remember == ["r-other"]
+}
+
+test_an_answer_on_a_rule_that_is_not_ask_once_is_ignored if {
+	every mode in ["allow", "ask_always", "block"] {
+		rules := [
+			id_row("r-read", "read", null, "allow"),
+			answered_row("r-other", "other", null, mode, "deny"),
+		]
+		d := decided(one_connection(null, [], rules), call("w_tool"))
+		d.verdict == want_of_mode[mode]
+		d.rules[0].remember == []
+		not d.rules[0].answer
+	}
+}
+
+test_ask_always_asks_on_every_call_and_remembers_nothing if {
+	rules := [
+		id_row("r-read", "read", null, "allow"),
+		id_row("r-other", "other", null, "ask_always"),
+	]
+	d := decided(one_connection(null, [], rules), call("w_tool"))
+	d.verdict == "ask"
+	d.rules[0].remember == []
+}
+
+test_an_ask_once_operation_rule_is_remembered_with_its_tool if {
+	rules := [
+		id_row("r-read", "read", null, "allow"),
+		id_row("r-other", "other", null, "allow"),
+		id_row("r-w", null, "w_tool", "ask_once"),
+	]
+	unanswered := array.concat(rules, [object.union(id_row("r-op", null, "w_tool", "ask_once"), {"operation": "close"})])
+	d := decided(one_connection(null, [], unanswered), call("w_tool"))
+	d.verdict == "ask"
+	d.rules[0].remember == ["r-w", "r-op"]
+	answered := array.concat(
+		[id_row("r-read", "read", null, "allow"), id_row("r-other", "other", null, "allow"), answered_row("r-w", null, "w_tool", "ask_once", "allow")],
+		[object.union(answered_row("r-op", null, "w_tool", "ask_once", "allow"), {"operation": "close"})],
+	)
+	verdict_of(one_connection(null, [], answered), call("w_tool")) == "allow"
+}
+
+test_a_request_on_two_grants_remembers_the_rules_of_both if {
+	ask_once := [id_row("a-read", "read", null, "allow"), id_row("a-other", "other", null, "ask_once")]
+	ask_once_too := [id_row("b-read", "read", null, "allow"), id_row("b-other", "other", null, "ask_once")]
+	d := decided(three_grants(ask_once, ask_once_too, []), unnamed("w_tool"))
+	d.verdict == "ask"
+	[r.remember | some r in d.rules] == [["a-other"], ["b-other"]]
+}
+
+test_a_remembered_allow_does_not_loosen_a_stricter_grant_on_the_host if {
+	allowed := [id_row("a-read", "read", null, "allow"), answered_row("a-other", "other", null, "ask_once", "allow")]
+	blocking := grant_rows("allow", "block")
+	verdict_of(three_grants(allowed, blocking, []), unnamed("w_tool")) == "deny"
+}

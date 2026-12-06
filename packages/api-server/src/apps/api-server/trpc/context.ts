@@ -85,6 +85,7 @@ import {
   damKeyPortOf,
   composeConnectionsForOwner,
   composeSecretRequestsForOwner,
+  createToolAnswerWriter,
 } from "../../../modules/connections/compose.js";
 import { oauthCallbackUrl } from "../../../modules/connections/domain/oauth-callback-url.js";
 import {
@@ -273,6 +274,7 @@ export function createApiContextFactory(boot: ApiServerDeps) {
       damKey: damKeyPortOf(apiKeysModule, user.sub, config.brand.name),
       mcpToolLister: connectionsBoot.mcpToolLister,
       toolAccessChanged: () => connectionsBoot.toolAccessChanges.next(),
+      resolveUserEmail: (sub) => userDirectory.resolveBySub(sub),
       newAgentProvider: async () => {
         const chosen = await newAgentDefault();
         return chosen
@@ -581,6 +583,9 @@ export function createApiContextFactory(boot: ApiServerDeps) {
         agentsRepo.isOwnedBy(agentId, ownerSub),
       egressRuleWriter,
       webSearchRuleWriter: createWebSearchRuleWriter(db),
+      toolAnswerWriter: createToolAnswerWriter(db, () =>
+        connectionsBoot.toolAccessChanges.next(),
+      ),
       wrapperFrameSender,
       approvedPostSender: {
         send: async ({ agentId, conversationId, teamId, text }) => {

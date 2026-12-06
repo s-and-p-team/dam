@@ -212,6 +212,16 @@ export const SLACK_POST_ONCE_NOTE =
 export const MCP_TOOL_CALL_ONCE_NOTE =
   "Your answer counts for this call only. The agent's next call asks again.";
 
+export const MCP_TOOL_CALL_REMEMBERED_NOTE =
+  "This tool is set to Ask once: your answer is remembered, and the agent's later calls follow it without asking until someone chooses Ask again.";
+
+// UNIT_BOUNDARY_DESCRIPTION: what an answer to a held tool call does beyond this call: remembered for a call that an Ask once rule held, else for this call only.
+export function toolCallAnswerNote(payload: McpToolCallPayload): string {
+  return (payload.askOnceRules?.length ?? 0) > 0
+    ? MCP_TOOL_CALL_REMEMBERED_NOTE
+    : MCP_TOOL_CALL_ONCE_NOTE;
+}
+
 export const WEB_SEARCH_FOLLOW_UP_NOTE = `If you allow it, the search can also run up to ${String(WEB_SEARCH_FOLLOW_UP_QUERIES)} more queries that the model writes after it reads the first results.`;
 
 // UNIT_BOUNDARY_DESCRIPTION: what a card says when it stands for several rules one agent asked for on the same sub-agent or Environment, as one launch often does: one sentence for all of them, above the rules listed one per line, so the owner can answer the launch once or rule by rule. Null for a single request, which keeps its own line and sentence.
@@ -235,7 +245,7 @@ export function approvalReason(approval: ApprovalView): string | null {
     .with({ kind: "egress_proposal" }, (payload) => payload.reason)
     .with({ kind: "web_search", platform: true }, () => null)
     .with({ kind: "web_search" }, () => WEB_SEARCH_FOLLOW_UP_NOTE)
-    .with({ kind: "mcp_tool_call" }, () => MCP_TOOL_CALL_ONCE_NOTE)
+    .with({ kind: "mcp_tool_call" }, (payload) => toolCallAnswerNote(payload))
     .with({ kind: "slack_post" }, () => SLACK_POST_ONCE_NOTE)
     .otherwise(() => null);
 }

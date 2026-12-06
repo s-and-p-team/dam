@@ -286,6 +286,9 @@ function makeRepo(initial: Connection[]) {
       return true;
     },
     listGrantedConnections: async () => [],
+    listToolAnswers: async () => [],
+    rememberToolAnswers: async () => [],
+    resetToolAnswer: async () => null,
     readToolAccessSnapshot: async () => ({
       connections: [],
       grants: [],

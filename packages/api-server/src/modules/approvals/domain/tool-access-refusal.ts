@@ -65,13 +65,14 @@ function toolList(refused: readonly string[]): string {
   return refused.map((name) => `"${shown(name)}"`).join(", ");
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the answer to a tool call of a tool that is blocked for this agent. It is a JSON-RPC error on a successful HTTP reply, one for each request of the body that has an id, and none for an answer the client sent to the server, so the MCP client hands the text to the agent as the tool's error and the session goes on. The text says that the platform's gateway refused the call, not the server, names the tool and the Connection, says the tool is blocked for this agent, and says who can allow it and where.
+// UNIT_BOUNDARY_DESCRIPTION: the answer to a tool call of a tool that is blocked for this agent. It is a JSON-RPC error on a successful HTTP reply, one for each request of the body that has an id, and none for an answer the client sent to the server, so the MCP client hands the text to the agent as the tool's error and the session goes on. The text says that the platform's gateway refused the call, not the server, names the tool and the Connection, says the tool is blocked for this agent, and says who can allow it and where. A tool whose Ask once rule remembers a deny says it was denied before, and when, and that Ask again asks anew.
 export function refusedToolCalls(
   limit: ToolAccessLimit,
   input: {
     refused: readonly string[];
     ids: readonly JsonRpcId[];
     batch: boolean;
+    deniedBefore?: { answeredAt: string };
   },
 ): ToolAccessRefusal {
   const unsent = input.batch ? " No request of this batch was sent." : "";
@@ -79,7 +80,10 @@ export function refusedToolCalls(
     input.refused.length === 1
       ? `the tool ${toolList(input.refused)} is`
       : `the tools ${toolList(input.refused)} are`;
-  const message = `Refused by the platform's egress gateway, not by ${limit.host}: ${tools} blocked for this agent on the Connection "${limit.connectionName}", so the call was not made.${unsent} ${wayOut()}`;
+  const before = input.deniedBefore
+    ? `: a call of it was denied before, at ${input.deniedBefore.answeredAt}, and its rule is Ask once, which remembers that answer until someone chooses Ask again`
+    : "";
+  const message = `Refused by the platform's egress gateway, not by ${limit.host}: ${tools} blocked for this agent on the Connection "${limit.connectionName}"${before}, so the call was not made.${unsent} ${wayOut()}`;
   return jsonRpcErrors(message, input.ids, input.batch);
 }
 

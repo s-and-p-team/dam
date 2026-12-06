@@ -1,4 +1,5 @@
 import type { ToolRule } from "api-server-api";
+import type { ReactNode } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,9 +13,10 @@ interface Props {
   exception: boolean;
   onChange: (rule: ToolRule) => void;
   onReset: () => void;
+  answer?: ReactNode;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: one tool in the tool access dialog with its Allow, Ask or Block control. A tool with its own rule that the tool list does not name is marked as such and can always be reset, because its rule holds at the gateway even though the list does not show the tool.
+// UNIT_BOUNDARY_DESCRIPTION: one tool in the tool access dialog with its Allow, Ask always, Ask once or Block control, and under it the remembered answer of its own Ask once rule, when it has one. A tool with its own rule that the tool list does not name is marked as such and can always be reset, because its rule holds at the gateway even though the list does not show the tool.
 export function ToolRuleRow({
   name,
   listed,
@@ -22,6 +24,7 @@ export function ToolRuleRow({
   exception,
   onChange,
   onReset,
+  answer,
 }: Props) {
   return (
     <li
@@ -67,6 +70,7 @@ export function ToolRuleRow({
         quiet={!exception}
         testId={`tool-rule-${name}-rule`}
       />
+      {answer && <div className="basis-full">{answer}</div>}
     </li>
   );
 }

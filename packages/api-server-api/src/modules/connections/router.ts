@@ -22,6 +22,7 @@ import {
   connectionProbeGitHubUserTokenInputSchema,
   connectionSetGrantScopeInputSchema,
   connectionSetGrantToolAccessInputSchema,
+  connectionResetToolAnswerInputSchema,
   connectionSetToolModeInputSchema,
   connectionMoveToHostInputSchema,
   connectionAgentCatalogInputSchema,
@@ -165,6 +166,10 @@ export const connectionsRouter = t.router({
   setGrantToolAccess: manageCredentialsProcedure
     .input(connectionSetGrantToolAccessInputSchema)
     .mutation(({ ctx, input }) => ctx.connections.setGrantToolAccess(input)),
+
+  resetToolAnswer: manageCredentialsProcedure
+    .input(connectionResetToolAnswerInputSchema)
+    .mutation(({ ctx, input }) => ctx.connections.resetToolAnswer(input)),
 
   setGrantScope: signedInProcedure
     .input(connectionSetGrantScopeInputSchema)

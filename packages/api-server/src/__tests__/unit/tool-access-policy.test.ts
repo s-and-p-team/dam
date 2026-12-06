@@ -1,12 +1,12 @@
-// TEST_OVERVIEW: the tool-access policy that the chart ships for the OPA sidecar gives every tool call the verdict the gate gave in TypeScript before the decision moved to OPA, so no Agent gains or loses a tool. The api-server pushes the tool rules as rows, with each Connection's MCP host, its Template's default tool mode and its read tools, and the policy decides from them: for every tool mode of the Connection or none, a Template with its own read list or none, every grant access (each read rule, each rule of every other tool, and no override or each rule for one tool) or none, a read tool, a write tool and a tool the list does not name, and for a host with two granted Connections, whether the request names one, the other, or neither. The verdict, and which grant decided it, are the same.
+// TEST_OVERVIEW: the tool-access policy that the chart ships for the OPA sidecar gives every tool call the verdict the gate gave in TypeScript before the decision moved to OPA, so no Agent gains or loses a tool, and follows the remembered answers of Ask once rules as the gate tests' fake does. The api-server pushes the tool rules as rows, with each Connection's MCP host, its Template's default tool mode and its read tools, and the policy decides from them: for every tool mode of the Connection or none, a Template with its own read list or none, every grant access (each read rule, each rule of every other tool, and no override or each rule for one tool, Ask always and Ask once among them) or none, with no remembered answer, an allow or a deny for every Ask once rule, or a mix, a read tool, a write tool and a tool the list does not name, and for a host with two granted Connections, whether the request names one, the other, or neither. The verdict, which grant decided it, the Ask once rules it would remember and the answer it followed are the same.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type {
   Connection,
   GrantToolAccess,
+  ToolAnswerRule,
   ToolMode,
   ToolRule,
 } from "api-server-api";
-import type { GrantedConnection } from "../../modules/connections/domain/tool-access.js";
 import type { ToolAccessQuery } from "../../modules/approvals/services/tool-access-gate.js";
 import { createOpaClient } from "../../modules/tool-policy/infrastructure/opa-client.js";
 import {
@@ -17,13 +17,15 @@ import {
   previousToolAccessDecision,
   startOpa,
   toolAccessDataOfGrants,
+  type AnsweredGrant,
   type RunningOpa,
+  type TestToolAnswer,
 } from "../helpers/opa.js";
 
 const HOST = "mcp.example.com";
 const READ_LIST = ["notes_search", "notes_read"];
 const TOOLS = ["notes_read", "notes_write", "notes_new_tool"];
-const RULES: readonly ToolRule[] = ["allow", "ask", "block"];
+const RULES: readonly ToolRule[] = ["allow", "ask", "ask_once", "block"];
 const MODES: readonly (ToolMode | undefined)[] = [
   undefined,
   "allow-all",
@@ -91,8 +93,36 @@ function connectionOf(
   } as unknown as Connection;
 }
 
+function askOnceRulesOf(access: GrantToolAccess | null): ToolAnswerRule[] {
+  if (!access) return [];
+  return [
+    ...(access.read === "ask_once" ? [{ group: "read" as const }] : []),
+    ...(access.write === "ask_once" ? [{ group: "write" as const }] : []),
+    ...Object.entries(access.overrides).flatMap(([tool, rule]) =>
+      rule === "ask_once" ? [{ tool }] : [],
+    ),
+  ];
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the remembered answers a grant access is tried with: none, and where it has Ask once rules, an allow for each, a deny for each, and allow and deny in turn. */
+function everyAnswers(
+  access: GrantToolAccess | null,
+): (readonly TestToolAnswer[])[] {
+  const rules = askOnceRulesOf(access);
+  if (rules.length === 0) return [[]];
+  return [
+    [],
+    rules.map((rule) => ({ rule, verdict: "allow" as const })),
+    rules.map((rule) => ({ rule, verdict: "deny" as const })),
+    rules.map((rule, i) => ({
+      rule,
+      verdict: i % 2 === 0 ? ("allow" as const) : ("deny" as const),
+    })),
+  ];
+}
+
 interface Case {
-  readonly grants: readonly GrantedConnection[];
+  readonly grants: readonly AnsweredGrant[];
   readonly connection: string | null;
   readonly tool: string;
 }
@@ -102,19 +132,21 @@ function singleConnectionCases(): Case[] {
   let n = 0;
   for (const templateId of TEMPLATE_IDS)
     for (const mode of MODES)
-      for (const access of everyAccess()) {
-        const id = `one-${n++}`;
-        const grants = [
-          {
-            connection: connectionOf(id, templateId, mode),
-            toolAccess: access,
-          },
-        ];
-        for (const tool of TOOLS) {
-          cases.push({ grants, connection: id, tool });
-          cases.push({ grants, connection: null, tool });
+      for (const access of everyAccess())
+        for (const answers of everyAnswers(access)) {
+          const id = `one-${n++}`;
+          const grants = [
+            {
+              connection: connectionOf(id, templateId, mode),
+              toolAccess: access,
+              answers,
+            },
+          ];
+          for (const tool of TOOLS) {
+            cases.push({ grants, connection: id, tool });
+            cases.push({ grants, connection: null, tool });
+          }
         }
-      }
   return cases;
 }
 
@@ -131,6 +163,7 @@ function twoConnectionCases(): Case[] {
         {
           connection: connectionOf(a, "notes", "needs-approval"),
           toolAccess: first,
+          answers: everyAnswers(first)[n % 4] ?? [],
         },
         {
           connection: connectionOf(b, "custom", undefined),
@@ -202,6 +235,8 @@ describe("the tool-access policy", () => {
             const shape = (d: typeof want) => ({
               verdict: d.verdict,
               rules: d.rules.map((rule) => rule.connection),
+              remember: d.rules.flatMap((rule) => rule.remember ?? []),
+              answer: d.rules[0]?.answer?.verdict ?? null,
               version: d.version,
             });
             if (JSON.stringify(shape(got)) !== JSON.stringify(shape(want)))
@@ -209,7 +244,7 @@ describe("the tool-access policy", () => {
           }
         }),
       );
-      expect(cases.length).toBeGreaterThan(2_000);
+      expect(cases.length).toBeGreaterThan(8_000);
       expect(mismatches.slice(0, 5)).toEqual([]);
     },
   );

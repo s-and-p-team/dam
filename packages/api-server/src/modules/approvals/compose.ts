@@ -24,6 +24,7 @@ import {
   type ApprovedPostSender,
   type ChildEgressAnswered,
   type EgressRuleWriter,
+  type ToolAnswerWriter,
   type WebSearchRuleWriter,
   type WrapperFrameSender,
 } from "./services/approvals-service.js";
@@ -105,6 +106,7 @@ interface ComposeApprovalsServiceDeps {
   isAgentOwnedBy(agentId: string, ownerSub: string): Promise<boolean>;
   egressRuleWriter: EgressRuleWriter;
   webSearchRuleWriter: WebSearchRuleWriter;
+  toolAnswerWriter?: ToolAnswerWriter;
   wrapperFrameSender: WrapperFrameSender;
   childEgressSwitch?: {
     turnOnForRootOf(driverId: string, decidedBy: string): Promise<void>;
@@ -121,6 +123,9 @@ export function composeApprovalsService(deps: ComposeApprovalsServiceDeps): {
     repo,
     egressRuleWriter: deps.egressRuleWriter,
     webSearchRuleWriter: deps.webSearchRuleWriter,
+    ...(deps.toolAnswerWriter
+      ? { toolAnswerWriter: deps.toolAnswerWriter }
+      : {}),
     wrapperFrameSender: deps.wrapperFrameSender,
     isAgentOwnedBy: deps.isAgentOwnedBy,
     ownerSub: deps.ownerSub,
