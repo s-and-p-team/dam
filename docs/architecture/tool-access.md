@@ -51,7 +51,17 @@ Each change takes a new data version, larger than every earlier one, and the gat
 A sidecar that restarted empty is filled again as soon as a decision finds no data.
 
 Ask once asks as ask always does, until remembered answers exist.
-Operations and the people the Agent acts for are part of the policy's input, sent empty for now.
+Operations are part of the policy's input, sent empty for now.
+
+### The people the Agent acts for
+
+The policy's input names the people the Agent acts for, so a rule can depend on the person who asked.
+They come from the chat relay's record of the Agent's open turns, which the gate reads in the same process ([agent-editors](agent-editors.md#who-did-what)): the Sender of each running prompt, and anyone who steered it.
+Each person is their Keycloak username and the realm roles in the token they signed in with, which the api-server verified when the relay socket opened.
+A sign-in with an API key carries no realm roles.
+A call with nobody behind it, such as a scheduled run or a channel turn without a signed-in Sender, gives people null.
+The record is per Agent, not per Session, so a call made while a person's turn is open is decided for that person.
+No rule reads the people yet.
 
 ## Guarantees
 
@@ -60,6 +70,7 @@ Operations and the people the Agent acts for are part of the policy's input, sen
 - The gateway reads which grants limit a request on every request, with no cache; an access it cannot read blocks every tool.
 - A tool call the policy cannot decide is refused with a retry: the sidecar unreachable, no decision, or a decision from data older than the last change.
 - Approve once sends exactly one call.
+- The people the Agent acts for are the Senders the relay stamped and the realm roles of their verified sign-in, never a Sender the client claims.
 
 ## Related
 

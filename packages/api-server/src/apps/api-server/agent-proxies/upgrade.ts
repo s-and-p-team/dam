@@ -50,6 +50,7 @@ export type RelayAdmissionResult =
   | {
       ok: true;
       user: UserIdentity;
+      roles: readonly string[];
       surface: string;
       editor: RelayEditor | null;
       stillAllowed: () => Promise<boolean>;
@@ -170,6 +171,7 @@ export function createRelayAdmission(deps: RelayAdmissionDeps): RelayAdmission {
     return {
       ok: true,
       user,
+      roles: admitted.principal.roles,
       surface,
       stillAllowed: async () => {
         try {
@@ -212,6 +214,8 @@ interface UpgradeTarget {
 }
 export interface RelayActor {
   sub: string;
+  username?: string;
+  roles?: readonly string[];
   email: string | null;
   surface: string;
   editor: RelayEditor | null;
@@ -324,6 +328,8 @@ export function relayRoute(
     );
     relay.handleUpgrade(req, socket, head, agentId, {
       sub: admitted.user.sub,
+      username: admitted.user.preferredUsername,
+      roles: admitted.roles,
       email: admitted.user.email ?? null,
       surface: admitted.surface,
       editor: admitted.editor,
