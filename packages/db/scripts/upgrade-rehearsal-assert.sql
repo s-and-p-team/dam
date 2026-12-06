@@ -191,15 +191,21 @@ GROUP BY () HAVING count(*) > 0;
 -- 0160 marks every OAuth Slack Account connection of the release with
 -- fullAccess, so none loses the posting it had, and 0161 moves that choice
 -- into the tool mode: allow all where the connection had fullAccess after
--- 0160, read only elsewhere. Recomputed from the pre-upgrade auth.
+-- 0160, read only elsewhere. 0177 makes the mode the Connection's two mode
+-- rules (the read tools allowed, every other tool by the mode). Recomputed
+-- from the pre-upgrade auth.
 INSERT INTO rehearsal_failure
-SELECT 'kept.connections.slack_tool_mode', 'allow-all on every pre-upgrade Slack Account connection 0160 gave fullAccess, read-only elsewhere', string_agg(r.key, ', ')
+SELECT 'kept.connections.slack_tool_mode', 'two migrated mode rules on every pre-upgrade Slack Account connection: other tools allowed where 0160 gave fullAccess, blocked elsewhere', string_agg(r.key, ', ')
 FROM rehearsal_rows r
 JOIN connections c ON c.id = r.key
 WHERE r.class = 'connections' AND c.template_id = 'slack'
-  AND c.tool_access ->> 'mode' IS DISTINCT FROM
-      CASE WHEN r.payload -> 'auth' ->> 'kind' = 'oauth' OR r.payload -> 'auth' ? 'fullAccess'
-           THEN 'allow-all' ELSE 'read-only' END
+  AND (SELECT array_agg(t.tool_group::text || '=' || t.mode::text ORDER BY t.tool_group)
+       FROM tool_rules t
+       WHERE t.connection_id = c.id AND t.agent_id IS NULL AND t.origin = 'migrated')
+      IS DISTINCT FROM ARRAY[
+        'read=allow',
+        'other=' || CASE WHEN r.payload -> 'auth' ->> 'kind' = 'oauth' OR r.payload -> 'auth' ? 'fullAccess'
+                         THEN 'allow' ELSE 'block' END]
 GROUP BY () HAVING count(*) > 0;
 
 -- 0161 leaves no fullAccess on a Slack Account connection: the mode is its
@@ -210,36 +216,20 @@ FROM connections
 WHERE template_id = 'slack' AND auth ? 'fullAccess'
 GROUP BY () HAVING count(*) > 0;
 
--- 0163 writes a tool mode on Slack's rows alone.
+-- 0163 writes a tool mode on Slack's rows alone, so only they have tool
+-- rules: the rehearsal's grants store no tool access.
 INSERT INTO rehearsal_failure
-SELECT 'kept.connections.tool_access_only_slack', 'tool_access only on Slack Account connections', string_agg(id, ', ')
-FROM connections
-WHERE template_id <> 'slack' AND tool_access IS NOT NULL
-GROUP BY () HAVING count(*) > 0;
-
--- 0177 copies each stored tool mode into the Connection's two mode rules (the
--- read tools allowed, every other tool by the mode), and nothing else: the
--- rehearsal's grants store no tool access.
-INSERT INTO rehearsal_failure
-SELECT 'kept.connections.tool_mode_rules', 'two migrated mode rules matching tool_access.mode on every Connection that stores one', string_agg(c.id, ', ')
-FROM connections c
-WHERE c.tool_access ? 'mode'
-  AND (SELECT array_agg(r.tool_group::text || '=' || r.mode::text ORDER BY r.tool_group)
-       FROM tool_rules r
-       WHERE r.connection_id = c.id AND r.agent_id IS NULL AND r.origin = 'migrated')
-      IS DISTINCT FROM ARRAY[
-        'read=allow',
-        'other=' || CASE c.tool_access ->> 'mode'
-          WHEN 'allow-all' THEN 'allow'
-          WHEN 'read-only' THEN 'block'
-          ELSE 'ask_always' END]
-GROUP BY () HAVING count(*) > 0;
-
-INSERT INTO rehearsal_failure
-SELECT 'kept.tool_rules.only_modes', 'no tool rule but the mode rules of a Connection that stores a mode', string_agg(r.id::text, ', ')
+SELECT 'kept.tool_rules.only_slack_modes', 'no tool rule but the mode rules of a Slack Account connection', string_agg(r.id::text, ', ')
 FROM tool_rules r
-LEFT JOIN connections c ON c.id = r.connection_id
-WHERE r.agent_id IS NOT NULL OR NOT (c.tool_access ? 'mode')
+JOIN connections c ON c.id = r.connection_id
+WHERE r.agent_id IS NOT NULL OR c.template_id <> 'slack'
+GROUP BY () HAVING count(*) > 0;
+
+-- 0178 leaves no tool mode in a Connection's tool_access: the tool rules hold it.
+INSERT INTO rehearsal_failure
+SELECT 'kept.connections.no_stored_mode', 'no Connection keeps a mode in tool_access', string_agg(id, ', ')
+FROM connections
+WHERE tool_access ? 'mode'
 GROUP BY () HAVING count(*) > 0;
 
 -- 0118 gives a completed sign-in or an installation a parent that carries the
@@ -345,7 +335,7 @@ INSERT INTO rehearsal_failure
 SELECT 'kept.connection_grants.changed', 'a surviving grant keeps preferred and granted_at', string_agg(r.key, ', ')
 FROM rehearsal_rows r
 JOIN connection_grants g ON g.connection_id || '|' || g.agent_id = r.key
-WHERE r.class = 'connection_grants' AND to_jsonb(g) IS DISTINCT FROM r.payload
+WHERE r.class = 'connection_grants' AND to_jsonb(g) IS DISTINCT FROM (r.payload - 'tool_access')
 GROUP BY () HAVING count(*) > 0;
 
 INSERT INTO rehearsal_failure
