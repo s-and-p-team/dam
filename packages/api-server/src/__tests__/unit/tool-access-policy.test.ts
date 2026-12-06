@@ -1,4 +1,4 @@
-// TEST_OVERVIEW: the tool-access policy that the chart ships for the OPA sidecar gives every tool call the verdict the gate gave in TypeScript before the decision moved to OPA, so no Agent gains or loses a tool, and follows the remembered answers of Ask once rules as the gate tests' fake does. The api-server pushes the tool rules as rows, with each Connection's MCP host, its Template's default tool mode and its read tools, and the policy decides from them: for every tool mode of the Connection or none, a Template with its own read list or none, every grant access (each read rule, each rule of every other tool, and no override or each rule for one tool, Ask always and Ask once among them) or none, with no remembered answer, an allow or a deny for every Ask once rule, or a mix, a read tool, a write tool and a tool the list does not name, and for a host with two granted Connections, whether the request names one, the other, or neither. The verdict, which grant decided it, the Ask once rules it would remember and the answer it followed are the same.
+// TEST_OVERVIEW: the tool-access policy that the chart ships for the OPA sidecar gives every tool call the verdict the gate gave in TypeScript before the decision moved to OPA, so no Agent gains or loses a tool, and follows the remembered answers of Ask once rules as the gate tests' fake does. The api-server pushes the tool rules as rows, with each Connection's MCP host, its Template's default tool mode and its read tools, and the policy decides from them: for every tool mode of the Connection or none, a Template with its own read list or none, every grant access (each read rule, each rule of every other tool, and no override or each rule for one tool, Ask always and Ask once among them) or none, with no remembered answer, an allow or a deny for every Ask once rule, or a mix, a read tool, a write tool and a tool the list does not name, and for a host with two granted Connections, whether the request names one, the other, or neither. A tool that does several things through its arguments is decided per operation: for every rule of the tool or none, every rule of one operation or none (Ask once with and without answers among them), a second operation blocked or not, the tool as a read tool or not, and calls of no operation, one operation, an operation with no rule, two operations and the unknown operation. The verdict, which grant and which operation decided it, the Ask once rules it would remember and the answer it followed are the same.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type {
   Connection,
@@ -101,6 +101,11 @@ function askOnceRulesOf(access: GrantToolAccess | null): ToolAnswerRule[] {
     ...Object.entries(access.overrides).flatMap(([tool, rule]) =>
       rule === "ask_once" ? [{ tool }] : [],
     ),
+    ...Object.entries(access.operations ?? {}).flatMap(([tool, rules]) =>
+      Object.entries(rules).flatMap(([operation, rule]) =>
+        rule === "ask_once" ? [{ tool, operation }] : [],
+      ),
+    ),
   ];
 }
 
@@ -125,6 +130,7 @@ interface Case {
   readonly grants: readonly AnsweredGrant[];
   readonly connection: string | null;
   readonly tool: string;
+  readonly operations?: readonly string[];
 }
 
 function singleConnectionCases(): Case[] {
@@ -186,6 +192,65 @@ function twoConnectionCases(): Case[] {
   return cases;
 }
 
+const OPERATION_SETS: readonly (readonly string[])[] = [
+  [],
+  ["close"],
+  ["label"],
+  ["edit"],
+  ["close", "label"],
+  ["unknown"],
+  ["label", "unknown"],
+];
+
+function operationAccesses(): (GrantToolAccess | null)[] {
+  const accesses: (GrantToolAccess | null)[] = [null];
+  for (const read of RULES)
+    for (const write of RULES)
+      for (const own of [null, ...RULES])
+        for (const close of [null, ...RULES])
+          for (const label of [null, "block"] as const) {
+            const operations = {
+              ...(close ? { close } : {}),
+              ...(label ? { label } : {}),
+            };
+            accesses.push({
+              read,
+              write,
+              overrides: own ? { issue_write: own } : {},
+              ...(Object.keys(operations).length > 0
+                ? { operations: { issue_write: operations } }
+                : {}),
+            });
+          }
+  return accesses;
+}
+
+function operationCases(): Case[] {
+  const cases: Case[] = [];
+  let n = 0;
+  for (const readOnly of [false, true])
+    for (const access of operationAccesses()) {
+      const id = `ops-${n++}`;
+      const connection = connectionOf(id, "custom", "needs-approval");
+      const grants = [
+        {
+          connection: {
+            ...connection,
+            toolAccess: {
+              ...connection.toolAccess!,
+              tools: [{ name: "issue_write", readOnly }],
+            },
+          },
+          toolAccess: access,
+          answers: everyAnswers(access)[n % 4] ?? [],
+        },
+      ];
+      for (const operations of OPERATION_SETS)
+        cases.push({ grants, connection: id, tool: "issue_write", operations });
+    }
+  return cases;
+}
+
 describe("the tool-access policy", () => {
   let opa: RunningOpa;
   beforeAll(async () => {
@@ -200,7 +265,11 @@ describe("the tool-access policy", () => {
     "decides every tool call as the gate did before",
     { timeout: 120_000 },
     async () => {
-      const cases = [...singleConnectionCases(), ...twoConnectionCases()];
+      const cases = [
+        ...singleConnectionCases(),
+        ...twoConnectionCases(),
+        ...operationCases(),
+      ];
       const byAgent = Object.fromEntries(
         cases.map((c, i) => [`agent-${i}`, c.grants]),
       );
@@ -219,7 +288,7 @@ describe("the tool-access policy", () => {
               connection: next.c.connection,
               host: HOST,
               tool: next.c.tool,
-              operations: [],
+              operations: next.c.operations ?? [],
               people: null,
             };
             const want = previousToolAccessDecision(
@@ -235,6 +304,7 @@ describe("the tool-access policy", () => {
             const shape = (d: typeof want) => ({
               verdict: d.verdict,
               rules: d.rules.map((rule) => rule.connection),
+              operation: d.rules[0]?.operation ?? null,
               remember: d.rules.flatMap((rule) => rule.remember ?? []),
               answer: d.rules[0]?.answer?.verdict ?? null,
               version: d.version,
@@ -244,7 +314,7 @@ describe("the tool-access policy", () => {
           }
         }),
       );
-      expect(cases.length).toBeGreaterThan(8_000);
+      expect(cases.length).toBeGreaterThan(20_000);
       expect(mismatches.slice(0, 5)).toEqual([]);
     },
   );

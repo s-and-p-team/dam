@@ -252,9 +252,150 @@ test_the_decision_carries_the_data_version_and_the_deciding_rule if {
 	}]
 }
 
-test_the_input_may_carry_operations_and_people if {
+test_the_input_may_carry_people if {
 	i := object.union(call("w_tool"), {"operations": ["close"], "people": [{"username": "ann", "roles": ["tester"]}]})
 	verdict_of(one_connection("read-only", [], []), i) == "deny"
+}
+
+ops_call(tool, operations) := object.union(call(tool), {"operations": operations})
+
+strictest_want(verdicts) := v if {
+	top := max([tool_access.strictness[x] | some x in verdicts])
+	some v in verdicts
+	tool_access.strictness[v] == top
+}
+
+own_tool_rows(_, "none") := []
+
+own_tool_rows(tool, mode) := [row(null, tool, null, mode)] if mode != "none"
+
+tool_want(tool, "none", other) := {"r_tool": "allow", "w_tool": want_of_mode[other]}[tool]
+
+tool_want(_, mode, _) := want_of_mode[mode] if mode != "none"
+
+# A rule of one operation, in every mode, under every rule of its tool (its
+# own, or none, so its group's) and every rule of every other tool: the call
+# of that operation gets the operation's rule, and a call of another
+# operation of the same tool its tool's rule.
+operation_rule_failures contains [tool, tool_mode, other, mode, op, got] if {
+	some tool in ["r_tool", "w_tool"]
+	some tool_mode in array.concat(["none"], modes)
+	some other in modes
+	some mode in modes
+	some op in ["close", "label"]
+	rules := array.concat(array.concat(grant_rows("allow", other), own_tool_rows(tool, tool_mode)), [row(null, tool, "close", mode)])
+	want := {"close": want_of_mode[mode], "label": tool_want(tool, tool_mode, other)}[op]
+	got := verdict_of(one_connection(null, [], rules), ops_call(tool, [op]))
+	got != want
+}
+
+test_a_rule_of_one_operation_decides_that_operation_alone if {
+	print(operation_rule_failures)
+	count(operation_rule_failures) == 0
+}
+
+# A call that does two operations, over every pair of their rules: the
+# strictest wins, so both must be allowed for the call to be allowed.
+two_operation_failures contains [first, second, got] if {
+	some first in modes
+	some second in modes
+	rules := array.concat(grant_rows("allow", "allow"), [
+		row(null, "w_tool", "close", first),
+		row(null, "w_tool", "label", second),
+	])
+	want := strictest_want([want_of_mode[first], want_of_mode[second]])
+	got := verdict_of(one_connection(null, [], rules), ops_call("w_tool", ["close", "label"]))
+	got != want
+}
+
+test_a_call_of_two_operations_needs_both_allowed if {
+	print(two_operation_failures)
+	count(two_operation_failures) == 0
+}
+
+test_two_operations_are_allowed_only_when_both_are if {
+	rules := array.concat(grant_rows("allow", "block"), [
+		row(null, "w_tool", "close", "allow"),
+		row(null, "w_tool", "label", "allow"),
+	])
+	verdict_of(one_connection(null, [], rules), ops_call("w_tool", ["close", "label"])) == "allow"
+	verdict_of(one_connection(null, [], rules), ops_call("w_tool", ["close", "edit"])) == "deny"
+}
+
+# An unknown operation, with no rule of its tool, under every pair of group
+# rules: the rule of every other tool decides it, for a read tool too. A rule
+# of the tool itself, or of the operation named "unknown", never makes it
+# looser than that rule.
+unknown_operation_failures contains [tool, read, other, got] if {
+	some tool in ["r_tool", "w_tool"]
+	some read in modes
+	some other in modes
+	rules := array.concat(grant_rows(read, other), [
+		row(null, tool, "close", "allow"),
+		row(null, tool, "unknown", "allow"),
+	])
+	got := verdict_of(one_connection(null, [], rules), ops_call(tool, ["unknown"]))
+	got != strictest_want([want_of_mode[other], {"r_tool": want_of_mode[read], "w_tool": want_of_mode[other]}[tool]])
+}
+
+unknown_operation_failures contains [tool, own, other, got] if {
+	some tool in ["r_tool", "w_tool"]
+	some own in modes
+	some other in modes
+	rules := array.concat(grant_rows("allow", other), [row(null, tool, null, own)])
+	got := verdict_of(one_connection(null, [], rules), ops_call(tool, ["unknown"]))
+	got != strictest_want([want_of_mode[own], want_of_mode[other]])
+}
+
+test_an_unknown_operation_is_decided_by_the_rule_for_every_other_tool if {
+	print(unknown_operation_failures)
+	count(unknown_operation_failures) == 0
+}
+
+test_an_unknown_operation_follows_the_rule_for_every_other_tool_over_a_looser_read_rule if {
+	rules := grant_rows("allow", "block")
+	verdict_of(one_connection(null, [], rules), ops_call("r_tool", ["unknown"])) == "deny"
+	verdict_of(one_connection(null, [], rules), ops_call("r_tool", ["close"])) == "allow"
+}
+
+test_an_unknown_operation_under_a_tool_mode_takes_the_rule_of_every_other_tool if {
+	verdict_of(one_connection("read-only", [], []), ops_call("r_tool", ["unknown"])) == "deny"
+	verdict_of(one_connection("read-only", [], []), ops_call("r_tool", ["close"])) == "allow"
+	verdict_of(one_connection(null, mode_rows("ask_always"), []), ops_call("r_tool", ["close", "unknown"])) == "ask"
+}
+
+test_the_reason_names_the_deciding_operation if {
+	rules := array.concat(grant_rows("allow", "allow"), [row(null, "w_tool", "close", "block")])
+	d := decided(one_connection(null, [], rules), ops_call("w_tool", ["label", "close"]))
+	d.verdict == "deny"
+	d.reason == "the operation \"close\" of the tool \"w_tool\" is blocked by the Agent's rule for this operation"
+	d.rules[0].operation == "close"
+	d.rules[0].scope == "operation"
+}
+
+test_the_reason_of_an_operation_without_a_rule_names_its_tools_rule if {
+	rules := array.concat(grant_rows("allow", "ask_always"), [row(null, "w_tool", "close", "block")])
+	d := decided(one_connection(null, [], rules), ops_call("w_tool", ["label"]))
+	d.verdict == "ask"
+	d.reason == "the operation \"label\" of the tool \"w_tool\" is asked for by the Agent's rule for every other tool"
+}
+
+test_the_reason_of_an_unknown_operation_names_the_rule_for_every_other_tool if {
+	rules := array.concat(grant_rows("allow", "block"), [row(null, "w_tool", null, "allow")])
+	d := decided(one_connection(null, [], rules), ops_call("w_tool", ["unknown"]))
+	d.verdict == "deny"
+	d.reason == "an unknown operation of the tool \"w_tool\" is blocked by the Agent's rule for every other tool"
+}
+
+test_operations_on_a_host_with_two_grants_take_the_strictest_grant if {
+	d := three_grants(
+		array.concat(grant_rows("allow", "allow"), [row(null, "w_tool", "close", "ask_always")]),
+		array.concat(grant_rows("allow", "allow"), [row(null, "w_tool", "label", "block")]),
+		[],
+	)
+	verdict_of(d, object.union(unnamed("w_tool"), {"operations": ["close"]})) == "ask"
+	verdict_of(d, object.union(unnamed("w_tool"), {"operations": ["close", "label"]})) == "deny"
+	verdict_of(d, object.union(unnamed("w_tool"), {"operations": ["edit"]})) == "allow"
 }
 
 test_a_named_connection_the_data_holds_no_grant_of_is_refused if {
@@ -391,4 +532,66 @@ test_a_remembered_allow_does_not_loosen_a_stricter_grant_on_the_host if {
 	allowed := [id_row("a-read", "read", null, "allow"), answered_row("a-other", "other", null, "ask_once", "allow")]
 	blocking := grant_rows("allow", "block")
 	verdict_of(three_grants(allowed, blocking, []), unnamed("w_tool")) == "deny"
+}
+
+op_row(id, tool, operation, mode) := object.union(id_row(id, null, tool, mode), {"operation": operation})
+
+answered_op_row(id, tool, operation, mode, verdict) := object.union(answered_row(id, null, tool, mode, verdict), {"operation": operation})
+
+# The close operation of w_tool asks once, label is blocked, and every other
+# tool is allowed: a close asks and names its own row to remember; after a
+# remembered allow, a close goes through while a label follows its own rule.
+test_ask_once_on_one_operation if {
+	base := [id_row("r-read", "read", null, "allow"), id_row("r-other", "other", null, "allow")]
+	unanswered_rules := array.concat(base, [op_row("r-close", "w_tool", "close", "ask_once"), op_row("r-label", "w_tool", "label", "block")])
+	asked := decided(one_connection(null, [], unanswered_rules), ops_call("w_tool", ["close"]))
+	asked.verdict == "ask"
+	asked.rules[0].operation == "close"
+	asked.rules[0].remember == ["r-close"]
+	asked.reason == "the operation \"close\" of the tool \"w_tool\" is asked for by the Agent's rule for this operation"
+
+	allowed_rules := array.concat(base, [answered_op_row("r-close", "w_tool", "close", "ask_once", "allow"), op_row("r-label", "w_tool", "label", "block")])
+	allowed := decided(one_connection(null, [], allowed_rules), ops_call("w_tool", ["close"]))
+	allowed.verdict == "allow"
+	allowed.rules[0].answer.verdict == "allow"
+	allowed.rules[0].remember == []
+	verdict_of(one_connection(null, [], allowed_rules), ops_call("w_tool", ["label"])) == "deny"
+	verdict_of(one_connection(null, [], allowed_rules), ops_call("w_tool", ["edit"])) == "allow"
+}
+
+test_a_remembered_deny_of_an_operation_says_it_was_denied_before if {
+	rules := [
+		id_row("r-read", "read", null, "allow"),
+		id_row("r-other", "other", null, "allow"),
+		answered_op_row("r-close", "w_tool", "close", "ask_once", "deny"),
+	]
+	d := decided(one_connection(null, [], rules), ops_call("w_tool", ["close"]))
+	d.verdict == "deny"
+	d.rules[0].operation == "close"
+	d.reason == "the operation \"close\" of the tool \"w_tool\" is blocked: it was denied before, by ann at 2026-12-06T10:00:00Z, and the Agent's rule for this operation remembers that answer"
+}
+
+# A call of two operations that both ask once remembers both rows, so its one
+# answer covers the call; an operation without a rule of its own follows its
+# tool's ask_once rule and remembers that row.
+test_a_call_of_two_ask_once_operations_remembers_both if {
+	rules := [
+		id_row("r-read", "read", null, "allow"),
+		id_row("r-other", "other", null, "allow"),
+		id_row("r-tool", null, "w_tool", "ask_once"),
+		op_row("r-close", "w_tool", "close", "ask_once"),
+	]
+	d := decided(one_connection(null, [], rules), ops_call("w_tool", ["close", "label"]))
+	d.verdict == "ask"
+	d.rules[0].remember == ["r-close", "r-tool"]
+}
+
+test_an_unknown_operation_remembers_the_rule_that_asked if {
+	rules := [
+		id_row("r-read", "read", null, "allow"),
+		id_row("r-other", "other", null, "ask_once"),
+	]
+	d := decided(one_connection(null, [], rules), ops_call("w_tool", ["unknown"]))
+	d.verdict == "ask"
+	d.rules[0].remember == ["r-other"]
 }

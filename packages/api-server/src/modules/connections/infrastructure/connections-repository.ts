@@ -774,7 +774,9 @@ export function createConnectionsRepository(db: Db): ConnectionsRepository {
               scope.tool === null
                 ? isNull(toolRulesTable.tool)
                 : eq(toolRulesTable.tool, scope.tool),
-              isNull(toolRulesTable.operation),
+              scope.operation === null
+                ? isNull(toolRulesTable.operation)
+                : eq(toolRulesTable.operation, scope.operation),
             ),
           )
           .for("update");

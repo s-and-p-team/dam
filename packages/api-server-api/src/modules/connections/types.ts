@@ -142,10 +142,11 @@ export type ConnectionTool = z.infer<typeof connectionTool>;
 export const toolRule = z.enum(["allow", "ask", "ask_once", "block"]);
 export type ToolRule = z.infer<typeof toolRule>;
 
-// UNIT_BOUNDARY_DESCRIPTION: which rule of a grant's tool access a remembered answer belongs to: the rule of the read tools (`group: "read"`), of every other tool (`group: "write"`), or of one tool (`tool`).
+// UNIT_BOUNDARY_DESCRIPTION: which rule of a grant's tool access a remembered answer belongs to: the rule of the read tools (`group: "read"`), of every other tool (`group: "write"`), of one tool (`tool`), or of one operation of a tool (`tool` and `operation`).
 export const toolAnswerRule = z.union([
   z.strictObject({ group: z.enum(["read", "write"]) }),
   z.strictObject({ tool: z.string().min(1) }),
+  z.strictObject({ tool: z.string().min(1), operation: z.string().min(1) }),
 ]);
 export type ToolAnswerRule = z.infer<typeof toolAnswerRule>;
 
@@ -159,11 +160,12 @@ export const grantToolAnswer = z.object({
 });
 export type GrantToolAnswer = z.infer<typeof grantToolAnswer>;
 
-// UNIT_BOUNDARY_DESCRIPTION: the tool access of one Agent on one MCP Connection, kept on the grant. `read` is the rule of the read tools and `write` the rule of every other tool, a tool the stored list does not name included. `overrides` names the tools whose rule differs from their group's.
+// UNIT_BOUNDARY_DESCRIPTION: the tool access of one Agent on one MCP Connection, kept on the grant. `read` is the rule of the read tools and `write` the rule of every other tool, a tool the stored list does not name included. `overrides` names the tools whose rule differs from their group's. `operations` names, for a tool that does several things through its arguments, the operations whose rule differs from their tool's; an operation it leaves out follows its tool's rule. Absent is no rule for any operation.
 export const grantToolAccess = z.object({
   read: toolRule,
   write: toolRule,
   overrides: z.record(z.string(), toolRule),
+  operations: z.record(z.string(), z.record(z.string(), toolRule)).optional(),
 });
 export type GrantToolAccess = z.infer<typeof grantToolAccess>;
 

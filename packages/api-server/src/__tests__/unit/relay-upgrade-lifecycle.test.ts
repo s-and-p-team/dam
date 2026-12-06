@@ -225,6 +225,7 @@ describe("the lifetime of a relay socket", () => {
             scopes: ["agents:operate" as const],
             agentIds: "*",
           },
+          roles: [],
           surface: "ui",
           editor: null,
           attached: () => {},

@@ -10,12 +10,13 @@ The gateway enforces it on the Connection's MCP host, and a policy in an OPA sid
 
 ### Tool rules
 
-A grant holds one rule for the read tools, one for every other tool, and any tool with its own rule.
+A grant holds one rule for the read tools, one for every other tool, any tool with its own rule, and any operation with its own rule.
 A tool the server adds later follows the rule for every other tool.
 
 Tool rules are stored in a table of their own, one rule per row, not on the grant or the Connection.
 A row names an Agent and a Connection, and either a group of tools (the read tools, or every other tool) or one tool.
-Its mode is allow, ask always, ask once or block, and its origin says who set it; rules per operation are reserved for later.
+A row of one tool can also name one operation of that tool.
+Its mode is allow, ask always, ask once or block, and its origin says who set it.
 A row with no Agent is the Connection's tool mode, and a grant's rows go with the grant.
 The Connection still stores the tools it last read from the server: they, or the Template's own read list, decide which tools are read tools.
 
@@ -24,6 +25,20 @@ A Connection with no mode of its own takes its Template's default.
 A new grant starts at the stricter of a safe start and that mode.
 The safe start allows the read tools and asks for the rest.
 Setting the mode clears each grant's own access, so all Agents follow the mode.
+
+### Operations within a tool
+
+Some tools do several things through their arguments: GitHub's `issue_write` closes, reopens, assigns, relabels, edits or creates an issue.
+Such a tool is decided per **operation**, so an owner can let an Agent relabel issues and block closing them.
+The api-server reads a call's operations from the shape of its arguments only, in one place (`operationsOfCall` in `api-server-api`): which arguments are present, and the words `method` and `state` that choose what the tool does, never what an issue says.
+A call that does several operations yields all of them, and a shape nothing knows is the **unknown operation**.
+Adding a tool's operations is a change in that one place, which also gives the tool access screen and the CLI their list.
+
+An operation with its own rule takes it, and an operation without one follows its tool's rule.
+The unknown operation has no rule of its own: it takes the stricter of its tool's rule and the rule for every other tool, as a tool the server adds later does.
+A call that does several operations takes the strictest of their rules, so each must be allowed: block beats ask, and ask beats allow.
+A rule of an operation equal to its tool's rule is not stored, and a rule of an operation nothing reads from a call is refused.
+The tool access screen expands such a tool into its operations, each with the same control as a tool, and `dam connection scope --agent` sets one with `--operation issue_write.close=block`.
 
 ### At the gateway
 
@@ -39,7 +54,7 @@ No answer within the hold window refuses the call.
 
 An ask once rule asks on its first call, and its answer becomes the rule's **remembered answer**: the verdict, who gave it and when.
 Later calls follow it without asking: a remembered allow sends the call on to the egress rules, and a remembered deny refuses it with a text that says it was denied before.
-An answer covers exactly what its rule covers, the read tools, every other tool or one tool, and holds until it is reset; it never expires.
+An answer covers exactly what its rule covers, the read tools, every other tool, one tool or one operation of a tool, and holds until it is reset; it never expires.
 Answers are stored in a table of their own, one per rule, and go with their rule: a rule that is deleted, written again or set to another mode drops its answer.
 Saving a tool access writes again only the rules it changes, so the answers of the others stay.
 **Ask again**, on the remembered answer in the tool access dialog, forgets it, and the next call asks.
@@ -66,8 +81,18 @@ Each change takes a new data version, larger than every earlier one, and the gat
 A sidecar that restarted empty is filled again as soon as a decision finds no data.
 
 Each row goes with its id and its remembered answer, and an ask once row with an answer gives that answer's verdict.
-A decision names the ask once rules without an answer that it read, so the gate can hold the call for them, and the answer it followed, so a refusal can say it was denied before.
-Operations and the people the Agent acts for are part of the policy's input, sent empty for now.
+A decision names the ask once rules without an answer that the call read, the rules of each of its operations included, so the gate can hold the call for them, the answer it followed, so a refusal can say it was denied before, and the operation that decided it, so a refusal can name it.
+The gate sends each call's operations in the policy's input, and asks once for each tool and set of operations in a body.
+
+### The people the Agent acts for
+
+The policy's input names the people the Agent acts for, so a rule can depend on the person who asked.
+They come from the chat relay's record of the Agent's open turns, which the gate reads in the same process ([agent-editors](agent-editors.md#who-did-what)): the Sender of each running prompt, and anyone who steered it.
+Each person is their Keycloak username and the realm roles in the token they signed in with, which the api-server verified when the relay socket opened.
+A sign-in with an API key carries no realm roles.
+A call with nobody behind it, such as a scheduled run or a channel turn without a signed-in Sender, gives people null.
+The record is per Agent, not per Session, so a call made while a person's turn is open is decided for that person.
+No rule reads the people yet.
 
 ## Guarantees
 
@@ -78,6 +103,7 @@ Operations and the people the Agent acts for are part of the policy's input, sen
 - The gateway reads which grants limit a request on every request, with no cache; an access it cannot read blocks every tool.
 - A tool call the policy cannot decide is refused with a retry: the sidecar unreachable, no decision, or a decision from data older than the last change.
 - Approve once sends exactly one call.
+- The people the Agent acts for are the Senders the relay stamped and the realm roles of their verified sign-in, never a Sender the client claims.
 
 ## Related
 

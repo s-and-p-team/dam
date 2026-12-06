@@ -2,7 +2,6 @@ import type {
   ConnectionView,
   GrantToolAccess,
   GrantToolAnswer,
-  ToolAnswerRule,
 } from "api-server-api";
 import { useState } from "react";
 
@@ -21,13 +20,14 @@ import {
 } from "../api/mutations.js";
 import {
   accessSummary,
+  answerRuleKey,
   sameAccess,
   TOOL_GROUP_TITLE,
 } from "../lib/grant-tool-access.js";
 import { mutationMessage } from "../lib/mutation-message.js";
 import { AccessSummaryBadge } from "./access-summary-label.js";
 import { ToolListStatus } from "./tool-list-status.js";
-import { type ToolAnswers,ToolRuleGroup } from "./tool-rule-group.js";
+import { type ToolAnswers, ToolRuleGroup } from "./tool-rule-group.js";
 
 export interface GrantAgent {
   id: string;
@@ -44,9 +44,6 @@ interface Props {
 
 const NO_ANSWERS: readonly GrantToolAnswer[] = [];
 
-const ruleKey = (rule: ToolAnswerRule) =>
-  "tool" in rule ? `tool:${rule.tool}` : `group:${rule.group}`;
-
 // UNIT_BOUNDARY_DESCRIPTION: the dialog where the owner sets what one Agent may do with the tools of one MCP connection: a rule for the tools that read, one for the tools that post or change, and a tool that differs from its group as an exception. Each rule is Allow, Ask always, Ask once or Block; an Ask once rule shows its remembered answer, who gave it and when, with Ask again, which forgets the answer at once, apart from Save. A tool the server adds later follows the second group. Save changes this Agent's grant only, never another Agent's, and forgets the answer of every rule whose mode it changes.
 export function GrantToolAccessDialog({
   agent,
@@ -60,7 +57,9 @@ export function GrantToolAccessDialog({
   const save = useSetGrantToolAccess();
   const reset = useResetToolAnswer();
   const remembered: ToolAnswers = {
-    answers: answers.filter((answer) => !cleared.has(ruleKey(answer.rule))),
+    answers: answers.filter(
+      (answer) => !cleared.has(answerRuleKey(answer.rule)),
+    ),
     saved: access,
     pending: reset.isPending,
     onAskAgain: (rule) =>
@@ -68,7 +67,7 @@ export function GrantToolAccessDialog({
         { agentId: agent.id, connectionId: connection.id, rule },
         {
           onSuccess: () =>
-            setCleared((was) => new Set([...was, ruleKey(rule)])),
+            setCleared((was) => new Set([...was, answerRuleKey(rule)])),
         },
       ),
   };
