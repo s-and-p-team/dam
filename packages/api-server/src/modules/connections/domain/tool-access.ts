@@ -327,16 +327,19 @@ function grantsOnHost(
   });
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the tool-access limit that applies to one request an Agent sends to a host, or null when nothing limits it. Only a granted Connection whose MCP server is on that host can limit a request, and only when its grant has a rule other than allow. A request that names such a Connection is decided by that grant's rules alone. Any other request can still leave with a granted credential, because the gateway adds one where nothing contests the host, so it is decided by every grant of the Agent there; the tool-access policy gives each tool the strictest of their rules. The Connection a refusal names is the first limiting one with a block, else the first limiting one, since block refuses at once and never asks a person for an approval they did not expect. */
+/* UNIT_BOUNDARY_DESCRIPTION: the tool-access limit that applies to one request an Agent sends to a host, or null when nothing limits it. Only a granted Connection whose MCP server is on that host can limit a request, and only when its grant has a rule other than allow, or for an Agent with Sentry on (`everyGrant`), whose every call the company security policy's rules may decide. A request that names such a Connection is decided by that grant's rules alone. Any other request can still leave with a granted credential, because the gateway adds one where nothing contests the host, so it is decided by every grant of the Agent there; the tool-access policy gives each tool the strictest of their rules. The Connection a refusal names is the first limiting one with a block, else the first limiting one, since block refuses at once and never asks a person for an approval they did not expect. */
 export function toolAccessFor(
   granted: readonly GrantedConnection[],
   templateOf: (templateId: string) => ToolAccessTemplate | null | undefined,
   request: { host: string; connectionId: string | null },
+  opts: { everyGrant?: boolean } = {},
 ): ToolAccessLimit | null {
   const onHost = grantsOnHost(granted, templateOf, request.host);
   const named = onHost.find((grant) => grant.id === request.connectionId);
   const subjects = named ? [named] : onHost;
-  const limiting = subjects.filter((grant) => limitsToolCalls(grant.access));
+  const limiting = subjects.filter(
+    (grant) => opts.everyGrant === true || limitsToolCalls(grant.access),
+  );
   const shown =
     limiting.find((grant) => blocksAny(grant.access)) ?? limiting[0];
   if (!shown) return null;
@@ -350,10 +353,11 @@ export function toolAccessFor(
   };
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: a granted Connection whose grant has a rule other than allow, on any host, or null when every grant the gateway reads allows every tool. A grant with a block comes first. It is for a request whose real host the gateway did not say. */
+/* UNIT_BOUNDARY_DESCRIPTION: a granted Connection whose grant has a rule other than allow (any grant, with `everyGrant`), on any host, or null when every grant the gateway reads allows every tool. A grant with a block comes first. It is for a request whose real host the gateway did not say. */
 export function heldToolAccess(
   granted: readonly GrantedConnection[],
   templateOf: (templateId: string) => ToolAccessTemplate | null | undefined,
+  opts: { everyGrant?: boolean } = {},
 ): LimitingConnection | null {
   const limiting = granted.flatMap((grant) => {
     if (!mcpServerOf(grant.connection)) return [];
@@ -361,7 +365,7 @@ export function heldToolAccess(
       grant,
       templateOf(grant.connection.templateId),
     );
-    return limitsToolCalls(access)
+    return opts.everyGrant === true || limitsToolCalls(access)
       ? [{ connection: limitingConnectionOf(grant.connection), access }]
       : [];
   });

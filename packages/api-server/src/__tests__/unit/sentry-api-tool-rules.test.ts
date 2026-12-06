@@ -77,6 +77,10 @@ async function world(opts: { sentry?: boolean } = {}) {
         h.rows.get(connectionId)?.ownerId ?? null,
       serviceFor: () => h.svc,
     }),
+    companyPolicy: {
+      read: () => Promise.reject(new Error("not in this test")),
+      write: () => Promise.reject(new Error("not in this test")),
+    },
   });
   const path = `/internal/sentry/agents/agent-1/connections/${id}/tool-rules`;
   const put = (body: unknown, token: string | null = TOKEN) =>

@@ -42,6 +42,24 @@ function sourceOf(source: RefusingRuleSource): string {
   return " Its rule is a setting the Connection's owner chose for this agent.";
 }
 
+// UNIT_BOUNDARY_DESCRIPTION: a rule of the company security policy that refused a call, as a refusal names it: the policy's own sentence, the person the Agent acts for who does not meet it (null when nobody signed in is behind the call), and the roles any one of which they would need.
+export interface RefusingCompanyRule {
+  readonly text: string;
+  readonly person: string | null;
+  readonly roles: readonly string[];
+}
+
+function companyWhy(rule: RefusingCompanyRule): string {
+  const roles = rule.roles.map(shown);
+  const who =
+    rule.person === null
+      ? "nobody signed in is behind this call"
+      : roles.length === 1
+        ? `${shown(rule.person)} does not hold ${roles[0]!}`
+        : `${shown(rule.person)} holds none of ${roles.join(", ")}`;
+  return `the company security policy says: "${quoted(rule.text)}" and ${who}`;
+}
+
 function limits(limit: ToolAccessLimit): string {
   return `the Connection "${limit.connectionName}" limits the tool calls of this agent`;
 }
@@ -116,7 +134,7 @@ function refusedList(refused: readonly RefusedTool[]): string {
   return `the tools ${named.join(", ")} are`;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the answer to a tool call of a tool that is blocked for this agent. It is a JSON-RPC error on a successful HTTP reply, one for each request of the body that has an id, and none for an answer the client sent to the server, so the MCP client hands the text to the agent as the tool's error and the session goes on. The text says that the platform's gateway refused the call, not the server, names the tool and the Connection, says the tool is blocked for this agent, and says who can allow it and where. A tool refused by a rule of one of its operations is named by that operation ("the close operation of the tool "issue_write""). A tool whose Ask once rule remembers a deny says it was denied before, and when, and that Ask again asks anew. Otherwise a refusal of one tool names its rule's source: a rule from the Agent's description quotes the description's words, and any other rule of the grant says it is the Connection's owner's setting.
+// UNIT_BOUNDARY_DESCRIPTION: the answer to a tool call of a tool that is blocked for this agent. It is a JSON-RPC error on a successful HTTP reply, one for each request of the body that has an id, and none for an answer the client sent to the server, so the MCP client hands the text to the agent as the tool's error and the session goes on. The text says that the platform's gateway refused the call, not the server, names the tool and the Connection, says the tool is blocked for this agent, and says who can allow it and where. A tool refused by a rule of one of its operations is named by that operation ("the close operation of the tool "issue_write""). A tool whose Ask once rule remembers a deny says it was denied before, and when, and that Ask again asks anew. Otherwise a refusal of one tool names its rule's source: a rule from the Agent's description quotes the description's words, and any other rule of the grant says it is the Connection's owner's setting. A call a rule of the company security policy refused quotes the policy's sentence and names the person who does not meet it, or says nobody signed in is behind the call, and says only an Operator changes the policy.
 export function refusedToolCalls(
   limit: ToolAccessLimit,
   input: {
@@ -125,9 +143,14 @@ export function refusedToolCalls(
     batch: boolean;
     deniedBefore?: { answeredAt: string };
     setFrom?: RefusingRuleSource;
+    company?: RefusingCompanyRule;
   },
 ): ToolAccessRefusal {
   const unsent = input.batch ? " No request of this batch was sent." : "";
+  if (input.company) {
+    const message = `Refused by the platform's egress gateway, not by ${limit.host}: ${refusedList(input.refused)} blocked for this agent on the Connection "${limit.connectionName}", because ${companyWhy(input.company)}, so the call was not made.${unsent} The company security policy applies to every agent; only an Operator can change it, on the Operator page, and who holds a role is set in the install's sign-in.`;
+    return jsonRpcErrors(message, input.ids, input.batch);
+  }
   const tools = refusedList(input.refused);
   const [only] = input.refused;
   const one = only !== undefined && input.refused.length === 1;

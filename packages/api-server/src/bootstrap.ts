@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { createRemoteJWKSet } from "jose";
 import { readFileSync } from "node:fs";
 import { composeLoginTestimonialsModule } from "./modules/login-testimonials/index.js";
+import { composeCompanyPolicyModule } from "./modules/company-policy/index.js";
+import { companyRulesDataOf } from "./modules/company-policy/domain/company-rules-data.js";
 import { sweepTestimonialPhotos } from "./modules/login-testimonials/infrastructure/testimonial-photos.js";
 import {
   controlAgents,
@@ -18,6 +20,7 @@ import {
 import {
   ChannelType,
   CURVE_BENDER_DEPLOYMENT_TEMPLATE_ID,
+  type CompanyRuleInput,
 } from "api-server-api";
 import {
   createAgentInformer,
@@ -461,6 +464,7 @@ import {
   listManagedConnectionOwners,
 } from "./modules/connections/compose.js";
 import { createConnectionsRepository } from "./modules/connections/index.js";
+import { mcpServerOf } from "./modules/connections/domain/tool-access.js";
 import { composeToolPolicy } from "./modules/tool-policy/compose.js";
 import { createActingFor } from "./modules/tool-policy/domain/acting-for.js";
 import { oauthCallbackUrl } from "./modules/connections/domain/oauth-callback-url.js";
@@ -1397,9 +1401,49 @@ export async function bootstrap() {
         : {}),
     },
   });
+  const agentHasSentry = async (agentId: string) =>
+    config.sentryEnabled &&
+    (await agentsRepo.get(agentId).catch(() => null))?.spec.sentry === true;
+  const sentryAgentsNow = async () =>
+    (await agentsRepo.list()).filter((agent) => agent.spec.sentry === true);
+  const companyPolicy = composeCompanyPolicyModule({
+    db,
+    agentNames: async () =>
+      new Map(
+        (await agentsRepo.list()).map(
+          (agent) => [agent.id, agent.spec.name ?? agent.name] as const,
+        ),
+      ),
+    changed: () => toolPolicy.sync.changed(),
+    sentryOn: agentHasSentry,
+    mcpHostOf: async (agentId, connectionId) => {
+      const granted =
+        await createConnectionsRepository(db).listGrantedConnections(agentId);
+      const held = granted.find(
+        (grant) => grant.connection.id === connectionId,
+      );
+      return held ? (mcpServerOf(held.connection)?.host ?? null) : null;
+    },
+  });
+  const toolAccessData = createToolAccessData(db, connectionsBoot.templates);
   const toolPolicy = composeToolPolicy({
     opaUrl: config.opaUrl,
-    data: createToolAccessData(db, connectionsBoot.templates),
+    data: {
+      read: async () => {
+        const [tools, rules, sentryAgents] = await Promise.all([
+          toolAccessData.read(),
+          companyPolicy.readRules(),
+          sentryAgentsNow(),
+        ]);
+        return {
+          ...tools,
+          ...companyRulesDataOf(
+            rules,
+            sentryAgents.map((agent) => agent.id),
+          ),
+        };
+      },
+    },
     log: (message) => getLogger().warn(message),
   });
   const toolAccessChangesSub = connectionsBoot.toolAccessChanges.subscribe(
@@ -2655,6 +2699,7 @@ export async function bootstrap() {
     toolAccessConnections: createToolAccessConnections(
       db,
       connectionsBoot.templates,
+      agentHasSentry,
     ),
     toolAccessDecisions: toolPolicy.decisions,
     toolAccessPeople: actingFor,
@@ -3392,6 +3437,8 @@ export async function bootstrap() {
     spendCeilingsForOperator: spend.ceilingsForOperator,
     spendHold,
     loginTestimonials,
+    companyPolicy,
+    toolPolicyChanged: () => void toolPolicy.sync.changed(),
     userBudgetsForOperator: composeUserBudgetsAdmin({
       k8s: k8sClient,
       agentStore: { authority: config.agentStore, db },
@@ -3629,6 +3676,11 @@ export async function bootstrap() {
                 ?.ownerId ?? null,
             serviceFor: connectionsServiceFor,
           }),
+          companyPolicy: {
+            read: companyPolicy.read,
+            write: (version: number, rules: readonly CompanyRuleInput[]) =>
+              companyPolicy.rules.write(version, rules),
+          },
         };
   const extAuthzDeps = {
     port: config.extAuthzPort,

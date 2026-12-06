@@ -747,6 +747,8 @@ export interface StorageGatePort {
 
 export function createAgentsService(deps: {
   repo: AgentsRepository;
+  /* UNIT_BOUNDARY_DESCRIPTION: an Agent's Sentry switch changed, which decides whether the company security policy's rules apply to its calls, so the tool-access policy's data is pushed again. */
+  sentryChanged?: () => void;
   agentEnvRepo: AgentEnvRepository;
   agentIdleTimeoutMinutes: number;
   owner: string | undefined;
@@ -2175,6 +2177,7 @@ export function createAgentsService(deps: {
           ? await deps.repo.updateSpec(input.id, deps.owner, patch)
           : await deps.repo.get(input.id, deps.owner);
       if (!infra) return null;
+      if (input.sentry !== undefined) deps.sentryChanged?.();
 
       let runtimeStateChanged = input.webSearchControl !== undefined;
       let env = input.env;

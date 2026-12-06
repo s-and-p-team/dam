@@ -14,6 +14,8 @@ import {
 } from "@/components/modal";
 import { Callout } from "@/components/ui/callout";
 
+import { useCompanyRulesForAgent } from "../../company-policy/api/agent-rules.js";
+import { CompanyRuleNotes } from "../../company-policy/components/company-rule-note.js";
 import {
   useRefreshConnectionTools,
   useResetToolAnswer,
@@ -51,7 +53,7 @@ interface Props {
 const NO_ANSWERS: readonly GrantToolAnswer[] = [];
 const NO_ORIGINS: readonly GrantToolOrigin[] = [];
 
-// UNIT_BOUNDARY_DESCRIPTION: the dialog where the owner sets what one Agent may do with the tools of one MCP connection: a rule for the tools that read, one for the tools that post or change, and a tool that differs from its group as an exception. Each rule is Allow, Ask always, Ask once or Block, and says where it came from: from the Agent's description, with its words, or set by someone; an Ask once rule shows its remembered answer, who gave it and when, with Ask again, which forgets the answer at once, apart from Save. A tool the server adds later follows the second group. Save changes this Agent's grant only, never another Agent's, and forgets the answer of every rule whose mode it changes.
+// UNIT_BOUNDARY_DESCRIPTION: the dialog where the owner sets what one Agent may do with the tools of one MCP connection: a rule for the tools that read, one for the tools that post or change, and a tool that differs from its group as an exception. Each rule is Allow, Ask always, Ask once or Block, and says where it came from: from the Agent's description, with its words, or set by someone; an Ask once rule shows its remembered answer, who gave it and when, with Ask again, which forgets the answer at once, apart from Save. A tool the server adds later follows the second group. The company security policy's rules that cover the Agent show read-only, those of the whole Agent at the top and the others under their tool or operation, beside the Agent's own rules, which stay the owner's to change. Save changes this Agent's grant only, never another Agent's, and forgets the answer of every rule whose mode it changes.
 export function GrantToolAccessDialog({
   agent,
   connection,
@@ -84,6 +86,7 @@ export function GrantToolAccessDialog({
     reset.error,
     "Couldn't forget the answer. Please try again.",
   );
+  const companyRules = useCompanyRulesForAgent(agent.id, connection.id).data;
   const refresh = useRefreshConnectionTools();
   const toolAccess = refresh.data ?? connection.toolAccess;
   const tools = toolAccess?.tools ?? null;
@@ -117,6 +120,20 @@ export function GrantToolAccessDialog({
         closeTestId="grant-tool-access-close"
       />
       <DialogBody className="flex flex-col gap-3">
+        {companyRules && companyRules.agentWide.length > 0 && (
+          <div
+            className="rounded-lg border border-border px-3 py-2.5"
+            data-testid="grant-tool-access-company"
+          >
+            <p className="mb-1 text-sm font-semibold text-foreground">
+              Every tool of this agent
+            </p>
+            <CompanyRuleNotes
+              rules={companyRules.agentWide}
+              testId="grant-tool-access-company-rules"
+            />
+          </div>
+        )}
         <ToolRuleGroup
           group="read"
           access={draft}
@@ -124,6 +141,7 @@ export function GrantToolAccessDialog({
           onChange={setDraft}
           remembered={remembered}
           origins={shownOrigins}
+          company={companyRules?.tools}
         />
         <ToolRuleGroup
           group="write"
@@ -132,6 +150,7 @@ export function GrantToolAccessDialog({
           onChange={setDraft}
           remembered={remembered}
           origins={shownOrigins}
+          company={companyRules?.tools}
           defaultOpen
         />
         <p className="text-sm text-muted-foreground">

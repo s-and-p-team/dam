@@ -19,6 +19,13 @@ const decisionSchema = z.object({
       operation: z.string().optional(),
       remember: z.array(z.string()).optional(),
       answer: answerSchema.optional(),
+      company: z
+        .object({
+          text: z.string(),
+          person: z.string().nullable(),
+          roles: z.array(z.string()),
+        })
+        .optional(),
       set_from: z
         .object({
           origin: z.enum(["description", "user", "migrated"]),
@@ -49,11 +56,16 @@ type Decision =
         readonly reason: string | null;
         readonly by: string | null;
       };
+      readonly company?: {
+        readonly text: string;
+        readonly person: string | null;
+        readonly roles: readonly string[];
+      };
       readonly version: number;
     }
   | { readonly kind: "undecided"; readonly reason: string };
 
-/* UNIT_BOUNDARY_DESCRIPTION: asks the OPA sidecar's tool-access policy for the decision on one tool call, and fails closed. A decision names the ask once rules whose answer is to be remembered (every deciding rule's, each once) and the remembered answer the deciding rule followed, if any, and the operation of the call that decided it, when a rule of one operation did, and where the deciding rule came from (the Agent's description and its words, or a person's setting). A sidecar that cannot be reached, an answer that is not a decision (no data at all gives none), and a decision made from a data version older than the last change this process made are each undecided, which the gate refuses. The version required is read before the question is sent. An answer from missing or old data, or a deny that names no rule, as the policy gives on data that does not hold the Agent's grant, also asks the sync to refill the sidecar. */
+/* UNIT_BOUNDARY_DESCRIPTION: asks the OPA sidecar's tool-access policy for the decision on one tool call, and fails closed. A decision names the ask once rules whose answer is to be remembered (every deciding rule's, each once) and the remembered answer the deciding rule followed, if any, and the operation of the call that decided it, when a rule of one operation did, and where the deciding rule came from (the Agent's description and its words, or a person's setting), or the company security policy's rule that refused it, with its sentence and the person who does not meet it. A sidecar that cannot be reached, an answer that is not a decision (no data at all gives none), and a decision made from a data version older than the last change this process made are each undecided, which the gate refuses. The version required is read before the question is sent. An answer from missing or old data, or a deny that names no rule, as the policy gives on data that does not hold the Agent's grant, also asks the sync to refill the sidecar. */
 export function createOpaToolDecisions(deps: {
   opa: OpaClient;
   requiredVersion: () => number;
@@ -91,6 +103,7 @@ export function createOpaToolDecisions(deps: {
       const remembered = decision.rules[0]?.answer;
       const operation = decision.rules[0]?.operation;
       const setFrom = decision.rules[0]?.set_from;
+      const company = decision.rules[0]?.company;
       return {
         kind: "decided",
         verdict: decision.verdict,
@@ -110,6 +123,7 @@ export function createOpaToolDecisions(deps: {
             }
           : {}),
         ...(setFrom ? { setFrom } : {}),
+        ...(company ? { company } : {}),
         version: decision.version,
       };
     },

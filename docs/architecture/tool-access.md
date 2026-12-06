@@ -106,6 +106,26 @@ Each row goes with its id, its origin, its reason and who set it, and its rememb
 A decision names the ask once rules without an answer that the call read, the rules of each of its operations included, so the gate can hold the call for them, the answer it followed, so a refusal can say it was denied before, and the operation that decided it, so a refusal can name it.
 The gate sends each call's operations in the policy's input, and asks once for each tool and set of operations in a body.
 
+### The company security policy
+
+An Operator writes the **company security policy** once, in plain language, on the Operator page, which an install with Sentry shows.
+Each save replaces the text and counts up its version, and the policy needs no Agent or gateway restart.
+Sentry reads each new version through the Sentry API (`GET /internal/sentry/company-policy`) and splits it into **company rules** about who may do what.
+A company rule is data: the policy's sentence, the operations it covers (a tool of an MCP host, and one of its operations or every one) or the Agents it covers, either empty for every one, and the realm roles any one of which a person must hold.
+Sentry writes the rules of one version with `PUT /internal/sentry/company-rules`, with the version, and the write replaces every company rule, so a new version's rules replace the old version's.
+A write for a version the policy no longer holds is refused as stale, so Sentry splits the newer one; until it writes, the earlier version's rules still decide, and the Operator page says so.
+The endpoint takes only rules about who may do what: rules about which data may go where are Sentry's own and never reach the database.
+The Operator page lists the rules under the text, read-only.
+The rules are read-only everywhere: no API of the app writes one, and the only way to change them is the policy's text.
+An Agent's tool access dialog shows the company rules that cover it, read-only, beside the Agent's own rules: those of the whole Agent at the top, the others under their tool or operation, each with a lock, who it leaves the call to and the sentence quoted.
+
+The company rules decide only Agents with Sentry on, and for them every grant on an MCP host is asked about, an allow-all one included.
+Every person the Agent acts for must hold one of the roles of every company rule that covers the call, and nobody at all holds none.
+A rule of one operation also covers the unknown operation of its tool, which could be that operation.
+A company rule never allows: an allow, an ask or a remembered allow of the tool rules that a covering rule is not met for becomes a deny, and a tool rule's own deny keeps its reason.
+The refusal quotes the policy's sentence and names the person, such as `the company security policy says: "Only testers may close issues." and alice does not hold tester`, or says nobody signed in is behind the call, and says only an Operator changes the policy.
+The rules go to the policy's data with the tool rules, under `company`, with the Agents that have Sentry on under `sentry_agents`; a write of the rules or a change of an Agent's Sentry switch pushes a new data version.
+
 ### The people the Agent acts for
 
 The policy's input names the people the Agent acts for, so a rule can depend on the person who asked.
@@ -114,7 +134,7 @@ Each person is their Keycloak username and the realm roles in the token they sig
 A sign-in with an API key carries no realm roles.
 A call with nobody behind it, such as a scheduled run or a channel turn without a signed-in Sender, gives people null.
 The record is per Agent, not per Session, so a call made while a person's turn is open is decided for that person.
-No rule reads the people yet.
+The company security policy's rules read them.
 
 ## Guarantees
 
@@ -127,6 +147,7 @@ No rule reads the people yet.
 - The gateway reads which grants limit a request on every request, with no cache; an access it cannot read blocks every tool.
 - A tool call the policy cannot decide is refused with a retry: the sidecar unreachable, no decision, or a decision from data older than the last change.
 - Approve once sends exactly one call.
+- Company rules are written by Sentry alone, through the Sentry API, for the policy version an Operator saved, and nobody edits one in the app.
 - The people the Agent acts for are the Senders the relay stamped and the realm roles of their verified sign-in, never a Sender the client claims.
 
 ## Related

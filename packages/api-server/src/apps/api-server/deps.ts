@@ -1,4 +1,5 @@
-import type { ChildInheritance } from "api-server-api";
+import type { ChildInheritance, CompanyRulesReader } from "api-server-api";
+import type { CompanyPolicyForOperator } from "../../modules/company-policy/index.js";
 import type { ActingFor } from "../../modules/tool-policy/domain/acting-for.js";
 import type { AgentAccess } from "../../modules/agent-keys/index.js";
 import type { CoreV1Api } from "@kubernetes/client-node";
@@ -130,6 +131,12 @@ export interface ApiServerDeps {
     readPublic: PublicTestimonials;
     photos: TestimonialPhotos;
   };
+  companyPolicy: {
+    forOperator: CompanyPolicyForOperator;
+    forAgent: CompanyRulesReader;
+  };
+  /* UNIT_BOUNDARY_DESCRIPTION: tells the tool-access policy's sync that something its data holds changed outside the Connections module, such as an Agent's Sentry switch. */
+  toolPolicyChanged: () => void;
   providerStatus: ProviderStatusService;
   outageAlerts: OutageAlertNotices;
   approvalsRelay: ApprovalsRelayService;

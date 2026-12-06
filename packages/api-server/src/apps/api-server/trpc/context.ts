@@ -167,6 +167,8 @@ export function createApiContextFactory(boot: ApiServerDeps) {
     spendHold,
     userBudgetsForOperator,
     loginTestimonials,
+    companyPolicy,
+    toolPolicyChanged,
     providerStatus,
     outageAlerts,
     wrapperFrameSender,
@@ -328,6 +330,7 @@ export function createApiContextFactory(boot: ApiServerDeps) {
       });
     const { agents, isOwnedAgent } = composeAgentsModule({
       api,
+      sentryChanged: toolPolicyChanged,
       resolveSlackWorkspace: boot.resolveSlackWorkspace,
       slackChannelMembership: (keycloakSub, slackChannelId, teamId) =>
         channelManager.slackChannelMembership(
@@ -925,6 +928,11 @@ export function createApiContextFactory(boot: ApiServerDeps) {
       spendCeilings: spendCeilingsForOperator(user.sub),
       userBudgets: userBudgetsForOperator(user.sub),
       loginTestimonials: loginTestimonials.forOperator(user.sub),
+      companyPolicy: companyPolicy.forOperator({
+        sub: user.sub,
+        email: user.email ?? null,
+      }),
+      companyRules: companyPolicy.forAgent,
       providerStatus,
       user,
       assistants: {

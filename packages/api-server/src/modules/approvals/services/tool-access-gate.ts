@@ -65,6 +65,13 @@ export interface ToolRuleSource {
   readonly by: string | null;
 }
 
+/* UNIT_BOUNDARY_DESCRIPTION: a rule of the company security policy that refused a call: its sentence, the person the Agent acts for who does not meet it, or null when nobody is behind the call, and the roles any one of which they would need. */
+export interface CompanyRuleRefusal {
+  readonly text: string;
+  readonly person: string | null;
+  readonly roles: readonly string[];
+}
+
 /* UNIT_BOUNDARY_DESCRIPTION: the policy's answer to one tool call. Decided: the verdict, its reason, the Connections whose rules gave it (the deciding one first), the operation of the call that decided it, when a rule of one operation did, the Ask once rules without an answer that it read (by id), whose answer is remembered when the call asks, the remembered answer the deciding rule followed, if any, where the deciding rule of a grant came from, and the data version it was made from. Undecided: the policy could not be reached, answered something that is not a decision, or decided from data older than the last change, so the call is refused. */
 export type ToolAccessDecision =
   | {
@@ -76,6 +83,7 @@ export type ToolAccessDecision =
       readonly remember: readonly string[];
       readonly answer?: RememberedToolAnswer;
       readonly setFrom?: ToolRuleSource;
+      readonly company?: CompanyRuleRefusal;
       readonly version: number;
     }
   | { readonly kind: "undecided"; readonly reason: string };
@@ -162,6 +170,7 @@ function ruleOfDecision(
   readonly answer?: RememberedToolAnswer;
   readonly operation?: string;
   readonly setFrom?: ToolRuleSource;
+  readonly company?: CompanyRuleRefusal;
 } {
   if (decision.kind === "undecided")
     return {
@@ -190,6 +199,7 @@ function ruleOfDecision(
       ? { operation: decision.operation }
       : {}),
     ...(decision.setFrom ? { setFrom: decision.setFrom } : {}),
+    ...(decision.company ? { company: decision.company } : {}),
   };
 }
 
@@ -443,12 +453,16 @@ export function createToolAccessGate(deps: {
               ...(firstBlocked.setFrom
                 ? { setFrom: firstBlocked.setFrom }
                 : {}),
+              ...(firstBlocked.company
+                ? { company: firstBlocked.company }
+                : {}),
             },
           ),
           {
             tools: tools.map((name) => name.slice(0, MAX_LOGGED_NAME)),
             why: firstBlocked.reason,
             ...(firstBlocked.answer ? { remembered: true } : {}),
+            ...(firstBlocked.company ? { source: "company" } : {}),
           },
         );
       }

@@ -22,9 +22,11 @@ interface Props {
   onOperationReset?: (operation: string) => void;
   operationAnswer?: (operation: string) => ReactNode;
   operationOrigin?: (operation: string) => ReactNode;
+  company?: ReactNode;
+  operationCompany?: (operation: string) => ReactNode;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: one tool in the tool access dialog with its Allow, Ask always, Ask once or Block control, and under it where its own rule came from, when it has one, and the remembered answer of its own Ask once rule. A tool with its own rule that the tool list does not name is marked as such and can always be reset, because its rule holds at the gateway even though the list does not show the tool. A tool that does several things through its arguments expands into its operations, each with its own control and its own remembered answer.
+// UNIT_BOUNDARY_DESCRIPTION: one tool in the tool access dialog with its Allow, Ask always, Ask once or Block control, and under it where its own rule came from, when it has one, and the remembered answer of its own Ask once rule, and the company rules that cover the tool, read-only. A tool with its own rule that the tool list does not name is marked as such and can always be reset, because its rule holds at the gateway even though the list does not show the tool. A tool that does several things through its arguments expands into its operations, each with its own control and its own remembered answer.
 export function ToolRuleRow({
   name,
   listed,
@@ -39,6 +41,8 @@ export function ToolRuleRow({
   onOperationReset = () => {},
   operationAnswer = () => null,
   operationOrigin = () => null,
+  company,
+  operationCompany = () => null,
 }: Props) {
   return (
     <li
@@ -85,6 +89,7 @@ export function ToolRuleRow({
         testId={`tool-rule-${name}-rule`}
       />
       {origin && <div className="basis-full">{origin}</div>}
+      {company && <div className="basis-full">{company}</div>}
       {answer && <div className="basis-full">{answer}</div>}
       {operations.length > 0 && (
         <ToolOperationRows
@@ -94,6 +99,7 @@ export function ToolRuleRow({
           onReset={onOperationReset}
           answerOf={operationAnswer}
           originOf={operationOrigin}
+          companyOf={operationCompany}
         />
       )}
     </li>

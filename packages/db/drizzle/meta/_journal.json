@@ -1268,6 +1268,13 @@
       "when": 1796576510056,
       "tag": "0180_agent_sentry",
       "breakpoints": true
+    },
+    {
+      "idx": 181,
+      "version": "7",
+      "when": 1796590724195,
+      "tag": "0181_company_security_policy",
+      "breakpoints": true
     }
   ]
 }
