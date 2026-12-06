@@ -467,6 +467,8 @@ import { createConnectionsRepository } from "./modules/connections/index.js";
 import { mcpServerOf } from "./modules/connections/domain/tool-access.js";
 import { composeToolPolicy } from "./modules/tool-policy/compose.js";
 import { createActingFor } from "./modules/tool-policy/domain/acting-for.js";
+import { createSessionPeople } from "./modules/tool-policy/services/session-people.js";
+import { agentServiceClient } from "./core/agent-service-client.js";
 import { oauthCallbackUrl } from "./modules/connections/domain/oauth-callback-url.js";
 import { configureOutboundTargets } from "./modules/connections/infrastructure/refused-target.js";
 import { SECRET_REQUEST_TTL_MS } from "./modules/connections/services/secret-requests.js";
@@ -517,6 +519,7 @@ import {
 } from "./modules/satellites/index.js";
 
 const ACTING_FOR_TTL_MS = 15 * 60_000;
+const SESSION_REF_LOOKUP_TIMEOUT_MS = 2_000;
 
 export async function bootstrap() {
   const config = loadConfig();
@@ -2702,7 +2705,16 @@ export async function bootstrap() {
       agentHasSentry,
     ),
     toolAccessDecisions: toolPolicy.decisions,
-    toolAccessPeople: actingFor,
+    toolAccessPeople: createSessionPeople({
+      actingFor,
+      sessionOfRef: async (agentId, ref) =>
+        (
+          await agentServiceClient(agentId, config.namespace, {
+            timeoutMs: SESSION_REF_LOOKUP_TIMEOUT_MS,
+          }).sessions.byRef.query({ ref })
+        ).sessionId,
+      warn: (message) => getLogger().warn(message),
+    }),
     toolCallLabels: createToolCallLabels({ db, secretStore }),
     attendance: turnAttendance,
     cardReach: ownerCardReach,

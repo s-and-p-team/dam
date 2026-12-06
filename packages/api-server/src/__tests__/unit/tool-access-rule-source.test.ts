@@ -70,7 +70,7 @@ function gateOf(opa: RunningOpa, origins: readonly TestToolOrigin[]) {
     decisions: opaDecisionsOf(opa, () =>
       toolAccessDataOfGrants({ "agent-1": held }, templateOf),
     ),
-    people: { of: () => [] },
+    people: { of: async () => [] },
   });
 }
 

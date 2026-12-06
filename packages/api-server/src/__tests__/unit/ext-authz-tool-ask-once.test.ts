@@ -150,7 +150,7 @@ function world(opa: RunningOpa, access: GrantToolAccess) {
       decisions: opaDecisionsOf(opa, () =>
         toolAccessDataOfGrants({ "agent-1": [state.grant] }, templateOf),
       ),
-      people: { of: () => [] },
+      people: { of: async () => [] },
     }),
     toolCallLabels: noToolCallLabels,
   });

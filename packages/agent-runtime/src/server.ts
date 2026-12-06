@@ -832,7 +832,7 @@ const runtimeChannel = await composeRuntimeChannel({
     }),
     createFilePlugin(),
     createMcpEntryPlugin({
-      onPlatformEntry: (entry) => platformMcpEntry.set(entry),
+      onEntries: (entries) => platformMcpEntry.set(entries),
     }),
     createSkillInstallPlugin({ install: skillsService.install }),
     invocationScripts,

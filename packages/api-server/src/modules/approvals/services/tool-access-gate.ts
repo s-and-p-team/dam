@@ -46,9 +46,12 @@ export interface ToolAccessQuery {
   readonly people: readonly ToolAccessPerson[] | null;
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: whom an Agent acts for right now, from the ACP relay's record of open turns in this process: the Senders the relay itself stamped, never one a client claims. */
+/* UNIT_BOUNDARY_DESCRIPTION: whom an Agent acts for in the Session that made a call, from the ACP relay's record of open turns in this process: the Senders the relay itself stamped, never one a client claims. `sessionRef` is the Session reference the call carried, or null for none, which acts for nobody, as does a reference the Agent's runtime does not know. */
 export interface ToolAccessPeople {
-  of(agentId: string): readonly ToolAccessPerson[];
+  of(
+    agentId: string,
+    sessionRef: string | null,
+  ): Promise<readonly ToolAccessPerson[]>;
 }
 
 /* UNIT_BOUNDARY_DESCRIPTION: a remembered answer of an Ask once rule, which a decision followed. */
@@ -125,6 +128,8 @@ export interface ToolAccessGateInput {
   path: string;
   connectionId: string | null;
   body: ModelCallBody | undefined;
+  /* UNIT_BOUNDARY_DESCRIPTION: the Session reference the request carried in the header every MCP entry of the runtime writes, or null when it carried none. The gateway removes the header before the request goes upstream. */
+  sessionRef?: string | null;
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: one `tools/call` of a tool whose rule for this Agent is ask, which the gate holds as a tool-call approval. `connection` is the Connection whose grant gave the rule. `host` is the host the refusals name, `id` the call's JSON-RPC id, and `arguments` the call's arguments as sent. `askOnceRules` are the Ask once rules that asked, by id, whose answer the approval's answer is remembered as; empty when only Ask always rules asked. `operation` is the operation of the call whose rule asked, when a rule of one operation did.
@@ -383,9 +388,9 @@ export function createToolAccessGate(deps: {
           { tool: call.name, operations: call.operations },
         ]),
       );
-      const actingFor = deps.people
-        .of(input.agentId)
-        .map(({ username, roles }) => ({ username, roles }));
+      const actingFor = (
+        await deps.people.of(input.agentId, input.sessionRef ?? null)
+      ).map(({ username, roles }) => ({ username, roles }));
       const people = actingFor.length === 0 ? null : actingFor;
       const decided = new Map(
         await Promise.all(

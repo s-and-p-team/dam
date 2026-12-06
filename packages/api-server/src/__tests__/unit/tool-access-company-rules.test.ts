@@ -109,7 +109,7 @@ function gateOf(
           ...companyDataOf(world.company),
         }) as ToolAccessData,
     ),
-    people: { of: world.people },
+    people: { of: async () => world.people() },
   });
 }
 
