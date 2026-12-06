@@ -1,3 +1,4 @@
+import { operationsOfCall } from "api-server-api";
 import { securityLog } from "../../../core/security-log.js";
 import { decodedUtf8 } from "../domain/check-body.js";
 import {
@@ -35,7 +36,7 @@ export interface ToolAccessPerson {
   readonly roles: readonly string[];
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the question the tool-access policy answers for one tool call: the Agent, the Connection the gateway says the request names or null, the host the limit was found on, the tool, and the people the Agent acts for, or null when nobody is behind the call (a scheduled run, a channel turn without a signed-in Sender). Operations are a later part of the input, sent empty. */
+/* UNIT_BOUNDARY_DESCRIPTION: the question the tool-access policy answers for one tool call: the Agent, the Connection the gateway says the request names or null, the host the limit was found on, the tool, the operations the call does as `operationsOfCall` reads them from its arguments (none for a tool that does one thing), and the people the Agent acts for, or null when nobody is behind the call (a scheduled run, a channel turn without a signed-in Sender). */
 export interface ToolAccessQuery {
   readonly agent: string;
   readonly connection: string | null;
@@ -318,8 +319,23 @@ export function createToolAccessGate(deps: {
         ),
       };
 
-      const named = calls.flatMap((call) =>
-        call.name === null ? [] : [{ ...call, name: call.name }],
+      const named = calls.flatMap((call) => {
+        if (call.name === null) return [];
+        const operations = operationsOfCall(call.name, call.arguments);
+        return [
+          {
+            ...call,
+            name: call.name,
+            operations,
+            asked: JSON.stringify([call.name, operations]),
+          },
+        ];
+      });
+      const questions = new Map(
+        named.map((call) => [
+          call.asked,
+          { tool: call.name, operations: call.operations },
+        ]),
       );
       const actingFor = deps.people
         .of(input.agentId)
@@ -327,10 +343,10 @@ export function createToolAccessGate(deps: {
       const people = actingFor.length === 0 ? null : actingFor;
       const decided = new Map(
         await Promise.all(
-          [...new Set(named.map((call) => call.name))].map(
-            async (tool) =>
+          [...questions].map(
+            async ([asked, { tool, operations }]) =>
               [
-                tool,
+                asked,
                 ruleOfDecision(
                   limit,
                   await deps.decisions.decide({
@@ -338,7 +354,7 @@ export function createToolAccessGate(deps: {
                     connection: input.connectionId,
                     host: found.host,
                     tool,
-                    operations: [],
+                    operations,
                     people,
                   }),
                 ),
@@ -348,7 +364,7 @@ export function createToolAccessGate(deps: {
       );
       const ruled = named.map((call) => ({
         ...call,
-        ...decided.get(call.name)!,
+        ...decided.get(call.asked)!,
       }));
 
       const [undecided] = ruled.filter((call) => call.rule === "undecided");
