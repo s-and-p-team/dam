@@ -272,6 +272,7 @@ export function createApiContextFactory(boot: ApiServerDeps) {
       providerModelCatalog: connectionsBoot.providerModelCatalog,
       damKey: damKeyPortOf(apiKeysModule, user.sub, config.brand.name),
       mcpToolLister: connectionsBoot.mcpToolLister,
+      toolAccessChanged: () => connectionsBoot.toolAccessChanges.next(),
       newAgentProvider: async () => {
         const chosen = await newAgentDefault();
         return chosen

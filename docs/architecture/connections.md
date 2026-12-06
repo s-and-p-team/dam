@@ -109,28 +109,8 @@ A read that fails keeps the old list and says why.
 
 ### Tool access
 
-**Tool access** is what one Agent may do with the tools of one MCP Connection, and it belongs to the grant.
-Each tool has a **tool rule**: allow sends the call, ask holds it for the owner, and block refuses it.
-A grant holds one rule for the read tools, one for every other tool, and any tool with its own rule.
-A tool the server adds later follows the rule for every other tool.
-
-Tool rules are stored in a table of their own, one rule per row, not on the grant or the Connection.
-A row names an Agent and a Connection, and either a group of tools (the read tools, or every other tool) or one tool.
-Its mode is allow, ask always or block, and its origin says who set it; ask once and rules per operation are reserved for later.
-A row with no Agent is the Connection's tool mode, and a grant's rows go with the grant.
-The Connection still stores the tools it last read from the server: they, or the Template's own read list, decide which tools are read tools.
-
-A grant that sets no access follows the Connection's **tool mode**: read only, needs approval, or allow all.
-A new grant starts at the stricter of a safe start and that mode.
-The safe start allows the read tools and asks for the rest.
-Setting the mode clears each grant's own access, so all Agents follow the mode.
-
-The gateway enforces tool access on the Connection's MCP host ([security-and-credentials](security-and-credentials.md)).
-It reads the request body, finds the tool call, and refuses a blocked tool with an error the agent can read.
-A call of a tool that asks becomes a **tool-call approval**, shown where network approvals show and also in Slack ([slack-owner-requests](slack-owner-requests.md)).
-The owner answers approve once or deny once; nothing is remembered.
-No answer within the hold window refuses the call.
-A custom MCP server with no auth has no Secret, so the gateway does not read its requests, and every tool is allowed.
+**Tool access** is what one Agent may do with the tools of one MCP Connection: each tool is allowed, asks the owner, or is blocked.
+The gateway enforces it on the Connection's MCP host, and a policy in an OPA sidecar of the api-server decides each call ([tool-access](tool-access.md)).
 
 ## Guarantees
 
@@ -140,14 +120,11 @@ A custom MCP server with no auth has no Secret, so the gateway does not read its
 - A secret-entry link works only for the user who asked for it, and no reader gets the secret back.
 - An agent's own secret request reaches only hosts its template presets.
 - An unaddressed request where two Connections compete never gets a guessed credential: it fails, or carries none of the agent's.
-- A new grant never starts looser than its Connection's tool mode.
-- Only the Connection's owner sets a grant's tool access, and every change is written to the security log.
-- The gateway reads tool access on every request, with no cache; an access it cannot read blocks every tool.
-- Approve once sends exactly one call.
 - Connection setup reaches a private or cluster address only when `connections.outbound.allowPrivateTargets` is on.
 
 ## Related
 
+- [tool-access](tool-access.md): the tool rules of a grant, and how the gateway and the policy decide a tool call.
 - [connection-presets](connection-presets.md): what each shipped template gives an agent.
 - [grant-scopes](grant-scopes.md): the scope of a grant.
 - [github-connections](github-connections.md): GitHub sign-ins, App installations and several accounts.

@@ -452,11 +452,13 @@ import {
   listGitHubParentsGrantedTo,
   createProviderEgressScopes,
   createToolAccessConnections,
+  createToolAccessData,
   createToolCallLabels,
   listConnectionGrantAgentIds,
   listConnectionTemplateIds,
   listManagedConnectionOwners,
 } from "./modules/connections/compose.js";
+import { composeToolPolicy } from "./modules/tool-policy/compose.js";
 import { oauthCallbackUrl } from "./modules/connections/domain/oauth-callback-url.js";
 import { configureOutboundTargets } from "./modules/connections/infrastructure/refused-target.js";
 import { SECRET_REQUEST_TTL_MS } from "./modules/connections/services/secret-requests.js";
@@ -1389,6 +1391,15 @@ export async function bootstrap() {
         : {}),
     },
   });
+  const toolPolicy = composeToolPolicy({
+    opaUrl: config.opaUrl,
+    data: createToolAccessData(db, connectionsBoot.templates),
+    log: (message) => getLogger().warn(message),
+  });
+  const toolAccessChangesSub = connectionsBoot.toolAccessChanges.subscribe(
+    () => void toolPolicy.sync.changed(),
+  );
+  void toolPolicy.sync.start();
   const damKeyFor = (ownerId: string) =>
     damKeyPortOf(apiKeysModule, ownerId, config.brand.name);
   const connectionsServiceFor = (ownerId: string) =>
@@ -1414,6 +1425,7 @@ export async function bootstrap() {
       providerModelCatalog: connectionsBoot.providerModelCatalog,
       damKey: damKeyFor(ownerId),
       mcpToolLister: connectionsBoot.mcpToolLister,
+      toolAccessChanged: () => connectionsBoot.toolAccessChanges.next(),
     });
   await periodicJobs
     .register("oauth-refresh", 60_000, () =>
@@ -2634,6 +2646,7 @@ export async function bootstrap() {
       db,
       connectionsBoot.templates,
     ),
+    toolAccessDecisions: toolPolicy.decisions,
     toolCallLabels: createToolCallLabels({ db, secretStore }),
     attendance: turnAttendance,
     cardReach: ownerCardReach,
@@ -3598,6 +3611,8 @@ export async function bootstrap() {
   void leaderLease.start();
 
   const cleanup = async (): Promise<void> => {
+    toolAccessChangesSub.unsubscribe();
+    toolPolicy.sync.stop();
     publicAgentProfileSub.unsubscribe();
     agentKeysSub.unsubscribe();
     attachFirstProviderSub.unsubscribe();

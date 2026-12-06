@@ -1,4 +1,3 @@
-import type { ToolRule } from "api-server-api";
 import { securityLog } from "../../../core/security-log.js";
 import { decodedUtf8 } from "../domain/check-body.js";
 import {
@@ -10,6 +9,7 @@ import {
   bodyNotCheckedRefusal,
   methodRefusal,
   refusedToolCalls,
+  undecidedToolCalls,
   unheldConnectionRefusal,
   unnamedToolCall,
   unreadableRequestRefusal,
@@ -24,12 +24,35 @@ export interface ToolAccessConnection {
   readonly templateId: string;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: what limits the tool calls of one request. The fields name the Connection a refusal names when it is about no single tool. `ruleOf` answers the rule of one tool for this Agent, and the Connection whose grant gave it.
+// UNIT_BOUNDARY_DESCRIPTION: what limits the tool calls of one request. The fields name the Connection a refusal names when it is about no single tool. `subject` answers one of the Connections whose grants decide the request's tool calls, by id, or null when that Connection is not one of them.
 export interface ToolAccessRules extends ToolAccessConnection {
-  ruleOf(tool: string): {
-    readonly rule: ToolRule;
-    readonly connection: ToolAccessConnection;
-  };
+  subject(connectionId: string): ToolAccessConnection | null;
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the question the tool-access policy answers for one tool call: the Agent, the Connection the gateway says the request names or null, the host the limit was found on, and the tool. Operations and people are later parts of the input, sent empty. */
+export interface ToolAccessQuery {
+  readonly agent: string;
+  readonly connection: string | null;
+  readonly host: string;
+  readonly tool: string;
+  readonly operations: readonly string[];
+  readonly people: null;
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the policy's answer to one tool call. Decided: the verdict, its reason, the Connections whose rules gave it (the deciding one first), and the data version it was made from. Undecided: the policy could not be reached, answered something that is not a decision, or decided from data older than the last change, so the call is refused. */
+export type ToolAccessDecision =
+  | {
+      readonly kind: "decided";
+      readonly verdict: "allow" | "ask" | "deny";
+      readonly reason: string;
+      readonly connections: readonly string[];
+      readonly version: number;
+    }
+  | { readonly kind: "undecided"; readonly reason: string };
+
+/* UNIT_BOUNDARY_DESCRIPTION: the tool-access policy, in the OPA sidecar, which decides each tool call from the tool rules. */
+export interface ToolAccessDecisions {
+  decide(query: ToolAccessQuery): Promise<ToolAccessDecision>;
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: the tool-access limits of one Agent, read from the database once for each request, so a change of the owner's rules holds from the next request and one check never reads twice.
@@ -90,6 +113,38 @@ export interface ToolAccessGate {
 
 const PASS: ToolAccessGateOutcome = { kind: "pass" };
 
+const RULE_OF_VERDICT = {
+  allow: "allow",
+  ask: "ask",
+  deny: "block",
+} as const;
+
+function ruleOfDecision(
+  limit: ToolAccessRules,
+  decision: ToolAccessDecision,
+): {
+  readonly rule: "allow" | "ask" | "block" | "undecided";
+  readonly connection: ToolAccessConnection;
+  readonly reason: string;
+} {
+  if (decision.kind === "undecided")
+    return { rule: "undecided", connection: limit, reason: decision.reason };
+  const [deciding] = decision.connections;
+  const connection = deciding === undefined ? null : limit.subject(deciding);
+  if (!connection)
+    return {
+      rule: "undecided",
+      connection: limit,
+      reason:
+        "the policy named no Connection whose grant limits this request in the database",
+    };
+  return {
+    rule: RULE_OF_VERDICT[decision.verdict],
+    connection,
+    reason: decision.reason,
+  };
+}
+
 const BODILESS_METHODS: ReadonlySet<string> = new Set([
   "GET",
   "HEAD",
@@ -101,9 +156,10 @@ const NO_CHAIN_METHODS: ReadonlySet<string> = new Set(["CONNECT", "*"]);
 
 const MAX_LOGGED_NAME = 100;
 
-// UNIT_BOUNDARY_DESCRIPTION: the tool access step of the ext_authz gate, which holds an Agent to the tool access of its grant of an MCP Connection. Each tool has one rule: allow passes, ask holds the call as a tool-call approval, and block refuses it at once. For a request that a grant limits, it reads the whole body the gateway sent. A body with a `tools/call` of a blocked tool is refused, also in a batch. A body of one `tools/call` of a tool that asks is answered with a hold, which the gate files as a tool-call approval; a batch that holds such a call is refused, since one approval answers one call. A call that names no tool is refused, since its rule cannot be told. A body whose tool calls are all allowed passes, also in a batch. A refusal is an error the agent can read, and it answers every request of a batch, since no part of a refused body is sent. The limit is looked up for the TLS server name as well as for the Host header, so a forged Host does not skip it. A request that the gateway's address step names a Connection for, one this Agent holds no grant of, is refused rather than sent: the gateway may still carry that Connection's credential until it reloads, and spending it is what no grant rules. The grant is the Agent's own, which is the one its gateway mounts the credential from. A gateway that has not yet restarted onto the body check sends no server name, so the Host header alone could hide the Connection's MCP host: while the Agent holds a limiting grant, a TLS request that can carry a body and comes without a server name is refused with the restart's retry. A POST with no body in the check is refused too, even when its headers declare none, because an HTTP/2 request can carry a body without a length header; so is a body read in part or one that is not strict JSON, since a call could hide in it. Every other request passes on to the gate's other checks.
+// UNIT_BOUNDARY_DESCRIPTION: the tool access step of the ext_authz gate, which holds an Agent to the tool access of its grant of an MCP Connection. The tool-access policy in the OPA sidecar decides each tool: allow passes, ask holds the call as a tool-call approval, and deny refuses it at once as a blocked tool. A tool the policy cannot decide (the sidecar unreachable, an answer that is not a decision, a decision from data older than the last change, or one that names no Connection the database shows limiting the request) refuses the whole body with a retry, so the step fails closed. The database still says which grants limit a request; the policy says what each tool call gets. For a request that a grant limits, it reads the whole body the gateway sent. A body with a `tools/call` of a blocked tool is refused, also in a batch. A body of one `tools/call` of a tool that asks is answered with a hold, which the gate files as a tool-call approval; a batch that holds such a call is refused, since one approval answers one call. A call that names no tool is refused, since its rule cannot be told. A body whose tool calls are all allowed passes, also in a batch. A refusal is an error the agent can read, and it answers every request of a batch, since no part of a refused body is sent. The limit is looked up for the TLS server name as well as for the Host header, so a forged Host does not skip it. A request that the gateway's address step names a Connection for, one this Agent holds no grant of, is refused rather than sent: the gateway may still carry that Connection's credential until it reloads, and spending it is what no grant rules. The grant is the Agent's own, which is the one its gateway mounts the credential from. A gateway that has not yet restarted onto the body check sends no server name, so the Host header alone could hide the Connection's MCP host: while the Agent holds a limiting grant, a TLS request that can carry a body and comes without a server name is refused with the restart's retry. A POST with no body in the check is refused too, even when its headers declare none, because an HTTP/2 request can carry a body without a length header; so is a body read in part or one that is not strict JSON, since a call could hide in it. Every other request passes on to the gate's other checks.
 export function createToolAccessGate(deps: {
   connections: ToolAccessConnections;
+  decisions: ToolAccessDecisions;
 }): ToolAccessGate {
   function refuse(
     input: ToolAccessGateInput,
@@ -250,11 +306,44 @@ export function createToolAccessGate(deps: {
         ),
       };
 
-      const ruled = calls.flatMap((call) =>
-        call.name === null
-          ? []
-          : [{ ...call, name: call.name, ...limit.ruleOf(call.name) }],
+      const named = calls.flatMap((call) =>
+        call.name === null ? [] : [{ ...call, name: call.name }],
       );
+      const decided = new Map(
+        await Promise.all(
+          [...new Set(named.map((call) => call.name))].map(
+            async (tool) =>
+              [
+                tool,
+                ruleOfDecision(
+                  limit,
+                  await deps.decisions.decide({
+                    agent: input.agentId,
+                    connection: input.connectionId,
+                    host: found.host,
+                    tool,
+                    operations: [],
+                    people: null,
+                  }),
+                ),
+              ] as const,
+          ),
+        ),
+      );
+      const ruled = named.map((call) => ({
+        ...call,
+        ...decided.get(call.name)!,
+      }));
+
+      const [undecided] = ruled.filter((call) => call.rule === "undecided");
+      if (undecided)
+        return refuse(
+          input,
+          limit,
+          "tool-access-undecided",
+          undecidedToolCalls(shown, { ids, batch: request.batch }),
+          { ...logged, why: undecided.reason },
+        );
 
       const blocked = ruled.filter((call) => call.rule === "block");
       const [firstBlocked] = blocked;
@@ -268,7 +357,10 @@ export function createToolAccessGate(deps: {
             { ...firstBlocked.connection, host: found.host },
             { refused: tools, ids, batch: request.batch },
           ),
-          { tools: tools.map((name) => name.slice(0, MAX_LOGGED_NAME)) },
+          {
+            tools: tools.map((name) => name.slice(0, MAX_LOGGED_NAME)),
+            why: firstBlocked.reason,
+          },
         );
       }
 

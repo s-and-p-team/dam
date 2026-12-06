@@ -101,6 +101,11 @@ function makeRepoFake() {
     setGrantToolAccess: async () => false,
     setGrantScope: async () => false,
     listGrantedConnections: async () => [],
+    readToolAccessSnapshot: async () => ({
+      connections: [],
+      grants: [],
+      rules: [],
+    }),
     listAgentsForConnection: async () => [],
     listGrantKeys: async () => [],
     revokeAllForAgent: async () => {},

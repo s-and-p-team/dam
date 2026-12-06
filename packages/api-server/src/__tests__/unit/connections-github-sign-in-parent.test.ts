@@ -286,6 +286,11 @@ function makeRepo(initial: Connection[]) {
       return true;
     },
     listGrantedConnections: async () => [],
+    readToolAccessSnapshot: async () => ({
+      connections: [],
+      grants: [],
+      rules: [],
+    }),
     listAgentsForConnection: async (id) => agentsOf(id),
     listGrantKeys: async (c) => [
       ...new Set(

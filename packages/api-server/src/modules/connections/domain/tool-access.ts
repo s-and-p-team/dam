@@ -25,12 +25,9 @@ export interface LimitingConnection {
   readonly templateId: string;
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: what limits the tool calls of one request. The fields name the Connection that a refusal names when it is about no single tool. `ruleOf` answers the rule of one tool, and the Connection whose grant gave that rule. */
+/* UNIT_BOUNDARY_DESCRIPTION: what limits the tool calls of one request. The fields name the Connection that a refusal names when it is about no single tool. `subject` answers one of the Connections whose grants decide the request's tool calls, by id, or null when that Connection is not one of them. */
 export interface ToolAccessLimit extends LimitingConnection {
-  ruleOf(tool: string): {
-    readonly rule: ToolRule;
-    readonly connection: LimitingConnection;
-  };
+  subject(connectionId: string): LimitingConnection | null;
 }
 
 export interface McpServer {
@@ -239,7 +236,6 @@ function blocksAny(access: GrantToolAccess): boolean {
 interface GrantOnHost {
   readonly connection: LimitingConnection;
   readonly access: GrantToolAccess;
-  readonly readTools: readonly string[];
 }
 
 function limitingConnectionOf(connection: Connection): LimitingConnection {
@@ -263,13 +259,12 @@ function grantsOnHost(
         id: grant.connection.id,
         connection: limitingConnectionOf(grant.connection),
         access: grantAccessOf(grant, template),
-        readTools: readToolsOf(grant.connection, template),
       },
     ];
   });
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the tool-access limit that applies to one request an Agent sends to a host, or null when nothing limits it. Only a granted Connection whose MCP server is on that host can limit a request, and only when its grant has a rule other than allow. A request that names such a Connection gets that grant's rules. Any other request can still leave with a granted credential, because the gateway adds one where nothing contests the host, so each of its tools gets the strictest rule among the Agent's grants there: block, then ask, then allow. Block comes first because it refuses at once and never asks a person for an approval they did not expect. */
+/* UNIT_BOUNDARY_DESCRIPTION: the tool-access limit that applies to one request an Agent sends to a host, or null when nothing limits it. Only a granted Connection whose MCP server is on that host can limit a request, and only when its grant has a rule other than allow. A request that names such a Connection is decided by that grant's rules alone. Any other request can still leave with a granted credential, because the gateway adds one where nothing contests the host, so it is decided by every grant of the Agent there; the tool-access policy gives each tool the strictest of their rules. The Connection a refusal names is the first limiting one with a block, else the first limiting one, since block refuses at once and never asks a person for an approval they did not expect. */
 export function toolAccessFor(
   granted: readonly GrantedConnection[],
   templateOf: (templateId: string) => ToolAccessTemplate | null | undefined,
@@ -284,17 +279,10 @@ export function toolAccessFor(
   if (!shown) return null;
   return {
     ...shown.connection,
-    ruleOf(tool) {
-      let strictest: { rule: ToolRule; connection: LimitingConnection } = {
-        rule: "allow",
-        connection: shown.connection,
-      };
-      for (const grant of subjects) {
-        const rule = ruleOfTool(grant.access, grant.readTools, tool);
-        if (STRICTNESS[rule] > STRICTNESS[strictest.rule])
-          strictest = { rule, connection: grant.connection };
-      }
-      return strictest;
+    subject(connectionId) {
+      return (
+        subjects.find((grant) => grant.id === connectionId)?.connection ?? null
+      );
     },
   };
 }

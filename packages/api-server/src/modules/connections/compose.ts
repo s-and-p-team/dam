@@ -17,6 +17,7 @@ import { getLogger } from "../../core/logger.js";
 import { createKbShareResolver } from "../kb-shares/index.js";
 import {
   createConnectionsRepository,
+  type ConnectionsRepository,
   listDerivedKeys,
   listConnectionsByTemplate,
   listOwnersWithChildConnections,
@@ -53,6 +54,11 @@ import {
   type ToolAccessLimit,
 } from "./domain/tool-access.js";
 import { buildCatalog, type OperatorCredentials } from "./domain/catalog.js";
+import {
+  toolAccessDataOf,
+  type ToolAccessData,
+} from "./domain/tool-access-data.js";
+import { Subject } from "rxjs";
 import {
   createConnectionsService,
   REMOVED_PROVIDER_TEMPLATE_IDS,
@@ -116,6 +122,8 @@ export interface ConnectionsBootCompose {
   refreshLoop: OAuthRefreshLoop;
   accountLabelBackfill: AccountLabelBackfill;
   providerModelCatalog: ProviderModelCatalog;
+  /* UNIT_BOUNDARY_DESCRIPTION: emits after every write of a Connections service that can change what the tool-access policy decides: a tool rule, a grant, a Connection's host or tool list, or a removed Connection. */
+  toolAccessChanges: Subject<void>;
 }
 
 export interface ComposeConnectionsAtBootOpts {
@@ -178,6 +186,7 @@ export function composeConnectionsAtBoot(
     s3CredentialProbe,
     providerKeyProbe,
     mcpToolLister: createMcpToolLister(),
+    toolAccessChanges: new Subject<void>(),
     refreshLoop,
     accountLabelBackfill,
     providerModelCatalog: createProviderModelCatalog({
@@ -356,6 +365,45 @@ export function createToolAccessConnections(
   };
 }
 
+// UNIT_BOUNDARY_DESCRIPTION: reads the tool-access policy's data from the database: every grant, the granted Connections with their Templates' facts, and every tool rule, in one consistent read.
+export function createToolAccessData(
+  db: Db,
+  templates: Pick<ConnectionTemplateRegistry, "get">,
+): { read(): Promise<ToolAccessData> } {
+  const repo = createConnectionsRepository(db);
+  return {
+    async read() {
+      return toolAccessDataOf(await repo.readToolAccessSnapshot(), (id) =>
+        templates.get(id),
+      );
+    },
+  };
+}
+
+function notifyingToolAccessChanges(
+  repo: ConnectionsRepository,
+  changed: () => void,
+): ConnectionsRepository {
+  const after =
+    <A extends unknown[], R>(write: (...args: A) => Promise<R>) =>
+    async (...args: A): Promise<R> => {
+      const result = await write(...args);
+      changed();
+      return result;
+    };
+  return {
+    ...repo,
+    setToolMode: after(repo.setToolMode),
+    setGrantToolAccess: after(repo.setGrantToolAccess),
+    grant: after(repo.grant),
+    revoke: after(repo.revoke),
+    revokeAllForAgent: after(repo.revokeAllForAgent),
+    delete: after(repo.delete),
+    updateContributions: after(repo.updateContributions),
+    updateToolList: after(repo.updateToolList),
+  };
+}
+
 export function createToolCallLabels(deps: {
   db: Db;
   secretStore: SecretStore;
@@ -406,8 +454,12 @@ export function composeConnectionsForOwner(opts: {
   mirroredChildren?: (agentId: string) => Promise<string[]>;
   connectionChildren?: (agentId: string) => Promise<string[]>;
   parentOf: (agentId: string) => Promise<string | null>;
+  toolAccessChanged: () => void;
 }): ConnectionsService & ManagedProviderConnections {
-  const repo = createConnectionsRepository(opts.db);
+  const repo = notifyingToolAccessChanges(
+    createConnectionsRepository(opts.db),
+    opts.toolAccessChanged,
+  );
   const derivedKeys = listDerivedKeys(opts.db);
   const connectionLock = createXactLock(opts.db);
 
