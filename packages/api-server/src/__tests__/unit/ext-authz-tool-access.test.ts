@@ -204,6 +204,7 @@ function world(
           () => ({ ...opts.otherAgents, "agent-1": granted }),
           templateOf,
         ),
+      people: { of: () => [] },
     }),
     toolCallLabels: opts.labels ?? noToolCallLabels,
   });

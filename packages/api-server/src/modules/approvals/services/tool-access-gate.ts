@@ -29,14 +29,25 @@ export interface ToolAccessRules extends ToolAccessConnection {
   subject(connectionId: string): ToolAccessConnection | null;
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the question the tool-access policy answers for one tool call: the Agent, the Connection the gateway says the request names or null, the host the limit was found on, and the tool. Operations and people are later parts of the input, sent empty. */
+/* UNIT_BOUNDARY_DESCRIPTION: one person an Agent acts for, as the policy reads them: their Keycloak username and the realm roles of their sign-in. */
+export interface ToolAccessPerson {
+  readonly username: string;
+  readonly roles: readonly string[];
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the question the tool-access policy answers for one tool call: the Agent, the Connection the gateway says the request names or null, the host the limit was found on, the tool, and the people the Agent acts for, or null when nobody is behind the call (a scheduled run, a channel turn without a signed-in Sender). Operations are a later part of the input, sent empty. */
 export interface ToolAccessQuery {
   readonly agent: string;
   readonly connection: string | null;
   readonly host: string;
   readonly tool: string;
   readonly operations: readonly string[];
-  readonly people: null;
+  readonly people: readonly ToolAccessPerson[] | null;
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: whom an Agent acts for right now, from the ACP relay's record of open turns in this process: the Senders the relay itself stamped, never one a client claims. */
+export interface ToolAccessPeople {
+  of(agentId: string): readonly ToolAccessPerson[];
 }
 
 /* UNIT_BOUNDARY_DESCRIPTION: the policy's answer to one tool call. Decided: the verdict, its reason, the Connections whose rules gave it (the deciding one first), and the data version it was made from. Undecided: the policy could not be reached, answered something that is not a decision, or decided from data older than the last change, so the call is refused. */
@@ -160,6 +171,7 @@ const MAX_LOGGED_NAME = 100;
 export function createToolAccessGate(deps: {
   connections: ToolAccessConnections;
   decisions: ToolAccessDecisions;
+  people: ToolAccessPeople;
 }): ToolAccessGate {
   function refuse(
     input: ToolAccessGateInput,
@@ -309,6 +321,10 @@ export function createToolAccessGate(deps: {
       const named = calls.flatMap((call) =>
         call.name === null ? [] : [{ ...call, name: call.name }],
       );
+      const actingFor = deps.people
+        .of(input.agentId)
+        .map(({ username, roles }) => ({ username, roles }));
+      const people = actingFor.length === 0 ? null : actingFor;
       const decided = new Map(
         await Promise.all(
           [...new Set(named.map((call) => call.name))].map(
@@ -323,7 +339,7 @@ export function createToolAccessGate(deps: {
                     host: found.host,
                     tool,
                     operations: [],
-                    people: null,
+                    people,
                   }),
                 ),
               ] as const,
