@@ -51,7 +51,8 @@ function makeRepoFake() {
       const c = rows.get(id);
       if (c) rows.set(id, { ...c, auth });
     },
-    updateToolAccess: async () => {},
+    updateToolList: async () => {},
+    setToolMode: async () => {},
     updateContributions: async () => {},
     adoptDamKey: async () => {},
     mergeInputs: async (id, inputs) => {
@@ -68,7 +69,6 @@ function makeRepoFake() {
     listConnectionsForAgent: async () => [],
     setGrantToolAccess: async () => false,
     setGrantScope: async () => false,
-    clearGrantToolAccess: async () => {},
     listGrantedConnections: async () => [],
     listAgentsForConnection: async () => [],
     listGrantKeys: async () => [],

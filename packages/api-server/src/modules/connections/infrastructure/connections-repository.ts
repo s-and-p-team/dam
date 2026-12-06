@@ -6,18 +6,27 @@ import {
   eq,
   inArray,
   isNotNull,
+  isNull,
   sql,
   type Db,
+  type DbTx,
   connectionGrants as connectionGrantsTable,
   connections as connectionsTable,
+  toolRules as toolRulesTable,
 } from "db";
 import { DAM_KEY_INPUT } from "../domain/dam-connection.js";
 import type { GrantedConnection } from "../domain/tool-access.js";
 import {
+  accessOfRows,
+  modeOfRows,
+  rowsOfAccess,
+  rowsOfMode,
+  type ToolRuleRow,
+} from "./tool-rule-rows.js";
+import {
   connectionAuthConfigSchema as authConfigSchema,
   connectionToolAccessRecordSchema as toolAccessRecordSchema,
   contribution as contributionSchema,
-  grantToolAccessSchema,
   grantScopeSchema,
   type Connection,
   type ConnectionAuthConfig,
@@ -25,7 +34,10 @@ import {
   type Contribution,
   type GrantToolAccess,
   type GrantScope,
+  type ToolMode,
 } from "api-server-api";
+
+export type ConnectionToolList = Omit<ConnectionToolAccessRecord, "mode">;
 
 export interface ConnectionsRepository {
   insert(input: {
@@ -51,10 +63,11 @@ export interface ConnectionsRepository {
 
   updateAuth(id: string, auth: ConnectionAuthConfig): Promise<void>;
 
-  updateToolAccess(
-    id: string,
-    toolAccess: ConnectionToolAccessRecord,
-  ): Promise<void>;
+  /* UNIT_BOUNDARY_DESCRIPTION: stores the tools the api-server read from an MCP Connection's server. The tool mode is a tool rule and is not written here. */
+  updateToolList(id: string, list: ConnectionToolList): Promise<void>;
+
+  /* UNIT_BOUNDARY_DESCRIPTION: sets a Connection's tool mode, and clears the tool rules of every grant of it in the same write, so every Agent that holds it follows the mode again. */
+  setToolMode(id: string, mode: ToolMode, actor: string): Promise<void>;
 
   mergeInputs(id: string, patch: Record<string, unknown>): Promise<void>;
 
@@ -97,15 +110,14 @@ export interface ConnectionsRepository {
     scope: GrantScope | null,
     derivedKey: string | null,
   ): Promise<boolean>;
-  /* UNIT_BOUNDARY_DESCRIPTION: sets the tool access of one grant, and answers false when the Agent does not hold the Connection. */
+  /* UNIT_BOUNDARY_DESCRIPTION: sets the tool access of one grant, replacing its tool rules, and answers false when the Agent does not hold the Connection. */
   setGrantToolAccess(
     connectionId: string,
     agentId: string,
     toolAccess: GrantToolAccess,
+    actor: string,
   ): Promise<boolean>;
-  /* UNIT_BOUNDARY_DESCRIPTION: clears the tool access of every grant of one Connection, so each of them follows the Connection's tool mode again. */
-  clearGrantToolAccess(connectionId: string): Promise<void>;
-  /* UNIT_BOUNDARY_DESCRIPTION: the Agent's granted Connections, each with the tool access its grant stores, in one read. */
+  /* UNIT_BOUNDARY_DESCRIPTION: the Agent's granted Connections, each with its tool mode and the tool access its grant stores, in one consistent read, so a change between the reads never mixes an old and a new rule. */
   listGrantedConnections(agentId: string): Promise<GrantedConnection[]>;
   setPreferred(
     agentId: string,
@@ -136,10 +148,25 @@ interface ConnectionRow {
   updatedAt: Date;
 }
 
-export function toConnection(row: ConnectionRow): Connection | null {
+const toolListSchema = toolAccessRecordSchema.omit({ mode: true });
+
+/* UNIT_BOUNDARY_DESCRIPTION: a stored Connection row as a Connection, with the tool mode its tool rules store. A `mode` key left in the row's `tool_access` from before the tool rules is not read. */
+export function toConnection(
+  row: ConnectionRow,
+  mode?: ToolMode,
+): Connection | null {
   const auth = authConfigSchema.safeParse(row.auth);
   if (!auth.success) return null;
-  const toolAccess = toolAccessRecordSchema.safeParse(row.toolAccess);
+  const list = toolListSchema.safeParse(row.toolAccess);
+  const toolAccess: ConnectionToolAccessRecord | null =
+    list.success || mode !== undefined
+      ? {
+          ...(mode !== undefined ? { mode } : {}),
+          tools: list.success ? list.data.tools : null,
+          listedAt: list.success ? list.data.listedAt : null,
+          listError: list.success ? list.data.listError : null,
+        }
+      : null;
   return {
     id: row.id,
     ownerId: row.owner,
@@ -150,7 +177,7 @@ export function toConnection(row: ConnectionRow): Connection | null {
     contributions: contributionsOf(row.contributions),
     ...(row.parentId ? { parentId: row.parentId } : {}),
     ...(row.isParent ? { isParent: true as const } : {}),
-    ...(toolAccess.success ? { toolAccess: toolAccess.data } : {}),
+    ...(toolAccess ? { toolAccess } : {}),
   };
 }
 
@@ -162,16 +189,100 @@ function contributionsOf(raw: unknown): Contribution[] {
   });
 }
 
-const BLOCK_ALL: GrantToolAccess = {
-  read: "block",
-  write: "block",
-  overrides: {},
+type Reader = Pick<Db, "select">;
+
+const CONSISTENT_READ = {
+  isolationLevel: "repeatable read",
+  accessMode: "read only",
+} as const;
+
+interface StoredToolRule extends ToolRuleRow {
+  readonly connectionId: string;
+  readonly agentId: string | null;
+}
+
+const toolRuleColumns = {
+  connectionId: toolRulesTable.connectionId,
+  agentId: toolRulesTable.agentId,
+  toolGroup: toolRulesTable.toolGroup,
+  tool: toolRulesTable.tool,
+  operation: toolRulesTable.operation,
+  mode: toolRulesTable.mode,
 };
 
-function grantToolAccessOf(raw: unknown): GrantToolAccess | null {
-  if (raw === null || raw === undefined) return null;
-  const parsed = grantToolAccessSchema.safeParse(raw);
-  return parsed.success ? parsed.data : BLOCK_ALL;
+function rulesByConnection(
+  rules: readonly StoredToolRule[],
+): Map<string, StoredToolRule[]> {
+  const byConnection = new Map<string, StoredToolRule[]>();
+  for (const rule of rules) {
+    const list = byConnection.get(rule.connectionId) ?? [];
+    list.push(rule);
+    byConnection.set(rule.connectionId, list);
+  }
+  return byConnection;
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the tool mode each of some Connections stores in its tool rules, by Connection. A Connection with no mode rule is absent. */
+async function storedToolModesOf(
+  db: Reader,
+  connectionIds: readonly string[],
+): Promise<Map<string, ToolMode>> {
+  if (connectionIds.length === 0) return new Map();
+  const rules = await db
+    .select(toolRuleColumns)
+    .from(toolRulesTable)
+    .where(
+      and(
+        inArray(toolRulesTable.connectionId, [...connectionIds]),
+        isNull(toolRulesTable.agentId),
+      ),
+    );
+  const modes = new Map<string, ToolMode>();
+  for (const [connectionId, rows] of rulesByConnection(rules)) {
+    const mode = modeOfRows(rows);
+    if (mode) modes.set(connectionId, mode);
+  }
+  return modes;
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the tool access each grant of one Agent stores in its tool rules, by Connection. A grant with no rule is absent, and follows its Connection's tool mode. */
+async function grantAccessesOf(
+  db: Reader,
+  agentId: string,
+): Promise<Map<string, GrantToolAccess>> {
+  const rules = await db
+    .select(toolRuleColumns)
+    .from(toolRulesTable)
+    .where(eq(toolRulesTable.agentId, agentId));
+  const accesses = new Map<string, GrantToolAccess>();
+  for (const [connectionId, rows] of rulesByConnection(rules)) {
+    const access = accessOfRows(rows);
+    if (access) accesses.set(connectionId, access);
+  }
+  return accesses;
+}
+
+async function insertToolRules(
+  tx: DbTx,
+  scope: { connectionId: string; agentId: string | null; actor: string },
+  rows: readonly ToolRuleRow[],
+): Promise<void> {
+  if (rows.length === 0) return;
+  const updatedAt = new Date();
+  await tx.insert(toolRulesTable).values(
+    rows.map((row) => ({
+      connectionId: scope.connectionId,
+      agentId: scope.agentId,
+      toolGroup: row.toolGroup,
+      tool: row.tool,
+      operation: row.operation,
+      mode: row.mode,
+      origin: "user" as const,
+      reason: null,
+      updatedBy: scope.actor,
+      updatedAt,
+    })),
+  );
 }
 
 function grantScopeOf(raw: unknown): GrantScope | null {
@@ -180,11 +291,26 @@ function grantScopeOf(raw: unknown): GrantScope | null {
   return parsed.success ? parsed.data : null;
 }
 
-function connectionsOf(rows: readonly ConnectionRow[]): Connection[] {
+async function connectionsOf(
+  db: Reader,
+  rows: readonly ConnectionRow[],
+): Promise<Connection[]> {
+  const modes = await storedToolModesOf(
+    db,
+    rows.map((row) => row.id),
+  );
   return rows.flatMap((row) => {
-    const conn = toConnection(row);
+    const conn = toConnection(row, modes.get(row.id));
     return conn ? [conn] : [];
   });
+}
+
+async function connectionOf(
+  db: Db,
+  row: ConnectionRow | undefined,
+): Promise<Connection | null> {
+  if (!row) return null;
+  return (await connectionsOf(db, [row]))[0] ?? null;
 }
 
 export async function listConnectionsByTemplate(
@@ -195,23 +321,33 @@ export async function listConnectionsByTemplate(
     .select()
     .from(connectionsTable)
     .where(eq(connectionsTable.templateId, templateId))) as ConnectionRow[];
-  return connectionsOf(rows);
+  return connectionsOf(db, rows);
 }
 
 export function createConnectionsRepository(db: Db): ConnectionsRepository {
   return {
     async insert(input): Promise<void> {
-      await db.insert(connectionsTable).values({
-        id: input.id,
-        owner: input.ownerId,
-        templateId: input.templateId,
-        name: input.name,
-        inputs: input.inputs,
-        auth: input.auth,
-        contributions: input.contributions,
-        ...(input.parentId ? { parentId: input.parentId } : {}),
-        ...(input.isParent ? { isParent: true } : {}),
-        ...(input.toolAccess ? { toolAccess: input.toolAccess } : {}),
+      const { mode, ...list } = input.toolAccess ?? {};
+      await db.transaction(async (tx) => {
+        await tx.insert(connectionsTable).values({
+          id: input.id,
+          owner: input.ownerId,
+          templateId: input.templateId,
+          name: input.name,
+          inputs: input.inputs,
+          auth: input.auth,
+          contributions: input.contributions,
+          ...(input.parentId ? { parentId: input.parentId } : {}),
+          ...(input.isParent ? { isParent: true } : {}),
+          ...(input.toolAccess ? { toolAccess: list } : {}),
+        });
+        if (mode !== undefined) {
+          await insertToolRules(
+            tx,
+            { connectionId: input.id, agentId: null, actor: input.ownerId },
+            rowsOfMode(mode),
+          );
+        }
       });
     },
 
@@ -221,7 +357,7 @@ export function createConnectionsRepository(db: Db): ConnectionsRepository {
         .from(connectionsTable)
         .where(eq(connectionsTable.owner, ownerId))
         .orderBy(asc(connectionsTable.name))) as ConnectionRow[];
-      return connectionsOf(rows);
+      return connectionsOf(db, rows);
     },
 
     async listChildren(parentId): Promise<Connection[]> {
@@ -233,7 +369,7 @@ export function createConnectionsRepository(db: Db): ConnectionsRepository {
           asc(connectionsTable.createdAt),
           asc(connectionsTable.id),
         )) as ConnectionRow[];
-      return connectionsOf(rows);
+      return connectionsOf(db, rows);
     },
 
     async listByOwnerOldestFirst(ownerId): Promise<Connection[]> {
@@ -245,7 +381,7 @@ export function createConnectionsRepository(db: Db): ConnectionsRepository {
           asc(connectionsTable.createdAt),
           asc(connectionsTable.id),
         )) as ConnectionRow[];
-      return connectionsOf(rows);
+      return connectionsOf(db, rows);
     },
 
     async get(id, ownerId): Promise<Connection | null> {
@@ -255,7 +391,7 @@ export function createConnectionsRepository(db: Db): ConnectionsRepository {
         .where(
           and(eq(connectionsTable.id, id), eq(connectionsTable.owner, ownerId)),
         )) as ConnectionRow[];
-      return rows[0] ? toConnection(rows[0]) : null;
+      return connectionOf(db, rows[0]);
     },
 
     async getById(id): Promise<Connection | null> {
@@ -263,7 +399,7 @@ export function createConnectionsRepository(db: Db): ConnectionsRepository {
         .select()
         .from(connectionsTable)
         .where(eq(connectionsTable.id, id))) as ConnectionRow[];
-      return rows[0] ? toConnection(rows[0]) : null;
+      return connectionOf(db, rows[0]);
     },
 
     async listDue(skewSec): Promise<Connection[]> {
@@ -284,7 +420,7 @@ export function createConnectionsRepository(db: Db): ConnectionsRepository {
             `,
           ),
         )) as ConnectionRow[];
-      return connectionsOf(rows);
+      return connectionsOf(db, rows);
     },
 
     async updateAuth(id, auth): Promise<void> {
@@ -294,11 +430,27 @@ export function createConnectionsRepository(db: Db): ConnectionsRepository {
         .where(eq(connectionsTable.id, id));
     },
 
-    async updateToolAccess(id, toolAccess): Promise<void> {
+    async updateToolList(id, list): Promise<void> {
       await db
         .update(connectionsTable)
-        .set({ toolAccess, updatedAt: new Date() })
+        .set({
+          toolAccess: sql`COALESCE(${connectionsTable.toolAccess}, '{}'::jsonb) || ${JSON.stringify(list)}::jsonb`,
+          updatedAt: new Date(),
+        })
         .where(eq(connectionsTable.id, id));
+    },
+
+    async setToolMode(id, mode, actor): Promise<void> {
+      await db.transaction(async (tx) => {
+        await tx
+          .delete(toolRulesTable)
+          .where(eq(toolRulesTable.connectionId, id));
+        await insertToolRules(
+          tx,
+          { connectionId: id, agentId: null, actor },
+          rowsOfMode(mode),
+        );
+      });
     },
 
     async adoptDamKey({ id, ownerSub, keyId, previousKeyId }) {
@@ -352,15 +504,28 @@ export function createConnectionsRepository(db: Db): ConnectionsRepository {
     },
 
     async grant(connectionId, agentId, toolAccess, own): Promise<void> {
-      await db
-        .insert(connectionGrantsTable)
-        .values({
-          connectionId,
-          agentId,
-          toolAccess,
-          ...(own ? { scope: own.scope, derivedKey: own.derivedKey } : {}),
-        })
-        .onConflictDoNothing();
+      await db.transaction(async (tx) => {
+        const inserted = await tx
+          .insert(connectionGrantsTable)
+          .values({
+            connectionId,
+            agentId,
+            ...(own ? { scope: own.scope, derivedKey: own.derivedKey } : {}),
+          })
+          .onConflictDoNothing()
+          .returning({ agentId: connectionGrantsTable.agentId });
+        if (inserted.length === 0 || toolAccess === null) return;
+        const [conn] = await tx
+          .select({ owner: connectionsTable.owner })
+          .from(connectionsTable)
+          .where(eq(connectionsTable.id, connectionId));
+        if (!conn) return;
+        await insertToolRules(
+          tx,
+          { connectionId, agentId, actor: conn.owner },
+          rowsOfAccess(toolAccess),
+        );
+      });
     },
 
     async revoke(connectionId, agentId): Promise<void> {
@@ -375,23 +540,28 @@ export function createConnectionsRepository(db: Db): ConnectionsRepository {
     },
 
     async listAgentGrants(agentId) {
-      const rows = (await db
-        .select()
-        .from(connectionGrantsTable)
-        .where(eq(connectionGrantsTable.agentId, agentId))
-        .orderBy(desc(connectionGrantsTable.grantedAt))) as {
-        connectionId: string;
-        grantedAt: Date;
-        preferred: boolean;
-        toolAccess: unknown;
-        scope: unknown;
-        derivedKey: string | null;
-      }[];
+      const { rows, accesses } = await db.transaction(
+        async (tx) => ({
+          rows: await tx
+            .select({
+              connectionId: connectionGrantsTable.connectionId,
+              grantedAt: connectionGrantsTable.grantedAt,
+              preferred: connectionGrantsTable.preferred,
+              scope: connectionGrantsTable.scope,
+              derivedKey: connectionGrantsTable.derivedKey,
+            })
+            .from(connectionGrantsTable)
+            .where(eq(connectionGrantsTable.agentId, agentId))
+            .orderBy(desc(connectionGrantsTable.grantedAt)),
+          accesses: await grantAccessesOf(tx, agentId),
+        }),
+        CONSISTENT_READ,
+      );
       return rows.map((row) => ({
         connectionId: row.connectionId,
         grantedAt: row.grantedAt,
         preferred: row.preferred,
-        toolAccess: grantToolAccessOf(row.toolAccess),
+        toolAccess: accesses.get(row.connectionId) ?? null,
         scope: grantScopeOf(row.scope),
         derivedKey: row.derivedKey,
       }));
@@ -415,48 +585,59 @@ export function createConnectionsRepository(db: Db): ConnectionsRepository {
       connectionId,
       agentId,
       toolAccess,
+      actor,
     ): Promise<boolean> {
-      const updated = await db
-        .update(connectionGrantsTable)
-        .set({ toolAccess })
-        .where(
-          and(
-            eq(connectionGrantsTable.connectionId, connectionId),
-            eq(connectionGrantsTable.agentId, agentId),
-          ),
-        )
-        .returning({ agentId: connectionGrantsTable.agentId });
-      return updated.length > 0;
-    },
-
-    async clearGrantToolAccess(connectionId): Promise<void> {
-      await db
-        .update(connectionGrantsTable)
-        .set({ toolAccess: null })
-        .where(eq(connectionGrantsTable.connectionId, connectionId));
+      return db.transaction(async (tx) => {
+        const held = await tx
+          .select({ agentId: connectionGrantsTable.agentId })
+          .from(connectionGrantsTable)
+          .where(
+            and(
+              eq(connectionGrantsTable.connectionId, connectionId),
+              eq(connectionGrantsTable.agentId, agentId),
+            ),
+          )
+          .for("update");
+        if (held.length === 0) return false;
+        await tx
+          .delete(toolRulesTable)
+          .where(
+            and(
+              eq(toolRulesTable.connectionId, connectionId),
+              eq(toolRulesTable.agentId, agentId),
+            ),
+          );
+        await insertToolRules(
+          tx,
+          { connectionId, agentId, actor },
+          rowsOfAccess(toolAccess),
+        );
+        return true;
+      });
     },
 
     async listGrantedConnections(agentId): Promise<GrantedConnection[]> {
-      const rows = (await db
-        .select({
-          connection: connectionsTable,
-          toolAccess: connectionGrantsTable.toolAccess,
-        })
-        .from(connectionGrantsTable)
-        .innerJoin(
-          connectionsTable,
-          eq(connectionGrantsTable.connectionId, connectionsTable.id),
-        )
-        .where(eq(connectionGrantsTable.agentId, agentId))) as {
-        connection: ConnectionRow;
-        toolAccess: unknown;
-      }[];
-      return rows.flatMap((row) => {
-        const connection = toConnection(row.connection);
-        return connection
-          ? [{ connection, toolAccess: grantToolAccessOf(row.toolAccess) }]
-          : [];
-      });
+      return db.transaction(async (tx) => {
+        const rows = (await tx
+          .select({ connection: connectionsTable })
+          .from(connectionGrantsTable)
+          .innerJoin(
+            connectionsTable,
+            eq(connectionGrantsTable.connectionId, connectionsTable.id),
+          )
+          .where(eq(connectionGrantsTable.agentId, agentId))) as {
+          connection: ConnectionRow;
+        }[];
+        const accesses = await grantAccessesOf(tx, agentId);
+        const connections = await connectionsOf(
+          tx,
+          rows.map((row) => row.connection),
+        );
+        return connections.map((connection) => ({
+          connection,
+          toolAccess: accesses.get(connection.id) ?? null,
+        }));
+      }, CONSISTENT_READ);
     },
 
     async setPreferred(
@@ -505,7 +686,7 @@ export function createConnectionsRepository(db: Db): ConnectionsRepository {
             grants.map((g) => g.connectionId),
           ),
         )) as ConnectionRow[];
-      return connectionsOf(rows);
+      return connectionsOf(db, rows);
     },
 
     async listGrantKeys(connectionId) {

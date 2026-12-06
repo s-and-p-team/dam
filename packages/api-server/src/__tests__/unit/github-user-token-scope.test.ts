@@ -170,7 +170,8 @@ function makeRepoFake(initial: Connection) {
       const c = rows.get(id);
       if (c) rows.set(id, { ...c, auth });
     },
-    updateToolAccess: async () => {},
+    updateToolList: async () => {},
+    setToolMode: async () => {},
     updateContributions: async () => {},
     mergeInputs: async () => {},
     adoptDamKey: async () => {},
@@ -184,7 +185,6 @@ function makeRepoFake(initial: Connection) {
     listConnectionsForAgent: async () => [],
     setGrantToolAccess: async () => false,
     setGrantScope: async () => false,
-    clearGrantToolAccess: async () => {},
     listGrantedConnections: async () => [],
     listAgentsForConnection: async () => [],
     listGrantKeys: async () => [],

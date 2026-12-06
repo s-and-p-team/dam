@@ -229,7 +229,8 @@ function makeRepo(initial: Connection[]) {
       const c = rows.get(id);
       if (c) rows.set(id, { ...c, auth });
     },
-    updateToolAccess: async () => {},
+    updateToolList: async () => {},
+    setToolMode: async () => {},
     updateContributions: async (id, contributions) => {
       const c = rows.get(id);
       if (c) rows.set(id, { ...c, contributions });
@@ -284,7 +285,6 @@ function makeRepo(initial: Connection[]) {
       else own.set(`${c}|${a}`, { scope, derivedKey });
       return true;
     },
-    clearGrantToolAccess: async () => {},
     listGrantedConnections: async () => [],
     listAgentsForConnection: async (id) => agentsOf(id),
     listGrantKeys: async (c) => [

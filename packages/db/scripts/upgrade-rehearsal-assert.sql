@@ -217,6 +217,31 @@ FROM connections
 WHERE template_id <> 'slack' AND tool_access IS NOT NULL
 GROUP BY () HAVING count(*) > 0;
 
+-- 0177 copies each stored tool mode into the Connection's two mode rules (the
+-- read tools allowed, every other tool by the mode), and nothing else: the
+-- rehearsal's grants store no tool access.
+INSERT INTO rehearsal_failure
+SELECT 'kept.connections.tool_mode_rules', 'two migrated mode rules matching tool_access.mode on every Connection that stores one', string_agg(c.id, ', ')
+FROM connections c
+WHERE c.tool_access ? 'mode'
+  AND (SELECT array_agg(r.tool_group::text || '=' || r.mode::text ORDER BY r.tool_group)
+       FROM tool_rules r
+       WHERE r.connection_id = c.id AND r.agent_id IS NULL AND r.origin = 'migrated')
+      IS DISTINCT FROM ARRAY[
+        'read=allow',
+        'other=' || CASE c.tool_access ->> 'mode'
+          WHEN 'allow-all' THEN 'allow'
+          WHEN 'read-only' THEN 'block'
+          ELSE 'ask_always' END]
+GROUP BY () HAVING count(*) > 0;
+
+INSERT INTO rehearsal_failure
+SELECT 'kept.tool_rules.only_modes', 'no tool rule but the mode rules of a Connection that stores a mode', string_agg(r.id::text, ', ')
+FROM tool_rules r
+LEFT JOIN connections c ON c.id = r.connection_id
+WHERE r.agent_id IS NOT NULL OR NOT (c.tool_access ? 'mode')
+GROUP BY () HAVING count(*) > 0;
+
 -- 0118 gives a completed sign-in or an installation a parent that carries the
 -- credential, one per child, and the child keeps the id, name and Secret.
 INSERT INTO rehearsal_failure
