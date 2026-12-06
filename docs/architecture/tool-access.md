@@ -40,12 +40,32 @@ A call that does several operations takes the strictest of their rules, so each 
 A rule of an operation equal to its tool's rule is not stored, and a rule of an operation nothing reads from a call is refused.
 The tool access screen expands such a tool into its operations, each with the same control as a tool, and `dam connection scope --agent` sets one with `--operation issue_write.close=block`.
 
+### Rules from the description
+
+An Agent can have **Sentry** on, a switch in its General settings that an install with Sentry shows (Helm `apiServer.sentry`), under the name the install gives it.
+With it on, Sentry's onboarding watches the Agent and, whenever its description is set or changes, decides each tool and each operation of its MCP Connections from the description.
+It writes the result as tool rules whose origin is the description, one per tool or operation, each with the description's own words as its reason.
+The owner sees them in the same tool access dialog, marked "From the description" with those words, beside rules marked "Set by" the person who set them, and can change any of them.
+
+The onboarding writes through an API of the api-server's own, `/internal/sentry`, served on a port the api-server's Service publishes and no ingress routes to, so it is reachable in the cluster only.
+Every request carries the install's service token as a bearer, or is refused.
+The rules are data: a tool, an operation or none, a mode and a reason, checked as a person's save is checked, with the same cap.
+A write goes through the same path as a person's save, so it reaches the security log and the policy's data.
+A write for an Agent with Sentry off is refused, so no owner gets rules from the description without turning it on.
+Turning Sentry off leaves the rules from the description in place; they no longer follow the description.
+
+A rule a person set always wins: a write from the description skips any scope that holds a rule a person set, or one copied from the release before, and never deletes it.
+A write rewrites only the rules from the description: one it keeps with the same mode stays, with its remembered answer, even when only its words change; one whose mode changes is written again and loses its answer; one the description no longer names is deleted.
+A grant that followed its Connection's tool mode first takes the mode's rules for the read tools and every other tool, so every tool the description does not name is decided as before.
+A person's save of the tool access keeps the rules from the description it leaves as they were, also one the save drops because it equals its group's or its tool's rule; a rule the save changes becomes that person's.
+
 ### At the gateway
 
 The gateway reads the request body on the Connection's MCP host and finds the tool calls ([security-and-credentials](security-and-credentials.md#the-egress-gate)).
 A request that names one Connection gets that grant's rules; any other request gets, for each tool, the strictest rule among the Agent's grants on the host.
 A blocked tool is refused with an error the agent can read.
 When a rule of one operation decided the call, the error, the approval card in the app and in Slack, and the refusal of a held call name that operation ("the close operation of the tool "issue_write""), the strictest when the call does several; a call decided as the whole tool is named by its tool alone.
+A refusal of one tool also names its rule's source: a rule from the description quotes the description's words, and any other rule of the grant is the Connection's owner's setting.
 The texts cite the rule, never how the decision is made.
 A call of a tool that asks becomes a **tool-call approval**, shown where network approvals show and also in Slack ([slack-owner-requests](slack-owner-requests.md)).
 The owner answers approve once or deny once.
@@ -82,7 +102,7 @@ It pushes again after every write that can change a decision: a tool rule, a gra
 Each change takes a new data version, larger than every earlier one, and the gate refuses a decision from an older version.
 A sidecar that restarted empty is filled again as soon as a decision finds no data.
 
-Each row goes with its id and its remembered answer, and an ask once row with an answer gives that answer's verdict.
+Each row goes with its id, its origin, its reason and who set it, and its remembered answer, and an ask once row with an answer gives that answer's verdict.
 A decision names the ask once rules without an answer that the call read, the rules of each of its operations included, so the gate can hold the call for them, the answer it followed, so a refusal can say it was denied before, and the operation that decided it, so a refusal can name it.
 The gate sends each call's operations in the policy's input, and asks once for each tool and set of operations in a body.
 
@@ -99,8 +119,10 @@ No rule reads the people yet.
 ## Guarantees
 
 - A new grant never starts looser than its Connection's tool mode.
-- Only the Connection's owner sets a grant's tool access, and every change is written to the security log.
+- Only the Connection's owner sets a grant's tool access, or Sentry from the description of an Agent with Sentry on, and every change is written to the security log.
 - Every remembered answer, and every reset of one (Ask again or a change of the rule's mode), is written to the security log.
+- A rule from the description never overrides or deletes a rule a person set, and every write of rules from the description is written to the security log.
+- The Sentry API refuses every request without the install's service token, and no ingress routes to its port.
 - No rule is decided by an answer given under another mode.
 - The gateway reads which grants limit a request on every request, with no cache; an access it cannot read blocks every tool.
 - A tool call the policy cannot decide is refused with a retry: the sidecar unreachable, no decision, or a decision from data older than the last change.

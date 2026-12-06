@@ -19,6 +19,7 @@ const agent: AgentView = {
   image: "registry.example/agents/default:old",
   requireConnectionAddress: false,
   webSearchControl: false,
+  sentry: false,
   whisper: true,
   grantedSecretIds: [],
   grantedConnectionIds: ["provider"],

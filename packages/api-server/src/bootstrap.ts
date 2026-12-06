@@ -441,6 +441,7 @@ import {
   composeConnectionsAtBoot,
   composeAgentSecretRequests,
   composeConnectionsForOwner,
+  sentryToolRulesOf,
   createConnectionGrantsCleanupHook,
   createConnectionNames,
   createGrantedConnectionTemplates,
@@ -459,6 +460,7 @@ import {
   listConnectionTemplateIds,
   listManagedConnectionOwners,
 } from "./modules/connections/compose.js";
+import { createConnectionsRepository } from "./modules/connections/index.js";
 import { composeToolPolicy } from "./modules/tool-policy/compose.js";
 import { createActingFor } from "./modules/tool-policy/domain/acting-for.js";
 import { oauthCallbackUrl } from "./modules/connections/domain/oauth-callback-url.js";
@@ -3609,6 +3611,25 @@ export async function bootstrap() {
         onboardingChecklistFor(owner).complete(agentId, id),
     },
   };
+  const sentryDeps =
+    config.sentryServiceToken === undefined
+      ? null
+      : {
+          port: config.sentryPort,
+          token: config.sentryServiceToken,
+          toolRules: sentryToolRulesOf({
+            agentOf: async (agentId) => {
+              const agent = await agentsRepo.get(agentId).catch(() => null);
+              return agent?.owner
+                ? { owner: agent.owner, sentry: agent.spec.sentry === true }
+                : null;
+            },
+            connectionOwnerOf: async (connectionId) =>
+              (await createConnectionsRepository(db).getById(connectionId))
+                ?.ownerId ?? null,
+            serviceFor: connectionsServiceFor,
+          }),
+        };
   const extAuthzDeps = {
     port: config.extAuthzPort,
     holdSeconds: config.approvalHoldSeconds,
@@ -3659,7 +3680,7 @@ export async function bootstrap() {
     await sql.end();
   };
 
-  return { apiServerDeps, harnessDeps, extAuthzDeps, cleanup };
+  return { apiServerDeps, harnessDeps, extAuthzDeps, sentryDeps, cleanup };
 }
 
 function loadTrustedHosts(path: string): readonly string[] {

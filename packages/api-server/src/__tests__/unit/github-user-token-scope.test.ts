@@ -187,6 +187,8 @@ function makeRepoFake(initial: Connection) {
     setGrantScope: async () => false,
     listGrantedConnections: async () => [],
     listToolAnswers: async () => [],
+    writeDescriptionToolRules: async () => null,
+    listToolRuleOrigins: async () => [],
     rememberToolAnswers: async () => [],
     resetToolAnswer: async () => null,
     readToolAccessSnapshot: async () => ({

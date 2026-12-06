@@ -13,9 +13,15 @@ import type {
   GrantToolAnswerRow,
 } from "../../modules/connections/infrastructure/connections-repository.js";
 import {
+  accessOfRows,
+  answerRuleOf,
+  descriptionRewriteOf,
+  effectiveModeOf,
   rewriteOfRows,
   rowsOfAccess,
   scopeOfAnswerRule,
+  type ToolRuleOrigin,
+  type ToolRuleRow,
 } from "../../modules/connections/infrastructure/tool-rule-rows.js";
 import type { SecretStore } from "../../modules/secret-store/index.js";
 import type { XactLock } from "../../core/xact-lock.js";
@@ -87,15 +93,29 @@ export interface ConnectionsStore {
   grantAccess: Map<string, GrantToolAccess | null>;
   /* UNIT_BOUNDARY_DESCRIPTION: the remembered answers of each grant's Ask once rules, by `<connection>|<agent>`; an answer whose rule is written again goes, as the table's rows do. */
   grantAnswers: Map<string, GrantToolAnswerRow[]>;
+  /* UNIT_BOUNDARY_DESCRIPTION: where each stored rule of a grant came from, by `<connection>|<agent>` and the rule's scope; a rule none names was set by a person. */
+  grantOrigins: Map<string, Map<string, StoredOrigin>>;
   grantScopes: Map<string, { scope: GrantScope | null; derivedKey: string }>;
   secrets: Map<string, StoredSecret>;
 }
+
+interface StoredOrigin {
+  readonly origin: ToolRuleOrigin;
+  readonly reason: string | null;
+  readonly updatedBy: string;
+  readonly updatedAt: Date;
+}
+
+const scopeKeyOf = (
+  row: Pick<ToolRuleRow, "toolGroup" | "tool" | "operation">,
+) => JSON.stringify([row.toolGroup, row.tool, row.operation]);
 
 export const newConnectionsStore = (): ConnectionsStore => ({
   rows: new Map(),
   grants: new Set(),
   grantAccess: new Map(),
   grantAnswers: new Map(),
+  grantOrigins: new Map(),
   grantScopes: new Map(),
   secrets: new Map(),
 });
@@ -167,8 +187,38 @@ export function serviceHarness(opts: {
   githubAppEngine?: Partial<GitHubAppEngine>;
 }) {
   const store = opts.store ?? newConnectionsStore();
-  const { rows, grants, grantAccess, grantAnswers, grantScopes, secrets } =
-    store;
+  const {
+    rows,
+    grants,
+    grantAccess,
+    grantAnswers,
+    grantOrigins,
+    grantScopes,
+    secrets,
+  } = store;
+  const storedRowsOf = (key: string) => {
+    const access = grantAccess.get(key);
+    const origins = grantOrigins.get(key) ?? new Map<string, StoredOrigin>();
+    return (access ? rowsOfAccess(access) : []).map((row) => {
+      const origin = origins.get(scopeKeyOf(row));
+      return {
+        ...row,
+        id: scopeKeyOf(row),
+        origin: origin?.origin ?? ("user" as const),
+        reason: origin?.reason ?? null,
+        updatedBy: origin?.updatedBy ?? "owner",
+        updatedAt: origin?.updatedAt ?? new Date(0),
+      };
+    });
+  };
+  const dropAnswersOf = (key: string, gone: ReadonlySet<string>) =>
+    grantAnswers.set(
+      key,
+      (grantAnswers.get(key) ?? []).filter(
+        (answer) =>
+          !answer.rule || !gone.has(scopeKeyOf(scopeOfAnswerRule(answer.rule))),
+      ),
+    );
   const secretReads: SecretReads = { get: 0, getField: 0 };
   const fannedOut: string[] = [];
   const grantKey = (connectionId: string, agentId: string) =>
@@ -237,6 +287,7 @@ export function serviceHarness(opts: {
           if (key.startsWith(`${id}|`)) {
             grantAccess.set(key, null);
             grantAnswers.delete(key);
+            grantOrigins.delete(key);
           }
       },
       updateName: async (id, name) =>
@@ -255,35 +306,118 @@ export function serviceHarness(opts: {
         grants.delete(grantKey(c, a));
         grantAccess.delete(grantKey(c, a));
         grantAnswers.delete(grantKey(c, a));
+        grantOrigins.delete(grantKey(c, a));
         grantScopes.delete(grantKey(c, a));
       },
-      setGrantToolAccess: async (c, a, toolAccess) => {
+      setGrantToolAccess: async (c, a, toolAccess, actor, readTools = []) => {
         const key = grantKey(c, a);
         if (!grants.has(key)) return false;
-        const before = grantAccess.get(key);
-        const stored = (before ? rowsOfAccess(before) : []).map((row) => ({
-          ...row,
-          id: JSON.stringify([row.toolGroup, row.tool, row.operation]),
-        }));
-        const { deleted } = rewriteOfRows(stored, rowsOfAccess(toolAccess));
-        const gone = new Set(
-          deleted.map((row) =>
-            JSON.stringify([row.toolGroup, row.tool, row.operation]),
-          ),
+        const stored = storedRowsOf(key);
+        const { deleted, inserted } = rewriteOfRows(
+          stored,
+          rowsOfAccess(toolAccess),
+          (row) =>
+            row.origin === "description" &&
+            effectiveModeOf(toolAccess, readTools, row) === row.mode,
         );
-        grantAnswers.set(
+        const gone = new Set(deleted.map((row) => row.id));
+        dropAnswersOf(key, gone);
+        const kept = stored.filter((row) => !gone.has(row.id));
+        const origins = new Map(grantOrigins.get(key) ?? []);
+        for (const id of gone) origins.delete(id);
+        for (const row of inserted)
+          origins.set(scopeKeyOf(row), {
+            origin: "user",
+            reason: null,
+            updatedBy: actor,
+            updatedAt: new Date(),
+          });
+        grantOrigins.set(key, origins);
+        const stayed = kept.some(
+          (row) =>
+            !rowsOfAccess(toolAccess).some((w) => scopeKeyOf(w) === row.id),
+        );
+        grantAccess.set(
           key,
-          (grantAnswers.get(key) ?? []).filter((answer) => {
-            if (!answer.rule) return true;
-            const scope = scopeOfAnswerRule(answer.rule);
-            return !gone.has(
-              JSON.stringify([scope.toolGroup, scope.tool, scope.operation]),
-            );
-          }),
+          stayed ? accessOfRows([...kept, ...inserted]) : toolAccess,
         );
-        grantAccess.set(key, toolAccess);
         return true;
       },
+      writeDescriptionToolRules: async (c, a, rules, opts) => {
+        const key = grantKey(c, a);
+        if (!grants.has(key)) return null;
+        let stored = storedRowsOf(key);
+        const filled = stored.length === 0;
+        const origins = new Map(grantOrigins.get(key) ?? []);
+        if (filled) {
+          stored = rowsOfAccess({ ...opts.baseline, overrides: {} })
+            .filter((row) => row.toolGroup !== null)
+            .map((row) => ({
+              ...row,
+              id: scopeKeyOf(row),
+              origin: "user" as const,
+              reason: null,
+              updatedBy: opts.baselineBy,
+              updatedAt: new Date(),
+            }));
+          for (const row of stored)
+            origins.set(row.id, {
+              origin: "user",
+              reason: null,
+              updatedBy: opts.baselineBy,
+              updatedAt: row.updatedAt,
+            });
+        }
+        const rewrite = descriptionRewriteOf(stored, rules);
+        const gone = new Set(rewrite.deleted.map((row) => row.id));
+        dropAnswersOf(key, gone);
+        for (const id of gone) origins.delete(id);
+        const now = new Date();
+        for (const { row, reason } of rewrite.reworded)
+          origins.set(row.id, {
+            origin: "description",
+            reason,
+            updatedBy: opts.actor,
+            updatedAt: now,
+          });
+        for (const row of rewrite.inserted)
+          origins.set(scopeKeyOf(row), {
+            origin: "description",
+            reason: row.reason,
+            updatedBy: opts.actor,
+            updatedAt: now,
+          });
+        grantOrigins.set(key, origins);
+        grantAccess.set(
+          key,
+          accessOfRows([
+            ...stored.filter((row) => !gone.has(row.id)),
+            ...rewrite.inserted,
+          ]),
+        );
+        return {
+          written: rewrite.inserted.length,
+          reworded: rewrite.reworded.length,
+          unchanged: rewrite.unchanged,
+          removed: rewrite.deleted.length,
+          skipped: rewrite.skipped,
+          filled,
+        };
+      },
+      listToolRuleOrigins: async (agentId) =>
+        [...rows.keys()]
+          .filter((c) => grants.has(grantKey(c, agentId)))
+          .flatMap((connectionId) =>
+            storedRowsOf(grantKey(connectionId, agentId)).map((row) => ({
+              connectionId,
+              rule: answerRuleOf(row),
+              mode: row.mode,
+              origin: row.origin,
+              reason: row.reason,
+              updatedBy: row.updatedBy,
+              updatedAt: row.updatedAt,
+            })),
+          ),
       listToolAnswers: async (agentId) =>
         [...grantAnswers.values()]
           .flat()
@@ -394,6 +528,7 @@ export function serviceHarness(opts: {
     grants,
     grantAccess,
     grantAnswers,
+    grantOrigins,
     secrets,
     fannedOut,
     secretReads,

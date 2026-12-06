@@ -2,6 +2,7 @@ import type {
   ConnectionView,
   GrantToolAccess,
   GrantToolAnswer,
+  GrantToolOrigin,
 } from "api-server-api";
 import { useState } from "react";
 
@@ -27,7 +28,11 @@ import {
 import { mutationMessage } from "../lib/mutation-message.js";
 import { AccessSummaryBadge } from "./access-summary-label.js";
 import { ToolListStatus } from "./tool-list-status.js";
-import { type ToolAnswers, ToolRuleGroup } from "./tool-rule-group.js";
+import {
+  type ToolAnswers,
+  type ToolOrigins,
+  ToolRuleGroup,
+} from "./tool-rule-group.js";
 
 export interface GrantAgent {
   id: string;
@@ -39,17 +44,20 @@ interface Props {
   connection: ConnectionView;
   access: GrantToolAccess;
   answers?: readonly GrantToolAnswer[];
+  origins?: readonly GrantToolOrigin[];
   onClose: () => void;
 }
 
 const NO_ANSWERS: readonly GrantToolAnswer[] = [];
+const NO_ORIGINS: readonly GrantToolOrigin[] = [];
 
-// UNIT_BOUNDARY_DESCRIPTION: the dialog where the owner sets what one Agent may do with the tools of one MCP connection: a rule for the tools that read, one for the tools that post or change, and a tool that differs from its group as an exception. Each rule is Allow, Ask always, Ask once or Block; an Ask once rule shows its remembered answer, who gave it and when, with Ask again, which forgets the answer at once, apart from Save. A tool the server adds later follows the second group. Save changes this Agent's grant only, never another Agent's, and forgets the answer of every rule whose mode it changes.
+// UNIT_BOUNDARY_DESCRIPTION: the dialog where the owner sets what one Agent may do with the tools of one MCP connection: a rule for the tools that read, one for the tools that post or change, and a tool that differs from its group as an exception. Each rule is Allow, Ask always, Ask once or Block, and says where it came from: from the Agent's description, with its words, or set by someone; an Ask once rule shows its remembered answer, who gave it and when, with Ask again, which forgets the answer at once, apart from Save. A tool the server adds later follows the second group. Save changes this Agent's grant only, never another Agent's, and forgets the answer of every rule whose mode it changes.
 export function GrantToolAccessDialog({
   agent,
   connection,
   access,
   answers = NO_ANSWERS,
+  origins = NO_ORIGINS,
   onClose,
 }: Props) {
   const [draft, setDraft] = useState(access);
@@ -71,6 +79,7 @@ export function GrantToolAccessDialog({
         },
       ),
   };
+  const shownOrigins: ToolOrigins = { origins, saved: access };
   const resetError = mutationMessage(
     reset.error,
     "Couldn't forget the answer. Please try again.",
@@ -114,6 +123,7 @@ export function GrantToolAccessDialog({
           tools={tools}
           onChange={setDraft}
           remembered={remembered}
+          origins={shownOrigins}
         />
         <ToolRuleGroup
           group="write"
@@ -121,6 +131,7 @@ export function GrantToolAccessDialog({
           tools={tools}
           onChange={setDraft}
           remembered={remembered}
+          origins={shownOrigins}
           defaultOpen
         />
         <p className="text-sm text-muted-foreground">

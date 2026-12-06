@@ -11,6 +11,7 @@ export const featuresRouter = t.router({
   install: readBoundAgentProcedure.query(({ ctx }) => ({
     features: ctx.featureModes,
     telemetryBackend: ctx.telemetryBackend,
+    ...(ctx.sentry && { sentry: ctx.sentry }),
   })),
 
   setFlag: browserOnlyProcedure

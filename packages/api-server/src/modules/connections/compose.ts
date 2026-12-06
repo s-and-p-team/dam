@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server";
 import type { Db } from "db";
 import {
   CURVE_BENDER_DEPLOYMENT_TEMPLATE_ID,
@@ -63,8 +64,12 @@ import { Subject } from "rxjs";
 import {
   createConnectionsService,
   REMOVED_PROVIDER_TEMPLATE_IDS,
+  type DescriptionToolRules,
   type ManagedProviderConnections,
+  type ToolRuleTarget,
 } from "./services/connections-service.js";
+import type { DescriptionRulesWrite } from "./infrastructure/connections-repository.js";
+import type { DescriptionToolRule } from "./infrastructure/tool-rule-rows.js";
 import {
   createProviderModelCatalog,
   type ProviderModelCatalog,
@@ -396,6 +401,7 @@ function notifyingToolAccessChanges(
     ...repo,
     setToolMode: after(repo.setToolMode),
     setGrantToolAccess: after(repo.setGrantToolAccess),
+    writeDescriptionToolRules: after(repo.writeDescriptionToolRules),
     resetToolAnswer: after(repo.resetToolAnswer),
     grant: after(repo.grant),
     revoke: after(repo.revoke),
@@ -449,6 +455,51 @@ export function createConnectionNames(db: Db): {
   };
 }
 
+/* UNIT_BOUNDARY_DESCRIPTION: the tool rules Sentry's onboarding reads and writes for an Agent with Sentry on, each through the connections service of the owner who may set them: the Agent's owner reads, and a grant's rules are written as the Connection's owner, the one who sets them in the app. An Agent the install does not hold reads as null; a write for an Agent with Sentry off, or one the install does not hold, is refused, so no owner gets rules from the description without turning Sentry on. */
+export function sentryToolRulesOf(deps: {
+  agentOf(agentId: string): Promise<{ owner: string; sentry: boolean } | null>;
+  connectionOwnerOf(connectionId: string): Promise<string | null>;
+  serviceFor(ownerId: string): DescriptionToolRules;
+}): {
+  targets(agentId: string): Promise<ToolRuleTarget[] | null>;
+  write(
+    agentId: string,
+    connectionId: string,
+    rules: readonly DescriptionToolRule[],
+  ): Promise<DescriptionRulesWrite>;
+} {
+  return {
+    async targets(agentId) {
+      const agent = await deps.agentOf(agentId);
+      if (!agent) return null;
+      return deps.serviceFor(agent.owner).toolRuleTargets(agentId);
+    },
+    async write(agentId, connectionId, rules) {
+      const agent = await deps.agentOf(agentId);
+      if (!agent)
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "no such agent on this install",
+        });
+      if (!agent.sentry)
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message:
+            "Sentry is off for this agent, so its tool rules are not filled in from its description",
+        });
+      const owner = await deps.connectionOwnerOf(connectionId);
+      if (owner === null)
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "connection not found",
+        });
+      return deps
+        .serviceFor(owner)
+        .setDescriptionToolRules({ agentId, connectionId, rules });
+    },
+  };
+}
+
 export function composeConnectionsForOwner(opts: {
   ownerId: string;
   db: Db;
@@ -478,7 +529,7 @@ export function composeConnectionsForOwner(opts: {
   parentOf: (agentId: string) => Promise<string | null>;
   toolAccessChanged: () => void;
   resolveUserEmail?: (sub: string) => Promise<string | null>;
-}): ConnectionsService & ManagedProviderConnections {
+}): ConnectionsService & ManagedProviderConnections & DescriptionToolRules {
   const repo = notifyingToolAccessChanges(
     createConnectionsRepository(opts.db),
     opts.toolAccessChanged,

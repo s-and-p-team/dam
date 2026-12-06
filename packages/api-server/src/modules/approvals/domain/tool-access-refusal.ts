@@ -15,9 +15,31 @@ export interface ToolAccessLimit {
 const REFUSAL = "connection-tool-access";
 const TOOL_ACCESS_ERROR_CODE = -32003;
 const MAX_SHOWN_NAME = 100;
+const MAX_SHOWN_REASON = 400;
 
 function shown(name: string): string {
   return name.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, MAX_SHOWN_NAME);
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: where the rule that refused a call came from, as a refusal names it: the Agent's description, with its own words, or a setting of the Connection's owner, which also covers a rule copied from the release before.
+export interface RefusingRuleSource {
+  readonly origin: "description" | "user" | "migrated";
+  readonly reason: string | null;
+}
+
+function quoted(reason: string): string {
+  const flat = reason.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  return flat.length > MAX_SHOWN_REASON
+    ? `${flat.slice(0, MAX_SHOWN_REASON - 1)}…`
+    : flat;
+}
+
+function sourceOf(source: RefusingRuleSource): string {
+  if (source.origin === "description" && source.reason)
+    return ` Its rule comes from this agent's description, which says: "${quoted(source.reason)}".`;
+  if (source.origin === "description")
+    return " Its rule comes from this agent's description.";
+  return " Its rule is a setting the Connection's owner chose for this agent.";
 }
 
 function limits(limit: ToolAccessLimit): string {
@@ -94,7 +116,7 @@ function refusedList(refused: readonly RefusedTool[]): string {
   return `the tools ${named.join(", ")} are`;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the answer to a tool call of a tool that is blocked for this agent. It is a JSON-RPC error on a successful HTTP reply, one for each request of the body that has an id, and none for an answer the client sent to the server, so the MCP client hands the text to the agent as the tool's error and the session goes on. The text says that the platform's gateway refused the call, not the server, names the tool and the Connection, says the tool is blocked for this agent, and says who can allow it and where. A tool refused by a rule of one of its operations is named by that operation ("the close operation of the tool "issue_write""). A tool whose Ask once rule remembers a deny says it was denied before, and when, and that Ask again asks anew.
+// UNIT_BOUNDARY_DESCRIPTION: the answer to a tool call of a tool that is blocked for this agent. It is a JSON-RPC error on a successful HTTP reply, one for each request of the body that has an id, and none for an answer the client sent to the server, so the MCP client hands the text to the agent as the tool's error and the session goes on. The text says that the platform's gateway refused the call, not the server, names the tool and the Connection, says the tool is blocked for this agent, and says who can allow it and where. A tool refused by a rule of one of its operations is named by that operation ("the close operation of the tool "issue_write""). A tool whose Ask once rule remembers a deny says it was denied before, and when, and that Ask again asks anew. Otherwise a refusal of one tool names its rule's source: a rule from the Agent's description quotes the description's words, and any other rule of the grant says it is the Connection's owner's setting.
 export function refusedToolCalls(
   limit: ToolAccessLimit,
   input: {
@@ -102,16 +124,20 @@ export function refusedToolCalls(
     ids: readonly JsonRpcId[];
     batch: boolean;
     deniedBefore?: { answeredAt: string };
+    setFrom?: RefusingRuleSource;
   },
 ): ToolAccessRefusal {
   const unsent = input.batch ? " No request of this batch was sent." : "";
   const tools = refusedList(input.refused);
   const [only] = input.refused;
+  const one = only !== undefined && input.refused.length === 1;
   const before =
-    input.deniedBefore && only && input.refused.length === 1
+    input.deniedBefore && one
       ? `: ${calledOf(only)} was denied before, at ${input.deniedBefore.answeredAt}, and its rule is Ask once, which remembers that answer until someone chooses Ask again`
       : "";
-  const message = `Refused by the platform's egress gateway, not by ${limit.host}: ${tools} blocked for this agent on the Connection "${limit.connectionName}"${before}, so the call was not made.${unsent} ${wayOut()}`;
+  const source =
+    input.setFrom && one && !input.deniedBefore ? sourceOf(input.setFrom) : "";
+  const message = `Refused by the platform's egress gateway, not by ${limit.host}: ${tools} blocked for this agent on the Connection "${limit.connectionName}"${before}, so the call was not made.${source}${unsent} ${wayOut()}`;
   return jsonRpcErrors(message, input.ids, input.batch);
 }
 

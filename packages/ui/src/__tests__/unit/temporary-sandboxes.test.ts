@@ -19,6 +19,7 @@ const agent = (id: string, overrides: Partial<AgentView> = {}): AgentView => ({
   image: "x:latest",
   requireConnectionAddress: false,
   webSearchControl: false,
+  sentry: false,
   whisper: true,
   grantedSecretIds: [],
   grantedConnectionIds: [],

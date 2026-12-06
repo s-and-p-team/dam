@@ -58,7 +58,14 @@ export interface RememberedToolAnswer {
   readonly answeredAt: string;
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the policy's answer to one tool call. Decided: the verdict, its reason, the Connections whose rules gave it (the deciding one first), the operation of the call that decided it, when a rule of one operation did, the Ask once rules without an answer that it read (by id), whose answer is remembered when the call asks, the remembered answer the deciding rule followed, if any, and the data version it was made from. Undecided: the policy could not be reached, answered something that is not a decision, or decided from data older than the last change, so the call is refused. */
+/* UNIT_BOUNDARY_DESCRIPTION: where the rule that decided a tool call came from: the Agent's description, with its words, or a person's setting (also one copied from the release before), with who set it. */
+export interface ToolRuleSource {
+  readonly origin: "description" | "user" | "migrated";
+  readonly reason: string | null;
+  readonly by: string | null;
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the policy's answer to one tool call. Decided: the verdict, its reason, the Connections whose rules gave it (the deciding one first), the operation of the call that decided it, when a rule of one operation did, the Ask once rules without an answer that it read (by id), whose answer is remembered when the call asks, the remembered answer the deciding rule followed, if any, where the deciding rule of a grant came from, and the data version it was made from. Undecided: the policy could not be reached, answered something that is not a decision, or decided from data older than the last change, so the call is refused. */
 export type ToolAccessDecision =
   | {
       readonly kind: "decided";
@@ -68,6 +75,7 @@ export type ToolAccessDecision =
       readonly operation?: string;
       readonly remember: readonly string[];
       readonly answer?: RememberedToolAnswer;
+      readonly setFrom?: ToolRuleSource;
       readonly version: number;
     }
   | { readonly kind: "undecided"; readonly reason: string };
@@ -153,6 +161,7 @@ function ruleOfDecision(
   readonly remember: readonly string[];
   readonly answer?: RememberedToolAnswer;
   readonly operation?: string;
+  readonly setFrom?: ToolRuleSource;
 } {
   if (decision.kind === "undecided")
     return {
@@ -180,6 +189,7 @@ function ruleOfDecision(
     ...(decision.operation !== undefined
       ? { operation: decision.operation }
       : {}),
+    ...(decision.setFrom ? { setFrom: decision.setFrom } : {}),
   };
 }
 
@@ -429,6 +439,9 @@ export function createToolAccessGate(deps: {
               batch: request.batch,
               ...(tools.length === 1 && firstBlocked.answer
                 ? { deniedBefore: firstBlocked.answer }
+                : {}),
+              ...(firstBlocked.setFrom
+                ? { setFrom: firstBlocked.setFrom }
                 : {}),
             },
           ),

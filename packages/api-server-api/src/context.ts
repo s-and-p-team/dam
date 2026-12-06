@@ -136,6 +136,8 @@ export interface ApiContext {
   e2eEnabled: boolean;
   featureModes: FeatureModes;
   telemetryBackend: boolean;
+  /* UNIT_BOUNDARY_DESCRIPTION: Sentry on this install, for an Agent's Sentry switch: the install's name for it and what it says it does, or absent where the install has no Sentry, which shows no switch. */
+  sentry?: { name: string; description?: string };
   actOnAgent: (
     target: AgentTarget,
     permission: AgentPermission,

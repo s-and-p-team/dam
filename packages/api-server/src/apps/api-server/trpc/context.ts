@@ -939,6 +939,14 @@ export function createApiContextFactory(boot: ApiServerDeps) {
       e2eEnabled: config.e2eEnabled,
       featureModes: config.featureModes,
       telemetryBackend: telemetryReader !== null,
+      ...(config.sentryEnabled && {
+        sentry: {
+          name: config.sentryName,
+          ...(config.sentryDescription !== undefined && {
+            description: config.sentryDescription,
+          }),
+        },
+      }),
       actOnAgent,
     };
     return ctx;

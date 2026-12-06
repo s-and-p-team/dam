@@ -31,6 +31,7 @@ import {
   agentSetSecretRefInputSchema,
   agentSetWhisperInputSchema,
   agentSetWebSearchControlInputSchema,
+  agentSetSentryInputSchema,
   agentSleepInputSchema,
   agentSetDisabledInputSchema,
   agentUpgradeInputSchema,
@@ -182,6 +183,12 @@ export const agentsRouter = t.router({
   setWebSearchControl: manageAgentsProcedure
     .input(agentSetWebSearchControlInputSchema)
     .use(agentPermission("egressRules", (input) => agentTarget(input.id)))
+    .mutation(({ ctx, input }) => updated(ctx, input)),
+
+  /* UNIT_BOUNDARY_DESCRIPTION: turns Sentry on or off for an Agent: on, Sentry fills in the Agent's tool rules from its description, and again whenever the description changes. Whoever may change the Agent's Connections may turn it. */
+  setSentry: manageAgentsProcedure
+    .input(agentSetSentryInputSchema)
+    .use(agentPermission("connections", (input) => agentTarget(input.id)))
     .mutation(({ ctx, input }) => updated(ctx, input)),
 
   delete: manageAgentsProcedure
