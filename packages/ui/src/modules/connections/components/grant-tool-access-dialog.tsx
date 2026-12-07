@@ -22,13 +22,11 @@ import {
   useSetGrantToolAccess,
 } from "../api/mutations.js";
 import {
-  accessSummary,
   answerRuleKey,
   sameAccess,
   TOOL_GROUP_TITLE,
 } from "../lib/grant-tool-access.js";
 import { mutationMessage } from "../lib/mutation-message.js";
-import { AccessSummaryBadge } from "./access-summary-label.js";
 import { AgentDescription } from "./agent-description.js";
 import { ToolListStatus } from "./tool-list-status.js";
 import {
@@ -181,12 +179,6 @@ export function GrantToolAccessDialog({
         )}
       </DialogBody>
       <DialogActions
-        leading={
-          <AccessSummaryBadge
-            summary={accessSummary(draft, tools)}
-            testId="grant-tool-access-summary"
-          />
-        }
         onCancel={onClose}
         cancelDisabled={save.isPending}
         label="Save"
