@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import {
-  operationsOfTool,
+  operationNamesOf,
   type ConnectionToolAccess,
   type ConnectionView,
   type GrantToolAccess,
@@ -195,14 +195,16 @@ function agentTools(
       ...(members.length > 0
         ? members.flatMap((t) => [
             row(t.name, ruleOfTool(access, t), isException(access, t)),
-            ...operationsOfTool(t.name).map((operation) => {
-              const own = access.operations?.[t.name]?.[operation];
-              return row(
-                `  .${operation}`,
-                own ?? ruleOfTool(access, t),
-                own !== undefined,
-              );
-            }),
+            ...operationNamesOf(toolAccess.operations, t.name).map(
+              (operation) => {
+                const own = access.operations?.[t.name]?.[operation];
+                return row(
+                  `  .${operation}`,
+                  own ?? ruleOfTool(access, t),
+                  own !== undefined,
+                );
+              },
+            ),
           ])
         : ["  none"]),
     ];

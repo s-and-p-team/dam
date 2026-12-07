@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // TEST_OVERVIEW: The Tool access dialog for one Agent on one MCP connection. Its subtitle names the connection and the Agent. It shows two groups, "Tools that read" and "Tools that post or change", each with an Allow / Ask always / Ask once / Block control and a count; a group opens to its tools, each with the same control, and a tool that differs from its group has its own rule; a tool or an operation with none has its fifth choice, "Default (<the rule it follows>)", selected, and choosing it removes its own rule, and a group counts how many of its tools have their own rule. A group's control is the default for its tools without their own rule: captioned "Default", "for tools without their own rule, such as tools the server adds later", and named "Default for tools that read" or "Default for tools that post or change". One line says a tool the server adds later follows the second group. Save sends the Agent's whole access for that one grant, and the saved access shows again when the dialog opens on it. A tool with its own rule that the tool list does not name shows in the second group too, marked as not in the tool list, with its control, whose Default takes the rule away, because the gateway applies its rule. A tool that does not only read and is allowed shows "Can change things without asking"; the dialog has no summary. A tool that does several things through its arguments expands into its operations, each with the same control and its own rule as an exception.
 import type { ConnectionView, GrantToolAccess, ToolRule } from "api-server-api";
+import { shippedToolOperationsWith } from "api-server-api";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -59,6 +60,7 @@ const SLACK = {
     mode: "read-only",
     modes: ["allow-all", "read-only", "needs-approval"],
     defaultMode: "read-only",
+    operations: shippedToolOperationsWith().names,
     tools: [
       ...READS.map((name) => ({ name, readOnly: true })),
       ...WRITES.map((name) => ({ name, readOnly: false })),

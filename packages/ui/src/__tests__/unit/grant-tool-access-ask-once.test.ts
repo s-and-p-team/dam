@@ -5,6 +5,7 @@ import type {
   GrantToolAccess,
   GrantToolAnswer,
 } from "api-server-api";
+import { shippedToolOperationsWith } from "api-server-api";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -56,6 +57,7 @@ const NOTES = {
   toolAccess: {
     modes: ["allow-all", "read-only", "needs-approval"],
     defaultMode: "allow-all",
+    operations: shippedToolOperationsWith().names,
     tools: [
       { name: "notes_search", readOnly: true },
       { name: "notes_write", readOnly: false },

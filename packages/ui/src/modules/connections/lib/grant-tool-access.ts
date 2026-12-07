@@ -3,8 +3,9 @@ import {
   type GrantToolAccess,
   type GrantToolAnswer,
   type GrantToolOrigin,
-  operationsOfTool,
+  operationNamesOf,
   type ToolAnswerRule,
+  type ToolOperationNames,
   type ToolRule,
 } from "api-server-api";
 import { match } from "ts-pattern";
@@ -146,13 +147,14 @@ export interface ToolOperation {
   exception: boolean;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the operations of a tool that does several things through its arguments, each with the rule a call of it gets and whether that rule is its own, an exception to its tool's rule. A tool that does one thing has none.
+// UNIT_BOUNDARY_DESCRIPTION: the operations of a tool that does several things through its arguments, as the Connection reads its calls (`ConnectionToolAccess.operations`, its Template's own over the shipped ones), each with the rule a call of it gets and whether that rule is its own, an exception to its tool's rule. A tool that does one thing has none.
 export function operationsOf(
   access: GrantToolAccess,
   name: string,
   tools: ListedTools,
+  operations: ToolOperationNames,
 ): readonly ToolOperation[] {
-  return operationsOfTool(name).map((operation) => ({
+  return operationNamesOf(operations, name).map((operation) => ({
     name: operation,
     rule: operationRuleOf(access, name, operation, tools),
     exception: ownOperationRuleOf(access, name, operation) !== undefined,
@@ -195,6 +197,7 @@ export function exceptionsOf(
   access: GrantToolAccess,
   group: ToolGroup,
   tools: ListedTools,
+  operations: ToolOperationNames,
 ): readonly { name: string; rule: ToolRule }[] {
   const groupTools = toolsOfGroup(access, tools, group);
   const ofTools = groupTools.flatMap(({ name }) => {
@@ -202,7 +205,7 @@ export function exceptionsOf(
     return rule && rule !== access[group] ? [{ name, rule }] : [];
   });
   const ofOperations = groupTools.flatMap(({ name }) =>
-    operationsOf(access, name, tools).flatMap((operation) =>
+    operationsOf(access, name, tools, operations).flatMap((operation) =>
       operation.exception
         ? [{ name: `${name} ${operation.name}`, rule: operation.rule }]
         : [],
