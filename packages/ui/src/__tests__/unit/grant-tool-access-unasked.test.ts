@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // TEST_OVERVIEW: which rows of an Agent's Tool access dialog warn "Can change things without asking": a tool or an operation that does not only read and is allowed, by its own rule or by a Default that follows Allow. The Default of the tools that post or change, set to Allow, warns "Tools without their own rule can change things without asking". A read tool, and a rule that asks or blocks, never warns.
 import type { ConnectionView, GrantToolAccess, ToolRule } from "api-server-api";
+import { shippedToolOperationsWith } from "api-server-api";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -53,6 +54,7 @@ const GITHUB = {
   toolAccess: {
     modes: ["allow-all", "read-only", "needs-approval"],
     defaultMode: "allow-all",
+    operations: shippedToolOperationsWith().names,
     tools: [
       { name: "issue_read", readOnly: true },
       { name: "add_issue_comment", readOnly: false },

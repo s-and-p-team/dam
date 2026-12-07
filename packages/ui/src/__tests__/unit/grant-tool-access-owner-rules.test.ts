@@ -6,6 +6,7 @@ import type {
   GrantToolOrigin,
   ToolRule,
 } from "api-server-api";
+import { shippedToolOperationsWith } from "api-server-api";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -58,6 +59,7 @@ const GITHUB = {
   toolAccess: {
     modes: ["allow-all", "read-only", "needs-approval"],
     defaultMode: "allow-all",
+    operations: shippedToolOperationsWith().names,
     tools: [
       { name: "issue_read", readOnly: true },
       { name: "add_issue_comment", readOnly: false },

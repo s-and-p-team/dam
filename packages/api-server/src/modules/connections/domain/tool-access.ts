@@ -1,17 +1,19 @@
 import {
+  shippedToolOperationsWith,
   UNKNOWN_OPERATION,
   type Connection,
   type ConnectionTemplateToolAccess,
   type ConnectionTool,
   type GrantToolAccess,
   type ToolMode,
+  type ToolOperations,
   type ToolRule,
 } from "api-server-api";
 import type { ConnectionTemplate } from "./connection-template.js";
 
 export type ToolAccessTemplate = Pick<
   ConnectionTemplate,
-  "toolAccess" | "defaultToolMode"
+  "toolAccess" | "defaultToolMode" | "toolOperations"
 >;
 
 /* UNIT_BOUNDARY_DESCRIPTION: one Connection granted to an Agent, with the tool access stored on that grant, or null when the grant stores none and follows its Connection's tool mode. */
@@ -26,9 +28,10 @@ export interface LimitingConnection {
   readonly templateId: string;
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: what limits the tool calls of one request. The fields name the Connection that a refusal names when it is about no single tool. `subject` answers one of the Connections whose grants decide the request's tool calls, by id, or null when that Connection is not one of them. */
+/* UNIT_BOUNDARY_DESCRIPTION: what limits the tool calls of one request. The fields name the Connection that a refusal names when it is about no single tool. `subject` answers one of the Connections whose grants decide the request's tool calls, by id, or null when that Connection is not one of them. `operationsOfCall` reads the operations of one call of the request as those Connections read them (see `toolAccessFor`). */
 export interface ToolAccessLimit extends LimitingConnection {
   subject(connectionId: string): LimitingConnection | null;
+  operationsOfCall(tool: string, args: unknown): readonly string[];
 }
 
 export interface McpServer {
@@ -99,6 +102,21 @@ export function mcpServerOf(
     };
   }
   return null;
+}
+
+const OPERATIONS_OF_TEMPLATE = new WeakMap<object, ToolOperations>();
+
+/* UNIT_BOUNDARY_DESCRIPTION: the operations of the tools of a Connection of this Template: the shipped ones with the Template's own over them, a tool the Template defines in place of the shipped one, or the shipped ones alone for a Template with none of its own, or no Template. Each Template's are read once. */
+export function toolOperationsOf(
+  template: Pick<ConnectionTemplate, "toolOperations"> | null | undefined,
+): ToolOperations {
+  const own = template?.toolOperations;
+  if (own === undefined) return shippedToolOperationsWith();
+  const read = OPERATIONS_OF_TEMPLATE.get(own);
+  if (read) return read;
+  const operations = shippedToolOperationsWith(own);
+  OPERATIONS_OF_TEMPLATE.set(own, operations);
+  return operations;
 }
 
 /* UNIT_BOUNDARY_DESCRIPTION: the tool modes an MCP Connection offers its owner, and none for any other Connection. All three where the gateway reads the Connection's requests, which is every MCP Connection with a Secret; allow all alone on one with no auth. */
@@ -321,6 +339,7 @@ function blocksAny(access: GrantToolAccess): boolean {
 interface GrantOnHost {
   readonly connection: LimitingConnection;
   readonly access: GrantToolAccess;
+  readonly operations: ToolOperations;
 }
 
 function limitingConnectionOf(connection: Connection): LimitingConnection {
@@ -344,12 +363,13 @@ function grantsOnHost(
         id: grant.connection.id,
         connection: limitingConnectionOf(grant.connection),
         access: grantAccessOf(grant, template),
+        operations: toolOperationsOf(template),
       },
     ];
   });
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the tool-access limit that applies to one request an Agent sends to a host, or null when nothing limits it. Only a granted Connection whose MCP server is on that host can limit a request, and only when its grant has a rule other than allow, or for an Agent with Sentry on (`everyGrant`), whose every call the company security policy's rules may decide. A request that names such a Connection is decided by that grant's rules alone. Any other request can still leave with a granted credential, because the gateway adds one where nothing contests the host, so it is decided by every grant of the Agent there; the tool-access policy gives each tool the strictest of their rules. The Connection a refusal names is the first limiting one with a block, else the first limiting one, since block refuses at once and never asks a person for an approval they did not expect. */
+/* UNIT_BOUNDARY_DESCRIPTION: the tool-access limit that applies to one request an Agent sends to a host, or null when nothing limits it. Only a granted Connection whose MCP server is on that host can limit a request, and only when its grant has a rule other than allow, or for an Agent with Sentry on (`everyGrant`), whose every call the company security policy's rules may decide. A request that names such a Connection is decided by that grant's rules alone. Any other request can still leave with a granted credential, because the gateway adds one where nothing contests the host, so it is decided by every grant of the Agent there; the tool-access policy gives each tool the strictest of their rules. The Connection a refusal names is the first limiting one with a block, else the first limiting one, since block refuses at once and never asks a person for an approval they did not expect. A call's operations are read by the Connections that decide it, each with its Template's own operations over the shipped ones: the named Connection's alone, else every operation any of them reads, since each operation is decided and the strictest wins. */
 export function toolAccessFor(
   granted: readonly GrantedConnection[],
   templateOf: (templateId: string) => ToolAccessTemplate | null | undefined,
@@ -365,12 +385,20 @@ export function toolAccessFor(
   const shown =
     limiting.find((grant) => blocksAny(grant.access)) ?? limiting[0];
   if (!shown) return null;
+  const operations = subjects.map((grant) => grant.operations);
   return {
     ...shown.connection,
     subject(connectionId) {
       return (
         subjects.find((grant) => grant.id === connectionId)?.connection ?? null
       );
+    },
+    operationsOfCall(tool, args) {
+      return [
+        ...new Set(
+          operations.flatMap((ops) => ops.operationsOfCall(tool, args)),
+        ),
+      ];
     },
   };
 }

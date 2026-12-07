@@ -31,7 +31,6 @@ import {
   preferenceGroupOf,
   signingTargetOf,
   unaddressableRivalHost,
-  operationsOfTool,
   aliasForProviderType,
   orderByAlias,
   providerAliasConflict,
@@ -103,6 +102,7 @@ import {
   startingAccessOf,
   toolModeOf,
   toolModesOf,
+  toolOperationsOf,
   type McpToolLister,
   type ToolAccessTemplate,
 } from "../domain/tool-access.js";
@@ -703,6 +703,7 @@ export function createConnectionsService(deps: {
       tools: conn.toolAccess?.tools ?? null,
       listedAt: conn.toolAccess?.listedAt ?? null,
       listError: conn.toolAccess?.listError ?? null,
+      operations: toolOperationsOf(template).names,
     };
   }
 
@@ -4102,11 +4103,14 @@ export function createConnectionsService(deps: {
           message: `A tool name in the tool access must have 1 to ${MAX_TOOL_NAME_LENGTH} characters.`,
         });
       }
+      const template = deps.templates.get(conn.templateId);
+      const operations = toolOperationsOf(template);
       const unknown = operationRulesOf(input.access).find(
-        ({ tool, operation }) => !operationsOfTool(tool).includes(operation),
+        ({ tool, operation }) =>
+          !operations.operationsOfTool(tool).includes(operation),
       );
       if (unknown !== undefined) {
-        const known = operationsOfTool(unknown.tool);
+        const known = operations.operationsOfTool(unknown.tool);
         throw new TRPCError({
           code: "BAD_REQUEST",
           message:
@@ -4115,7 +4119,6 @@ export function createConnectionsService(deps: {
               : `The tool "${unknown.tool}" has no operation "${unknown.operation.slice(0, MAX_TOOL_NAME_LENGTH)}"; its operations are ${known.join(", ")}.`,
         });
       }
-      const template = deps.templates.get(conn.templateId);
       const access = normalizedAccess(
         input.access,
         readToolsOf(conn, template),
@@ -4420,9 +4423,12 @@ export function createConnectionsService(deps: {
       const server = mcpServerOf(connection);
       if (!server) return [];
       const tools = connection.toolAccess?.tools ?? null;
+      const ofConnection = toolOperationsOf(
+        deps.templates.get(connection.templateId),
+      );
       const operations = Object.fromEntries(
         (tools ?? []).flatMap((tool) => {
-          const ops = operationsOfTool(tool.name);
+          const ops = ofConnection.operationsOfTool(tool.name);
           return ops.length > 0 ? [[tool.name, ops] as const] : [];
         }),
       );
@@ -4479,6 +4485,8 @@ export function createConnectionsService(deps: {
         code: "BAD_REQUEST",
         message: `A description can set at most ${MAX_TOOL_ACCESS_OVERRIDES} tool rules of one Connection.`,
       });
+    const template = deps.templates.get(conn.templateId);
+    const operations = toolOperationsOf(template);
     const seen = new Set<string>();
     for (const rule of input.rules) {
       if (rule.tool.length === 0 || rule.tool.length > MAX_TOOL_NAME_LENGTH)
@@ -4494,7 +4502,7 @@ export function createConnectionsService(deps: {
           code: "BAD_REQUEST",
           message: `The reason of the rule of "${rule.tool}" must have 1 to ${MAX_DESCRIPTION_REASON_LENGTH} characters.`,
         });
-      const known = operationsOfTool(rule.tool);
+      const known = operations.operationsOfTool(rule.tool);
       if (rule.operation !== null && !known.includes(rule.operation))
         throw new TRPCError({
           code: "BAD_REQUEST",
@@ -4520,7 +4528,6 @@ export function createConnectionsService(deps: {
       (g) => g.connectionId === conn.id,
     );
     if (!held) throw notGranted();
-    const template = deps.templates.get(conn.templateId);
     const before = grantAccessOf(
       { connection: conn, toolAccess: held.toolAccess },
       template,

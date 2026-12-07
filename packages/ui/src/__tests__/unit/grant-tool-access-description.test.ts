@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // TEST_OVERVIEW: the Agent's description in its Tool access dialog: once, at the top, read-only, in a region titled "This agent's description", cut short with "Show more" when long. No row and no group repeats the description's words or says who set its rule; a tool or an operation with its own rule has its own mode selected, not Default. An Agent with no description shows no such block.
 import type { ConnectionView, GrantToolAccess } from "api-server-api";
+import { shippedToolOperationsWith } from "api-server-api";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -47,6 +48,7 @@ const GITHUB = {
   toolAccess: {
     modes: ["allow-all", "read-only", "needs-approval"],
     defaultMode: "allow-all",
+    operations: shippedToolOperationsWith().names,
     tools: [
       { name: "issue_read", readOnly: true },
       { name: "add_issue_comment", readOnly: false },

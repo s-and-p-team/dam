@@ -90,6 +90,7 @@ export function GrantToolAccessDialog({
   const refresh = useRefreshConnectionTools();
   const toolAccess = refresh.data ?? connection.toolAccess;
   const tools = toolAccess?.tools ?? null;
+  const operations = toolAccess?.operations ?? {};
   const saveError = mutationMessage(
     save.error,
     "Couldn't change the tool access. Please try again.",
@@ -141,6 +142,7 @@ export function GrantToolAccessDialog({
           group="read"
           access={draft}
           tools={tools}
+          operations={operations}
           onChange={setDraft}
           remembered={remembered}
           company={companyRules?.tools}
@@ -151,6 +153,7 @@ export function GrantToolAccessDialog({
           group="write"
           access={draft}
           tools={tools}
+          operations={operations}
           onChange={setDraft}
           remembered={remembered}
           company={companyRules?.tools}

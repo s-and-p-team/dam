@@ -1,4 +1,3 @@
-import { operationsOfCall } from "api-server-api";
 import { securityLog } from "../../../core/security-log.js";
 import { decodedUtf8 } from "../domain/check-body.js";
 import {
@@ -27,9 +26,10 @@ export interface ToolAccessConnection {
   readonly templateId: string;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: what limits the tool calls of one request. The fields name the Connection a refusal names when it is about no single tool. `subject` answers one of the Connections whose grants decide the request's tool calls, by id, or null when that Connection is not one of them.
+// UNIT_BOUNDARY_DESCRIPTION: what limits the tool calls of one request. The fields name the Connection a refusal names when it is about no single tool. `subject` answers one of the Connections whose grants decide the request's tool calls, by id, or null when that Connection is not one of them. `operationsOfCall` reads the operations of one call from its arguments as those Connections read them, each with its Template's own operations over the shipped ones.
 export interface ToolAccessRules extends ToolAccessConnection {
   subject(connectionId: string): ToolAccessConnection | null;
+  operationsOfCall(tool: string, args: unknown): readonly string[];
 }
 
 /* UNIT_BOUNDARY_DESCRIPTION: one person an Agent acts for, as the policy reads them: their Keycloak username and the realm roles of their sign-in. */
@@ -38,7 +38,7 @@ export interface ToolAccessPerson {
   readonly roles: readonly string[];
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the question the tool-access policy answers for one tool call: the Agent, the Connection the gateway says the request names or null, the host the limit was found on, the tool, the operations the call does as `operationsOfCall` reads them from its arguments (none for a tool that does one thing), and the people the Agent acts for, or null when nobody is behind the call (a scheduled run, a channel turn without a signed-in Sender). */
+/* UNIT_BOUNDARY_DESCRIPTION: the question the tool-access policy answers for one tool call: the Agent, the Connection the gateway says the request names or null, the host the limit was found on, the tool, the operations the call does as the Connections that decide it read them from its arguments (`ToolAccessRules.operationsOfCall`; none for a tool that does one thing), and the people the Agent acts for, or null when nobody is behind the call (a scheduled run, a channel turn without a signed-in Sender). */
 export interface ToolAccessQuery {
   readonly agent: string;
   readonly connection: string | null;
@@ -471,7 +471,7 @@ export function createToolAccessGate(deps: {
 
       const named = calls.flatMap((call) => {
         if (call.name === null) return [];
-        const operations = operationsOfCall(call.name, call.arguments);
+        const operations = limit.operationsOfCall(call.name, call.arguments);
         return [
           {
             ...call,

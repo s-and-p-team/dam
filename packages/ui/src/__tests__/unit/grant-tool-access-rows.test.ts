@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // TEST_OVERVIEW: Where an MCP connection's tool access shows, per Agent. On an Agent's Connections the rows stay as they are, with no summary of this Agent's access and no "Writes without asking" mark, and Tool access opens the dialog for this Agent, whose tool rows show what runs without asking. On the Connections page the row is the account only, with no mode and no connection-wide Tool access; "Used by N agents" opens a list inside the row with each Agent's access and its own Tool access, the Agents that write without asking first, six at first and the rest behind "Show N more", and the row counts the Agents that write without asking. Every tool rule counts, also one on a tool the tool list does not name. The platform connection's row instead says whether the Agent acts as the owner or as itself, and offers no button: the app has no way to make an Agent act as its owner.
 import type { ConnectionView, GrantToolAccess, ToolRule } from "api-server-api";
+import { shippedToolOperationsWith } from "api-server-api";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -81,6 +82,7 @@ const SLACK = {
     mode: "read-only",
     modes: ["allow-all", "read-only", "needs-approval"],
     defaultMode: "read-only",
+    operations: shippedToolOperationsWith().names,
     tools: [
       { name: "slack_read_channel", readOnly: true },
       { name: "slack_send_message", readOnly: false },

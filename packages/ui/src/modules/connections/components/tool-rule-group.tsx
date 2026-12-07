@@ -3,6 +3,7 @@ import type {
   GrantToolAnswer,
   GrantToolOrigin,
   ToolAnswerRule,
+  ToolOperationNames,
 } from "api-server-api";
 import { useState } from "react";
 
@@ -60,6 +61,7 @@ interface Props {
   group: ToolGroup;
   access: GrantToolAccess;
   tools: ListedTools;
+  operations: ToolOperationNames;
   onChange: (next: GrantToolAccess) => void;
   defaultOpen?: boolean;
   remembered?: ToolAnswers;
@@ -174,6 +176,7 @@ export function ToolRuleGroup({
   group,
   access,
   tools,
+  operations,
   onChange,
   defaultOpen = false,
   remembered,
@@ -191,13 +194,13 @@ export function ToolRuleGroup({
   );
   const title = TOOL_GROUP_TITLE[group];
   const groupTools = toolsOfGroup(access, tools, group);
-  const exceptions = exceptionsOf(access, group, tools);
+  const exceptions = exceptionsOf(access, group, tools, operations);
   const exceptionNames = new Set(exceptions.map((e) => e.name));
   const line = ownRulesLine(
     groupTools.filter(
       ({ name }) =>
         exceptionNames.has(name) ||
-        operationsOf(access, name, tools).some((o) => o.exception),
+        operationsOf(access, name, tools, operations).some((o) => o.exception),
     ).length,
     groupTools.length,
   );
@@ -334,7 +337,7 @@ export function ToolRuleGroup({
                   origins,
                   access,
                   { tool: name, operation },
-                  operationsOf(access, name, tools).find(
+                  operationsOf(access, name, tools, operations).find(
                     (o) => o.name === operation,
                   )?.exception ?? false,
                   overrideOf(access, name) !== undefined
@@ -368,7 +371,7 @@ export function ToolRuleGroup({
                   `tool-operation-${name}-${operation}-answer`,
                 )
               }
-              operations={operationsOf(access, name, tools)}
+              operations={operationsOf(access, name, tools, operations)}
               onOperationChange={(operation, rule) =>
                 onChange(
                   withOperationRule(access, name, operation, rule, tools),
@@ -384,7 +387,7 @@ export function ToolRuleGroup({
                   origins,
                   scope: { tool: name, operation },
                   current:
-                    operationsOf(access, name, tools).find(
+                    operationsOf(access, name, tools, operations).find(
                       (o) => o.name === operation,
                     )?.rule ?? toolRuleOf(access, name, tools),
                   toDescription: (rule) =>
