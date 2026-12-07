@@ -9,6 +9,7 @@ import type {
   HarnessCatalog,
   RuntimeDeliveryService,
   SessionDirectoryService,
+  SessionTokenIssuer,
   SpendCallCostReader,
   SpendStatus,
   ToolApprovalReports,
@@ -105,6 +106,7 @@ export interface HarnessApiServerAppDeps {
   seedSources: SkillSourceSeed[];
   runtimeHello: RuntimeDeliveryService;
   sessionDirectory: SessionDirectoryService;
+  sessionTokens: SessionTokenIssuer;
   schedulesBoot: SchedulesBoot;
   runtimeMutator: RuntimeMutator;
   artifacts: ArtifactService;
@@ -404,6 +406,7 @@ export function startHarnessApiServerApp(deps: HarnessApiServerAppDeps) {
     readAgent: (id) => deps.agentStateCache.get(id),
     hello: runtimeHello,
     sessionDirectory,
+    sessionTokens: deps.sessionTokens,
     artifactTouchesFor: (owner): ArtifactTouchService => ({
       recordTouch: (input) => mcpArtifactLibraryFor(owner).recordTouch(input),
     }),

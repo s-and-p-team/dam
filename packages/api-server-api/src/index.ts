@@ -941,6 +941,7 @@ export {
 } from "./modules/security-checks/schemas.js";
 export type { SessionCategory, SessionView } from "./modules/sessions/types.js";
 export type { SessionDirectoryService } from "./modules/session-directory/types.js";
+export type { SessionTokenIssuer } from "./modules/session-tokens/types.js";
 
 export {
   OP_INPUT,

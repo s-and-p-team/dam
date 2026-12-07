@@ -161,6 +161,8 @@ export const contribution = z.discriminatedUnion("kind", [
 export type Contribution = z.infer<typeof contribution>;
 
 export const SESSION_REF_HEADER = "x-platform-session-ref";
+/* UNIT_BOUNDARY_DESCRIPTION: the header every Connection's MCP entry of a Session carries in place of the Session reference: the Session token the api-server signed for the Agent and that reference. The gateway's check reads it to decide a tool call for the people of that Session, and each Connection's chain removes it before the call goes upstream. */
+export const SESSION_TOKEN_HEADER = "x-platform-session-token";
 /**
  * UNIT_BOUNDARY_DESCRIPTION: the field the api-server sets in the answer to
  * an accepted report_result, which the target's runtime reads in the tool
