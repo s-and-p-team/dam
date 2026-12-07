@@ -4,7 +4,10 @@ import {
   StreamableHTTPError,
 } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
-import type { ConnectionTool } from "api-server-api";
+import {
+  MAX_TOOL_DESCRIPTION_LENGTH,
+  type ConnectionTool,
+} from "api-server-api";
 import type {
   McpToolLister,
   McpToolListOutcome,
@@ -17,6 +20,13 @@ const CLIENT_INFO = { name: "platform-tool-list", version: "1" };
 
 function shortened(text: string): string {
   return text.replace(/\s+/g, " ").trim().slice(0, MAX_REASON);
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: a tool's description as a Connection keeps it: the server's string, trimmed and cut to 2,000 characters, or none where the server gives no string or an empty one. */
+export function toolDescriptionOf(description: unknown): string | undefined {
+  if (typeof description !== "string") return undefined;
+  const trimmed = description.trim().slice(0, MAX_TOOL_DESCRIPTION_LENGTH);
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 function reasonOf(err: unknown, deadline: AbortSignal): string {
@@ -42,7 +52,7 @@ function reasonOf(err: unknown, deadline: AbortSignal): string {
     : "the tool list could not be read";
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: reads the tool list of an MCP server from the api-server, as an MCP client, with the credential the caller hands over in `headers`. It pages through `nextCursor` up to 1000 tools and gives up after 15 s in all. A tool is `readOnly` only when the server sets `readOnlyHint` to true. A redirect is followed only on the same origin, so the credential never leaves for another host. Every failure comes back as a short reason the owner can read, never as a throw.
+// UNIT_BOUNDARY_DESCRIPTION: reads the tool list of an MCP server from the api-server, as an MCP client, with the credential the caller hands over in `headers`. It pages through `nextCursor` up to 1000 tools and gives up after 15 s in all. A tool is `readOnly` only when the server sets `readOnlyHint` to true, and keeps the server's description, trimmed and cut to 2,000 characters. A redirect is followed only on the same origin, so the credential never leaves for another host. Every failure comes back as a short reason the owner can read, never as a throw.
 export function createMcpToolLister(): McpToolLister {
   return {
     async list(url, headers): Promise<McpToolListOutcome> {
@@ -70,9 +80,11 @@ export function createMcpToolLister(): McpToolLister {
           );
           for (const tool of page.tools) {
             if (tools.length >= MAX_TOOLS) break;
+            const description = toolDescriptionOf(tool.description);
             tools.push({
               name: tool.name,
               readOnly: tool.annotations?.readOnlyHint === true,
+              ...(description !== undefined ? { description } : {}),
             });
           }
           cursor = page.nextCursor;
