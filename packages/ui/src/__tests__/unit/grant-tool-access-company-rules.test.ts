@@ -193,7 +193,9 @@ describe("company rules in the Tool access dialog", () => {
       ["allow", "In effect: a tester, allowed"],
     ] as const) {
       act(() => byTestId(`${base}-rule-${rule}`)!.click());
-      expect(checkedOf(`${base}-rule`)).toBe(`${base}-rule-${rule}`);
+      expect(checkedOf(`${base}-rule`)).toBe(
+        rule === "allow" ? `${base}-rule-default` : `${base}-rule-${rule}`,
+      );
       expect(tooltipOf(`${base}-company`)).toContain(want);
     }
   });

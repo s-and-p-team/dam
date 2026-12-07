@@ -22,10 +22,10 @@ import {
   accessOfRows,
   answerRuleOf,
   descriptionRewriteOf,
+  type DescribedRule,
   type DescriptionGroups,
-  effectiveModeOf,
   modeOfRows,
-  rewriteOfRows,
+  personSaveOf,
   rowsOfAccess,
   rowsOfMode,
   scopeOfAnswerRule,
@@ -68,6 +68,7 @@ export interface GrantToolRuleOriginRow {
   readonly mode: ToolRuleRow["mode"];
   readonly origin: ToolRuleOrigin;
   readonly reason: string | null;
+  readonly described: DescribedRule | null;
   readonly updatedBy: string;
   readonly updatedAt: Date;
 }
@@ -274,6 +275,8 @@ interface StoredToolRule extends ToolRuleRow {
   readonly agentId: string | null;
   readonly origin: ToolRuleOrigin;
   readonly reason: string | null;
+  readonly describedMode: ToolRuleRow["mode"] | null;
+  readonly describedReason: string | null;
   readonly updatedBy: string;
   readonly updatedAt: Date;
 }
@@ -323,6 +326,8 @@ const toolRuleColumns = {
   mode: toolRulesTable.mode,
   origin: toolRulesTable.origin,
   reason: toolRulesTable.reason,
+  describedMode: toolRulesTable.describedMode,
+  describedReason: toolRulesTable.describedReason,
   updatedBy: toolRulesTable.updatedBy,
   updatedAt: toolRulesTable.updatedAt,
 };
@@ -387,7 +392,11 @@ async function insertToolRules(
     actor: string;
     origin?: ToolRuleOrigin;
   },
-  rows: readonly (ToolRuleRow & { readonly reason?: string | null })[],
+  rows: readonly (ToolRuleRow & {
+    readonly reason?: string | null;
+    readonly origin?: ToolRuleOrigin;
+    readonly described?: DescribedRule | null;
+  })[],
 ): Promise<void> {
   if (rows.length === 0) return;
   const updatedAt = new Date();
@@ -399,8 +408,10 @@ async function insertToolRules(
       tool: row.tool,
       operation: row.operation,
       mode: row.mode,
-      origin: scope.origin ?? ("user" as const),
+      origin: row.origin ?? scope.origin ?? ("user" as const),
       reason: row.reason ?? null,
+      describedMode: row.described?.mode ?? null,
+      describedReason: row.described?.reason ?? null,
       updatedBy: scope.actor,
       updatedAt,
     })),
@@ -741,12 +752,10 @@ export function createConnectionsRepository(db: Db): ConnectionsRepository {
       return db.transaction(async (tx) => {
         const stored = await lockedGrantRows(tx, connectionId, agentId);
         if (stored === null) return false;
-        const { deleted, inserted } = rewriteOfRows(
+        const { deleted, inserted } = personSaveOf(
           stored,
-          rowsOfAccess(toolAccess),
-          (row) =>
-            row.origin === "description" &&
-            effectiveModeOf(toolAccess, readTools, row) === row.mode,
+          toolAccess,
+          readTools,
         );
         if (deleted.length > 0)
           await tx.delete(toolRulesTable).where(
@@ -779,6 +788,14 @@ export function createConnectionsRepository(db: Db): ConnectionsRepository {
             ),
           );
         const updatedAt = new Date();
+        for (const { row, described } of rewrite.noted)
+          await tx
+            .update(toolRulesTable)
+            .set({
+              describedMode: described?.mode ?? null,
+              describedReason: described?.reason ?? null,
+            })
+            .where(eq(toolRulesTable.id, row.id));
         for (const { row, reason } of rewrite.reworded)
           await tx
             .update(toolRulesTable)
@@ -816,6 +833,9 @@ export function createConnectionsRepository(db: Db): ConnectionsRepository {
         mode: row.mode,
         origin: row.origin,
         reason: row.reason,
+        described: row.describedMode
+          ? { mode: row.describedMode, reason: row.describedReason ?? "" }
+          : null,
         updatedBy: row.updatedBy,
         updatedAt: row.updatedAt,
       }));

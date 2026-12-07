@@ -1275,6 +1275,13 @@
       "when": 1796590724195,
       "tag": "0181_company_security_policy",
       "breakpoints": true
+    },
+    {
+      "idx": 182,
+      "version": "7",
+      "when": 1796662234672,
+      "tag": "0182_tool_rule_described",
+      "breakpoints": true
     }
   ]
 }

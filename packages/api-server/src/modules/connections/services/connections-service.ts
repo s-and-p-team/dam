@@ -60,6 +60,7 @@ import type {
   ToolRuleMode,
   ToolRuleOrigin,
 } from "../infrastructure/tool-rule-rows.js";
+import { ruleOfMode } from "../infrastructure/tool-rule-rows.js";
 import {
   createProviderModelCatalog,
   type ProviderModelCatalog,
@@ -297,6 +298,14 @@ function shownOriginsOf(
         origin: row.origin,
         ...(row.origin === "description" && row.reason
           ? { reason: row.reason }
+          : {}),
+        ...(row.origin !== "description" && row.described
+          ? {
+              described: {
+                rule: ruleOfMode(row.described.mode),
+                reason: row.described.reason,
+              },
+            }
           : {}),
         setBy: row.updatedBy,
         ...(email ? { setByEmail: email } : {}),
