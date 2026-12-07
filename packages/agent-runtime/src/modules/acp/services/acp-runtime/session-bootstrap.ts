@@ -113,7 +113,10 @@ export interface SessionBootstrapDeps {
   turnSenderOf(sessionId: string): Sender | undefined;
   continuedFromOf(sessionId: string): PlatformContinuedFrom | null;
   onLoadOrphaned(sessionId: string, outboundId: number): void;
-  mcpServersFor(sessionId: string): unknown[];
+  sendWithMcpServers(
+    sessionId: string,
+    build: (mcpServers: unknown[]) => unknown,
+  ): void;
 }
 
 /**
@@ -330,17 +333,17 @@ export function createSessionBootstrap(
     state.harnessLoadDeferred = false;
     const outboundId = deps.openLoadRoute(sessionId);
     state.harnessLoadId = outboundId;
-    const loadFrame = {
-      jsonrpc: "2.0",
-      id: outboundId,
-      method: "session/load",
-      params: {
-        sessionId,
-        cwd: ".",
-        mcpServers: deps.mcpServersFor(sessionId),
-      },
-    };
-    deps.sendToAgent(rewriteCwd(loadFrame, deps.workingDir));
+    deps.sendWithMcpServers(sessionId, (mcpServers) =>
+      rewriteCwd(
+        {
+          jsonrpc: "2.0",
+          id: outboundId,
+          method: "session/load",
+          params: { sessionId, cwd: ".", mcpServers },
+        },
+        deps.workingDir,
+      ),
+    );
   }
 
   function serveFromProvider(

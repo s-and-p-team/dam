@@ -468,6 +468,7 @@ import { mcpServerOf } from "./modules/connections/domain/tool-access.js";
 import { composeToolPolicy } from "./modules/tool-policy/compose.js";
 import { createActingFor } from "./modules/tool-policy/domain/acting-for.js";
 import { createSessionPeople } from "./modules/tool-policy/services/session-people.js";
+import { createSessionTokens } from "./modules/tool-policy/domain/session-token.js";
 import { createSentryDataCheck } from "./modules/tool-policy/infrastructure/sentry-data-check.js";
 import { agentServiceClient } from "./core/agent-service-client.js";
 import { oauthCallbackUrl } from "./modules/connections/domain/oauth-callback-url.js";
@@ -1455,6 +1456,7 @@ export async function bootstrap() {
   );
   void toolPolicy.sync.start();
   const actingFor = createActingFor({ ttlMs: ACTING_FOR_TTL_MS });
+  const sessionTokens = createSessionTokens(config.sessionTokenKey);
   const damKeyFor = (ownerId: string) =>
     damKeyPortOf(apiKeysModule, ownerId, config.brand.name);
   const connectionsServiceFor = (ownerId: string) =>
@@ -2725,6 +2727,7 @@ export async function bootstrap() {
       : {}),
     toolAccessPeople: createSessionPeople({
       actingFor,
+      tokens: sessionTokens,
       sessionOfRef: async (agentId, ref) =>
         (
           await agentServiceClient(agentId, config.namespace, {
@@ -3640,6 +3643,7 @@ export async function bootstrap() {
     seedSources,
     runtimeHello: runtimeDelivery.hello,
     sessionDirectory,
+    sessionTokens,
     schedulesBoot,
     runtimeMutator: runtimeDelivery.runtimeMutator,
     runtimeProgress: contributionsProgressPort,
