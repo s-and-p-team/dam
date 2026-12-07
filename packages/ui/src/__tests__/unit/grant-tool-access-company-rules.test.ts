@@ -272,4 +272,59 @@ describe("company rules in the Tool access dialog", () => {
       ).toBeNull();
     }
   });
+
+  // TEST_SCENARIO: one sentence of the policy split into a rule of the close operation and a rule of the whole Agent, both for testers. The close row's tooltip quotes the sentence once and says "a tester", once; the block at the top quotes it once.
+  it("shows a sentence split into two rules once", () => {
+    const text =
+      "Only testers close an issue, and the QA sign-off agent is used by testers only.";
+    world.rules = {
+      version: 3,
+      agentWide: [
+        { text, roles: ["tester"] },
+        { text, roles: ["tester", "tester"] },
+      ],
+      tools: [
+        { tool: "issue_write", operation: "close", text, roles: ["tester"] },
+      ],
+    };
+    open();
+    const tooltip = byTestId(
+      "tool-operation-issue_write-close-company-tooltip",
+    )!;
+    expect([...tooltip.children].map((line) => line.textContent)).toEqual([
+      `Company policy · only testers · “${text}”`,
+      "In effect: a tester, allowed",
+    ]);
+    const top = byTestId("grant-tool-access-company-rules")!;
+    expect(top.querySelectorAll("li")).toHaveLength(1);
+  });
+
+  // TEST_SCENARIO: two sentences with different roles cover add_issue_comment: both show, and "In effect" names both role sets, each once.
+  it("keeps rules with different sentences and roles apart", () => {
+    world.rules = {
+      version: 3,
+      agentWide: [],
+      tools: [
+        {
+          tool: "add_issue_comment",
+          operation: null,
+          text: "Developers and testers may comment on issues.",
+          roles: ["developer", "tester", "developer"],
+        },
+        {
+          tool: "add_issue_comment",
+          operation: null,
+          text: "Only testers may comment on release issues.",
+          roles: ["tester"],
+        },
+      ],
+    };
+    open();
+    const tooltip = byTestId("tool-rule-add_issue_comment-company-tooltip")!;
+    expect([...tooltip.children].map((line) => line.textContent)).toEqual([
+      "Company policy · only developers or testers · “Developers and testers may comment on issues.”",
+      "Company policy · only testers · “Only testers may comment on release issues.”",
+      "In effect: a developer or tester and a tester, allowed",
+    ]);
+  });
 });
