@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// TEST_OVERVIEW: the company security policy's rules in an Agent's Tool access dialog, read-only. A rule of the whole Agent shows once at the top, with a lock, who it leaves the call to ("Company policy · only testers"), the policy's sentence quoted and "can't be changed here". On a tool or an operation a company rule covers, a rule of the whole Agent included, the row shows only a small lock named "Set by the company security policy", whose tooltip gives the rule ("Company policy · only testers · “<sentence>”") and what is in effect, the company rule and the owner's own rule taken together; the owner's control beside it is named "Your rule for <tool>" or "Your rule for <tool> <operation>" and stays editable in every direction. A row no company rule covers keeps its control's name "<tool>" or "<tool> <operation>" and shows no lock. An Agent no company rule covers shows nothing extra.
+// TEST_OVERVIEW: the company security policy's rules in an Agent's Tool access dialog, read-only. A rule of the whole Agent shows once at the top, with a lock, who it leaves the call to ("Company policy · only testers"), the policy's sentence quoted and "can't be changed here". On a tool or an operation a company rule covers, a rule of the whole Agent included, the row shows only a small lock named "Set by the company security policy", whose tooltip gives the rule ("Company policy · only testers · “<sentence>”") and what is in effect, the company rule and the owner's own rule taken together; the owner's control beside it is named "Your rule for <tool>" or "Your rule for <tool> <operation>" and stays editable in every direction. A row no company rule covers keeps its control's name "<tool>" or "<tool> <operation>" and shows no lock. An Agent no company rule covers shows nothing extra. A company rule changes nothing on a row that is blocked anyway, by any source, so such a row shows no lock and keeps its plain name; the draft counts.
 import type {
   CompanyRulesForAgent,
   ConnectionView,
@@ -166,7 +166,7 @@ const RULE_ONLY: CompanyRulesForAgent = { ...RULES, agentWide: [] };
 const tooltipOf = (id: string) => byTestId(`${id}-tooltip`)!.textContent;
 
 describe("company rules in the Tool access dialog", () => {
-  // TEST_SCENARIO: the close operation, reserved for testers, which the owner allows: the row shows a lock named "Set by the company security policy" and no text of its own; its tooltip quotes the rule and says a tester is allowed. The owner's control is named "Your rule for issue_write close"; the owner goes Ask always, Ask once, Block and back to Allow, each step taken, and the tooltip follows.
+  // TEST_SCENARIO: the close operation, reserved for testers, which the owner allows: the row shows a lock named "Set by the company security policy" and no text of its own; its tooltip quotes the rule and says a tester is allowed. The owner's control is named "Your rule for issue_write close"; the owner goes Ask always, Ask once, Block and back to Allow, each step taken, and the tooltip follows; on Block the company rule changes nothing, so the lock goes and the control is named "issue_write close" again, and Allow brings the lock back.
   it("shows a company rule of an operation as a lock beside the owner's rule", () => {
     world.rules = RULE_ONLY;
     open();
@@ -194,7 +194,7 @@ describe("company rules in the Tool access dialog", () => {
     for (const [rule, want] of [
       ["ask", "In effect: a tester, asked every time by your setting"],
       ["ask_once", "In effect: a tester, asked the first time by your setting"],
-      ["block", "In effect: blocked by your setting"],
+      ["block", null],
       [
         "allow",
         "In effect: a tester, allowed by the default for tools that post or change",
@@ -204,7 +204,12 @@ describe("company rules in the Tool access dialog", () => {
       expect(checkedOf(`${base}-rule`)).toBe(
         rule === "allow" ? `${base}-rule-default` : `${base}-rule-${rule}`,
       );
-      expect(tooltipOf(`${base}-company`)).toContain(want);
+      if (want === null) {
+        expect(byTestId(`${base}-company`)).toBeNull();
+        expect(radiogroupNamed("issue_write close")!.dataset.testid).toBe(
+          `${base}-rule`,
+        );
+      } else expect(tooltipOf(`${base}-company`)).toContain(want);
     }
   });
 
@@ -350,8 +355,74 @@ describe("what the In effect line names", () => {
     roles: ["tester"],
   });
 
-  // TEST_SCENARIO: qa-signoff. The company policy lets developers and testers relabel issues, but the Agent's description blocks the label operation. The tooltip quotes the company rule and says the label operation is blocked by the description, quoting its words; the row itself never shows them.
-  it("names the description that blocks a row, with its words", () => {
+  // TEST_SCENARIO: qa-signoff. The company policy lets developers and testers relabel issues, and only testers close them, and the whole Agent is for testers; the Agent's description blocks the label operation. Nobody gets through label anyway, so its row shows no lock, no tooltip and no company line, and its control is plainly "issue_write label"; the allowed close operation keeps its lock, quoting only the rules that cover it, each sentence once.
+  it("mentions no company rule on a blocked row", () => {
+    world.rules = {
+      version: 4,
+      agentWide: [
+        {
+          text: "The QA sign-off agent is used by testers only.",
+          roles: ["tester"],
+        },
+      ],
+      tools: [
+        {
+          tool: "issue_write",
+          operation: "label",
+          text: "Developers and testers may relabel issues.",
+          roles: ["developer", "tester"],
+        },
+        {
+          tool: "issue_write",
+          operation: "close",
+          text: "Only testers may close issues.",
+          roles: ["tester"],
+        },
+      ],
+    };
+    open(
+      {
+        ...ACCESS,
+        operations: { issue_write: { label: "block", close: "allow" } },
+      },
+      [
+        {
+          rule: { tool: "issue_write", operation: "label" },
+          origin: "description",
+          reason: NEVER_RELABELS,
+          setBy: "sentry",
+          setAt: "2026-12-07T10:00:00.000Z",
+        },
+      ],
+    );
+    const label = "tool-operation-issue_write-label";
+    expect(byTestId(`${label}-company`)).toBeNull();
+    expect(byTestId(`${label}-company-tooltip`)).toBeNull();
+    expect(radiogroupNamed("issue_write label")!.dataset.testid).toBe(
+      `${label}-rule`,
+    );
+    expect(byTestId(label)!.textContent).not.toContain("Company policy");
+    expect(byTestId(label)!.textContent).not.toContain("relabels");
+    expect(document.body.textContent).not.toContain(
+      "Developers and testers may relabel issues.",
+    );
+    expect(
+      [
+        ...byTestId("tool-operation-issue_write-close-company-tooltip")!
+          .children,
+      ].map((line) => line.textContent),
+    ).toEqual([
+      "Company policy · only testers · “The QA sign-off agent is used by testers only.”",
+      "Company policy · only testers · “Only testers may close issues.”",
+      "In effect: a tester, allowed by your setting",
+    ]);
+    expect(byTestId("grant-tool-access-company")!.textContent).toContain(
+      "The QA sign-off agent is used by testers only.",
+    );
+  });
+
+  // TEST_SCENARIO: the owner switches the blocked label operation to Allow in the draft: the company rule now limits who gets through, so the lock and its tooltip appear, and the control is "Your rule for issue_write label".
+  it("shows the lock once the draft lets a blocked row through", () => {
     world.rules = forRows([
       {
         tool: "issue_write",
@@ -360,24 +431,14 @@ describe("what the In effect line names", () => {
         roles: ["developer", "tester"],
       },
     ]);
-    open({ ...ACCESS, operations: { issue_write: { label: "block" } } }, [
-      {
-        rule: { tool: "issue_write", operation: "label" },
-        origin: "description",
-        reason: NEVER_RELABELS,
-        setBy: "sentry",
-        setAt: "2026-12-07T10:00:00.000Z",
-      },
-    ]);
-    const base = "tool-operation-issue_write-label-company";
-    expect(tooltipOf(base)).toBe(
-      `Company policy · only developers or testers · “Developers and testers may relabel issues.”In effect: blocked by this agent's description: “${NEVER_RELABELS}”`,
+    open({ ...ACCESS, operations: { issue_write: { label: "block" } } });
+    const label = "tool-operation-issue_write-label";
+    expect(byTestId(`${label}-company`)).toBeNull();
+    act(() => byTestId(`${label}-rule-ask`)!.click());
+    expect(tooltipOf(`${label}-company`)).toBe(
+      "Company policy · only developers or testers · “Developers and testers may relabel issues.”In effect: a developer or tester, asked every time by your setting",
     );
-    expect(
-      byTestId("tool-operation-issue_write-label")!
-        .textContent!.replace(tooltipOf(base)!, "")
-        .includes("relabels"),
-    ).toBe(false);
+    expect(radiogroupNamed("Your rule for issue_write label")).not.toBeNull();
   });
 
   // TEST_SCENARIO: the description allows add_issue_comment, which the company leaves to developers and testers: "a developer or tester, allowed by this agent's description", with no quote.

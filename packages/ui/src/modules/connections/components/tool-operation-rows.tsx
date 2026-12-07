@@ -29,7 +29,7 @@ interface Props {
   openAtOnce?: boolean;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the operations of one tool that does several things through its arguments, under that tool's row in the tool access dialog, such as close, reopen, assign, label, edit and create for `issue_write`. Each has the same mode control as a tool, and the same warning where it is allowed and its tool does not only read; an operation without its own rule follows its tool's rule, which its fifth choice, "Default (<its tool's rule>)", shows and selects; choosing it removes the operation's own rule. Under the control, a rule a person set shows who changed it and when, and an Ask once rule its remembered answer with Ask again; a rule a person set where the description has a rule of its own has "Reset to the description". An operation a company rule covers shows a lock beside its control, whose tooltip gives the company rule and what is in effect, and its control is named "Your rule for <tool> <operation>". The list opens at once where an operation already has its own rule, so none is hidden, and where the caller asks, as for an operation a company rule names.
+// UNIT_BOUNDARY_DESCRIPTION: the operations of one tool that does several things through its arguments, under that tool's row in the tool access dialog, such as close, reopen, assign, label, edit and create for `issue_write`. Each has the same mode control as a tool, and the same warning where it is allowed and its tool does not only read; an operation without its own rule follows its tool's rule, which its fifth choice, "Default (<its tool's rule>)", shows and selects; choosing it removes the operation's own rule. Under the control, a rule a person set shows who changed it and when, and an Ask once rule its remembered answer with Ask again; a rule a person set where the description has a rule of its own has "Reset to the description". An operation a company rule covers, unless it is blocked anyway, shows a lock beside its control, whose tooltip gives the company rule and what is in effect, and its control is named "Your rule for <tool> <operation>". The list opens at once where an operation already has its own rule, so none is hidden, and where the caller asks, as for an operation a company rule names.
 export function ToolOperationRows({
   tool,
   operations,
@@ -66,7 +66,7 @@ export function ToolOperationRows({
         >
           {operations.map(({ name, rule, exception }) => {
             const company = companyOf(name);
-            const covered = company.length > 0;
+            const covered = company.length > 0 && rule !== "block";
             const reset = resetOf(name);
             const mark = markOf(name);
             return (
