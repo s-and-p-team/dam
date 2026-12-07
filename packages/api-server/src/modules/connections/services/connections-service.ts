@@ -98,6 +98,7 @@ import {
   normalizedAccess,
   operationRulesOf,
   readToolsOf,
+  descriptionGroupsOf,
   startingAccessOf,
   toolModeOf,
   toolModesOf,
@@ -4518,7 +4519,10 @@ export function createConnectionsService(deps: {
       conn.id,
       input.agentId,
       input.rules,
-      { actor: DESCRIPTION_RULES_ACTOR },
+      {
+        actor: DESCRIPTION_RULES_ACTOR,
+        ...descriptionGroupsOf(conn, template),
+      },
     );
     if (!written) throw notGranted();
     const answeredAfter = new Set(
