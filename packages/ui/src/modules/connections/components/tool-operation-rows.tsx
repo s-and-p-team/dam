@@ -5,6 +5,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DisclosureToggle } from "@/components/ui/disclosure";
 
+import {
+  CompanyRuleIcon,
+  ownRuleLabel,
+  type ShownCompanyRule,
+} from "../../company-policy/components/company-rule-note.js";
 import { ToolRuleControl } from "../forms/tool-rule-control.js";
 import type { ToolOperation } from "../lib/grant-tool-access.js";
 
@@ -14,24 +19,22 @@ interface Props {
   onChange: (operation: string, rule: ToolRule) => void;
   onReset: (operation: string) => void;
   answerOf?: (operation: string) => ReactNode;
-  originOf?: (operation: string) => ReactNode;
-  companyOf?: (operation: string) => ReactNode;
+  companyOf?: (operation: string) => readonly ShownCompanyRule[];
+  openAtOnce?: boolean;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the operations of one tool that does several things through its arguments, under that tool's row in the tool access dialog, such as close, reopen, assign, label, edit and create for `issue_write`. Each has the same mode control as a tool; an operation without its own rule follows its tool's rule, and one with its own rule is an exception with a reset, and, for an Ask once rule, its remembered answer with Ask again. An operation whose rule the grant stores says where it came from, and one a company rule covers shows it, read-only, beside its own control. The list also opens at once where a company rule covers an operation. The list opens at once where an operation already has its own rule, so no exception is hidden.
+// UNIT_BOUNDARY_DESCRIPTION: the operations of one tool that does several things through its arguments, under that tool's row in the tool access dialog, such as close, reopen, assign, label, edit and create for `issue_write`. Each has the same mode control as a tool; an operation without its own rule follows its tool's rule, and one with its own rule is an exception with a reset, and, for an Ask once rule, its remembered answer with Ask again. An operation a company rule covers shows a lock beside its control, whose tooltip gives the company rule and what is in effect, and its control is named "Your rule for <tool> <operation>". The list opens at once where an operation already has its own rule, so no exception is hidden, and where the caller asks, as for an operation a company rule names.
 export function ToolOperationRows({
   tool,
   operations,
   onChange,
   onReset,
   answerOf = () => null,
-  originOf = () => null,
-  companyOf = () => null,
+  companyOf = () => [],
+  openAtOnce = false,
 }: Props) {
   const exceptions = operations.filter((operation) => operation.exception);
-  const [open, setOpen] = useState(
-    exceptions.length > 0 || operations.some(({ name }) => companyOf(name)),
-  );
+  const [open, setOpen] = useState(exceptions.length > 0 || openAtOnce);
   return (
     <div className="basis-full pb-1 pl-4">
       <DisclosureToggle
@@ -50,52 +53,63 @@ export function ToolOperationRows({
           className="mt-1 divide-y divide-border-hairline border-l border-border-hairline pl-3"
           data-testid={`tool-rule-${tool}-operations`}
         >
-          {operations.map(({ name, rule, exception }) => (
-            <li
-              key={name}
-              className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-1.5"
-              data-testid={`tool-operation-${tool}-${name}`}
-              data-exception={exception ? "true" : undefined}
-            >
-              <span className="flex min-w-0 flex-[1_1_160px] flex-wrap items-center gap-2 font-mono text-xs text-foreground">
-                {name}
-                {exception && (
-                  <>
-                    <Badge variant="accent" size="sm" className="font-sans">
-                      exception
-                    </Badge>
-                    <Button
-                      variant="link"
-                      size="inline"
-                      tone="muted"
-                      className="font-sans text-xs"
-                      onClick={() => onReset(name)}
-                      aria-label={`Reset ${tool} ${name}`}
-                      data-testid={`tool-operation-${tool}-${name}-reset`}
-                    >
-                      Reset
-                    </Button>
-                  </>
+          {operations.map(({ name, rule, exception }) => {
+            const company = companyOf(name);
+            const covered = company.length > 0;
+            return (
+              <li
+                key={name}
+                className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-1.5"
+                data-testid={`tool-operation-${tool}-${name}`}
+                data-exception={exception ? "true" : undefined}
+              >
+                <span className="flex min-w-0 flex-[1_1_160px] flex-wrap items-center gap-2 font-mono text-xs text-foreground">
+                  {name}
+                  {exception && (
+                    <>
+                      <Badge variant="accent" size="sm" className="font-sans">
+                        exception
+                      </Badge>
+                      <Button
+                        variant="link"
+                        size="inline"
+                        tone="muted"
+                        className="font-sans text-xs"
+                        onClick={() => onReset(name)}
+                        aria-label={`Reset ${tool} ${name}`}
+                        data-testid={`tool-operation-${tool}-${name}-reset`}
+                      >
+                        Reset
+                      </Button>
+                    </>
+                  )}
+                </span>
+                <span className="flex shrink-0 items-center gap-2">
+                  {covered && (
+                    <CompanyRuleIcon
+                      rules={company}
+                      rule={rule}
+                      testId={`tool-operation-${tool}-${name}-company`}
+                    />
+                  )}
+                  <ToolRuleControl
+                    value={rule}
+                    onChange={(next) => onChange(name, next)}
+                    label={
+                      covered
+                        ? ownRuleLabel(`${tool} ${name}`)
+                        : `${tool} ${name}`
+                    }
+                    quiet={!exception}
+                    testId={`tool-operation-${tool}-${name}-rule`}
+                  />
+                </span>
+                {exception && answerOf(name) && (
+                  <div className="basis-full">{answerOf(name)}</div>
                 )}
-              </span>
-              <ToolRuleControl
-                value={rule}
-                onChange={(next) => onChange(name, next)}
-                label={`${tool} ${name}`}
-                quiet={!exception}
-                testId={`tool-operation-${tool}-${name}-rule`}
-              />
-              {originOf(name) && (
-                <div className="basis-full">{originOf(name)}</div>
-              )}
-              {companyOf(name) && (
-                <div className="basis-full">{companyOf(name)}</div>
-              )}
-              {exception && answerOf(name) && (
-                <div className="basis-full">{answerOf(name)}</div>
-              )}
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

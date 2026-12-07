@@ -98,6 +98,7 @@ import {
   normalizedAccess,
   operationRulesOf,
   readToolsOf,
+  descriptionGroupsOf,
   startingAccessOf,
   toolModeOf,
   toolModesOf,
@@ -4510,8 +4511,7 @@ export function createConnectionsService(deps: {
       { connection: conn, toolAccess: held.toolAccess },
       template,
     );
-    if (input.rules.some((rule) => rule.mode !== "allow"))
-      await restampBeforeLimiting(conn.id);
+    await restampBeforeLimiting(conn.id);
     const answeredBefore = (
       await deps.repo.listToolAnswers(input.agentId)
     ).filter((answer) => answer.connectionId === conn.id);
@@ -4521,8 +4521,7 @@ export function createConnectionsService(deps: {
       input.rules,
       {
         actor: DESCRIPTION_RULES_ACTOR,
-        baseline: before,
-        baselineBy: deps.ownerId,
+        ...descriptionGroupsOf(conn, template),
       },
     );
     if (!written) throw notGranted();

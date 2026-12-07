@@ -4,6 +4,11 @@ import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
+import {
+  CompanyRuleIcon,
+  ownRuleLabel,
+  type ShownCompanyRule,
+} from "../../company-policy/components/company-rule-note.js";
 import { ToolRuleControl } from "../forms/tool-rule-control.js";
 import type { ToolOperation } from "../lib/grant-tool-access.js";
 import { ToolOperationRows } from "./tool-operation-rows.js";
@@ -16,17 +21,16 @@ interface Props {
   onChange: (rule: ToolRule) => void;
   onReset: () => void;
   answer?: ReactNode;
-  origin?: ReactNode;
   operations?: readonly ToolOperation[];
   onOperationChange?: (operation: string, rule: ToolRule) => void;
   onOperationReset?: (operation: string) => void;
   operationAnswer?: (operation: string) => ReactNode;
-  operationOrigin?: (operation: string) => ReactNode;
-  company?: ReactNode;
-  operationCompany?: (operation: string) => ReactNode;
+  company?: readonly ShownCompanyRule[];
+  operationCompany?: (operation: string) => readonly ShownCompanyRule[];
+  operationsOpen?: boolean;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: one tool in the tool access dialog with its Allow, Ask always, Ask once or Block control, and under it where its own rule came from, when it has one, and the remembered answer of its own Ask once rule, and the company rules that cover the tool, read-only. A tool with its own rule that the tool list does not name is marked as such and can always be reset, because its rule holds at the gateway even though the list does not show the tool. A tool that does several things through its arguments expands into its operations, each with its own control and its own remembered answer.
+// UNIT_BOUNDARY_DESCRIPTION: one tool in the tool access dialog with its Allow, Ask always, Ask once or Block control, and under it the remembered answer of its own Ask once rule. Where a company rule covers the tool, a lock beside the control gives the company rule and what is in effect in its tooltip, and the control is named "Your rule for <tool>". A tool with its own rule that the tool list does not name is marked as such and can always be reset, because its rule holds at the gateway even though the list does not show the tool. A tool that does several things through its arguments expands into its operations, each with its own control and its own remembered answer.
 export function ToolRuleRow({
   name,
   listed,
@@ -35,15 +39,15 @@ export function ToolRuleRow({
   onChange,
   onReset,
   answer,
-  origin,
   operations = [],
   onOperationChange = () => {},
   onOperationReset = () => {},
   operationAnswer = () => null,
-  operationOrigin = () => null,
-  company,
-  operationCompany = () => null,
+  company = [],
+  operationCompany = () => [],
+  operationsOpen = false,
 }: Props) {
+  const covered = company.length > 0;
   return (
     <li
       className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-1.5"
@@ -81,15 +85,22 @@ export function ToolRuleRow({
           </Button>
         )}
       </span>
-      <ToolRuleControl
-        value={rule}
-        onChange={onChange}
-        label={name}
-        quiet={!exception}
-        testId={`tool-rule-${name}-rule`}
-      />
-      {origin && <div className="basis-full">{origin}</div>}
-      {company && <div className="basis-full">{company}</div>}
+      <span className="flex shrink-0 items-center gap-2">
+        {covered && (
+          <CompanyRuleIcon
+            rules={company}
+            rule={rule}
+            testId={`tool-rule-${name}-company`}
+          />
+        )}
+        <ToolRuleControl
+          value={rule}
+          onChange={onChange}
+          label={covered ? ownRuleLabel(name) : name}
+          quiet={!exception}
+          testId={`tool-rule-${name}-rule`}
+        />
+      </span>
       {answer && <div className="basis-full">{answer}</div>}
       {operations.length > 0 && (
         <ToolOperationRows
@@ -98,8 +109,8 @@ export function ToolRuleRow({
           onChange={onOperationChange}
           onReset={onOperationReset}
           answerOf={operationAnswer}
-          originOf={operationOrigin}
           companyOf={operationCompany}
+          openAtOnce={operationsOpen}
         />
       )}
     </li>

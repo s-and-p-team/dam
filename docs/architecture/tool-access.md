@@ -12,6 +12,7 @@ The gateway enforces it on the Connection's MCP host, and a policy in an OPA sid
 
 A grant holds one rule for the read tools, one for every other tool, any tool with its own rule, and any operation with its own rule.
 A tool the server adds later follows the rule for every other tool.
+A group's rule is the default for its tools without their own rule, and the tool access dialog captions its control "Default", "for tools without their own rule, such as tools the server adds later", with how many of its tools have their own rule.
 
 Tool rules are stored in a table of their own, one rule per row, not on the grant or the Connection.
 A row names an Agent and a Connection, and either a group of tools (the read tools, or every other tool) or one tool.
@@ -45,7 +46,8 @@ The tool access screen expands such a tool into its operations, each with the sa
 An Agent can have **Sentry** on, a switch in its General settings that an install with Sentry shows (Helm `apiServer.sentry`), under the name the install gives it.
 With it on, Sentry's onboarding watches the Agent and, whenever its description is set or changes, decides each tool and each operation of its MCP Connections from the description.
 It writes the result as tool rules whose origin is the description, one per tool or operation, each with the description's own words as its reason.
-The owner sees them in the same tool access dialog, marked "From the description" with those words, beside rules marked "Set by" the person who set them, and can change any of them.
+The owner sees them in the same tool access dialog and can change any of them.
+The dialog shows the Agent's description once, at the top, read-only, under "This agent's description", for reference; no row repeats its words or says who set its rule.
 
 The onboarding writes through an API of the api-server's own, `/internal/sentry`, served on a port the api-server's Service publishes and no ingress routes to, so it is reachable in the cluster only.
 Every request carries the install's service token as a bearer, or is refused.
@@ -56,7 +58,11 @@ Turning Sentry off leaves the rules from the description in place; they no longe
 
 A rule a person set always wins: a write from the description skips any scope that holds a rule a person set, or one copied from the release before, and never deletes it.
 A write rewrites only the rules from the description: one it keeps with the same mode stays, with its remembered answer, even when only its words change; one whose mode changes is written again and loses its answer; one the description no longer names is deleted.
-A grant that followed its Connection's tool mode first takes the mode's rules for the read tools and every other tool, so every tool the description does not name is decided as before.
+A write from the description also sets both group rules, the read tools and every other tool, from the description, with the reason "Not named by this agent's description: asked once.".
+Each is ask once, or block where the Connection's own tool mode blocks that group, so the description never makes a group looser than the Connection: on a read-only Connection a tool that does not read stays blocked, and on an allow-all or needs-approval Connection both groups ask once.
+So on an Agent with Sentry on, a tool the description does not name, a tool the server adds later included, asks once and then follows its remembered answer, unless the Connection blocks it.
+A group rule a person set, or one copied from the release before, wins and is never overwritten, unless it still equals the grant's starting access, the rules stored when the grant was made from the Connection's tool mode: that one the description replaces, also when its owner chose the same value on purpose.
+An unchanged group rule keeps its row and its remembered answer when the description is written again, like any other unchanged rule.
 A person's save of the tool access keeps the rules from the description it leaves as they were, also one the save drops because it equals its group's or its tool's rule; a rule the save changes becomes that person's.
 
 ### At the gateway
@@ -117,7 +123,13 @@ A write for a version the policy no longer holds is refused as stale, so Sentry 
 The endpoint takes only rules about who may do what: rules about which data may go where are Sentry's own and never reach the database.
 The Operator page lists the rules under the text, read-only.
 The rules are read-only everywhere: no API of the app writes one, and the only way to change them is the policy's text.
-An Agent's tool access dialog shows the company rules that cover it, read-only, beside the Agent's own rules: those of the whole Agent at the top, the others under their tool or operation, each with a lock, who it leaves the call to and the sentence quoted.
+An Agent's tool access dialog shows the company rules that cover it, read-only, beside the Agent's own rules.
+Those of the whole Agent show at the top, with a lock, who they leave the call to, the sentence quoted and that they can't be changed there.
+A tool or an operation a company rule covers, one of the whole Agent included, shows only a lock beside its control; its tooltip quotes the rule and says what is in effect, the two taken together, such as "In effect: a developer or tester, and you're asked every time", or "In effect: blocked".
+The owner's control on such a row is named "Your rule for" the tool or operation, so a screen reader tells it from the company's.
+The owner's rule on a covered tool or operation stays the owner's to change: the owner can make it stricter than the company rule, in any direction among the stricter modes, and back, such as Allow, then Ask always, then Ask once, then Allow, and every save is taken.
+The check is against the company rule, not against the rule before: no owner rule loosens a company rule, because a company rule is a condition on the person's realm roles, not a mode, and the strictest verdict wins across sources.
+A company rule changes only with the policy's text.
 
 The company rules decide only Agents with Sentry on, and for them every grant on an MCP host is asked about, an allow-all one included.
 Every person the Agent acts for must hold one of the roles of every company rule that covers the call, and nobody at all holds none.
