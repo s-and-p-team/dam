@@ -2,6 +2,8 @@ import { Locked } from "@carbon/icons-react";
 import type { ToolRule } from "api-server-api";
 import { match } from "ts-pattern";
 
+import { HintTooltip } from "@/components/ui/tooltip";
+
 /* UNIT_BOUNDARY_DESCRIPTION: a company rule as one tool access row shows it: the policy's sentence and the roles any one of which a person must hold. */
 export interface ShownCompanyRule {
   readonly text: string;
@@ -15,7 +17,7 @@ export function companyRuleLabel(
   return `Company policy · only ${rule.roles.map((role) => `${role}s`).join(" or ")}`;
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the accessible name of the owner's own control on a row a company rule covers, its visible caption first: "Your rule for add_issue_comment", "Your rule for issue_write close". */
+/* UNIT_BOUNDARY_DESCRIPTION: the accessible name of the owner's own control on a row a company rule covers, so a screen reader tells it from the company's: "Your rule for add_issue_comment", "Your rule for issue_write close". */
 export function ownRuleLabel(scope: string): string {
   return `Your rule for ${scope}`;
 }
@@ -74,8 +76,8 @@ export function CompanyRuleNotes({
   );
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: under a tool or an operation a company rule covers, the company rules, read-only, on their own line, and then what is in effect, the company rules and the owner's own rule taken together. `testId` is the row's; the lines take `<testId>-company` and `<testId>-effect`.
-export function CoveredRuleLines({
+// UNIT_BOUNDARY_DESCRIPTION: on a tool or an operation a company rule covers, the company rule as a small lock only, named "Set by the company security policy". Its tooltip, on hover and on focus, gives each covering rule ("Company policy · only testers · “<sentence>”") and what is in effect, the company rules and the owner's own rule taken together. `testId` is the lock's; the tooltip's text takes `<testId>-tooltip`.
+export function CompanyRuleIcon({
   rules,
   rule,
   testId,
@@ -86,27 +88,22 @@ export function CoveredRuleLines({
 }) {
   if (rules.length === 0) return null;
   return (
-    <div className="flex flex-col gap-1">
-      <CompanyRuleNotes rules={rules} testId={`${testId}-company`} />
-      <p
-        className="break-words text-xs font-medium text-foreground"
-        aria-live="polite"
-        data-testid={`${testId}-effect`}
-      >
-        {inEffectLine(rules, rule)}
-      </p>
-    </div>
-  );
-}
-
-// UNIT_BOUNDARY_DESCRIPTION: the visible "Your rule" caption before the owner's own control on a row a company rule covers, so the control reads as the owner's and the company rule under it as the company's. `testId` is the row's; the caption takes `<testId>-own`.
-export function OwnRuleCaption({ testId }: { testId: string }) {
-  return (
-    <span
-      className="text-xs text-muted-foreground"
-      data-testid={`${testId}-own`}
+    <HintTooltip
+      label="Set by the company security policy"
+      data-testid={testId}
+      className="rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+      content={
+        <span className="flex flex-col gap-1" data-testid={`${testId}-tooltip`}>
+          {rules.map((shown, i) => (
+            <span key={`${String(i)}-${shown.text}`}>
+              {`${companyRuleLabel(shown)} · “${shown.text}”`}
+            </span>
+          ))}
+          <span className="font-medium">{inEffectLine(rules, rule)}</span>
+        </span>
+      }
     >
-      Your rule
-    </span>
+      <Locked size={12} aria-hidden />
+    </HintTooltip>
   );
 }

@@ -6,8 +6,7 @@ import { Button } from "@/components/ui/button";
 import { DisclosureToggle } from "@/components/ui/disclosure";
 
 import {
-  CoveredRuleLines,
-  OwnRuleCaption,
+  CompanyRuleIcon,
   ownRuleLabel,
   type ShownCompanyRule,
 } from "../../company-policy/components/company-rule-note.js";
@@ -20,25 +19,22 @@ interface Props {
   onChange: (operation: string, rule: ToolRule) => void;
   onReset: (operation: string) => void;
   answerOf?: (operation: string) => ReactNode;
-  originOf?: (operation: string) => ReactNode;
   companyOf?: (operation: string) => readonly ShownCompanyRule[];
+  openAtOnce?: boolean;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the operations of one tool that does several things through its arguments, under that tool's row in the tool access dialog, such as close, reopen, assign, label, edit and create for `issue_write`. Each has the same mode control as a tool; an operation without its own rule follows its tool's rule, and one with its own rule is an exception with a reset, and, for an Ask once rule, its remembered answer with Ask again. An operation whose rule the grant stores says where it came from, and one a company rule covers captions its own control "Your rule", named "Your rule for <tool> <operation>", and shows under it the company rule, read-only, and what is in effect, the two taken together. The list also opens at once where a company rule covers an operation. The list opens at once where an operation already has its own rule, so no exception is hidden.
+// UNIT_BOUNDARY_DESCRIPTION: the operations of one tool that does several things through its arguments, under that tool's row in the tool access dialog, such as close, reopen, assign, label, edit and create for `issue_write`. Each has the same mode control as a tool; an operation without its own rule follows its tool's rule, and one with its own rule is an exception with a reset, and, for an Ask once rule, its remembered answer with Ask again. An operation a company rule covers shows a lock beside its control, whose tooltip gives the company rule and what is in effect, and its control is named "Your rule for <tool> <operation>". The list opens at once where an operation already has its own rule, so no exception is hidden, and where the caller asks, as for an operation a company rule names.
 export function ToolOperationRows({
   tool,
   operations,
   onChange,
   onReset,
   answerOf = () => null,
-  originOf = () => null,
   companyOf = () => [],
+  openAtOnce = false,
 }: Props) {
   const exceptions = operations.filter((operation) => operation.exception);
-  const [open, setOpen] = useState(
-    exceptions.length > 0 ||
-      operations.some(({ name }) => companyOf(name).length > 0),
-  );
+  const [open, setOpen] = useState(exceptions.length > 0 || openAtOnce);
   return (
     <div className="basis-full pb-1 pl-4">
       <DisclosureToggle
@@ -90,7 +86,11 @@ export function ToolOperationRows({
                 </span>
                 <span className="flex shrink-0 items-center gap-2">
                   {covered && (
-                    <OwnRuleCaption testId={`tool-operation-${tool}-${name}`} />
+                    <CompanyRuleIcon
+                      rules={company}
+                      rule={rule}
+                      testId={`tool-operation-${tool}-${name}-company`}
+                    />
                   )}
                   <ToolRuleControl
                     value={rule}
@@ -104,18 +104,6 @@ export function ToolOperationRows({
                     testId={`tool-operation-${tool}-${name}-rule`}
                   />
                 </span>
-                {originOf(name) && (
-                  <div className="basis-full">{originOf(name)}</div>
-                )}
-                {covered && (
-                  <div className="basis-full">
-                    <CoveredRuleLines
-                      rules={company}
-                      rule={rule}
-                      testId={`tool-operation-${tool}-${name}`}
-                    />
-                  </div>
-                )}
                 {exception && answerOf(name) && (
                   <div className="basis-full">{answerOf(name)}</div>
                 )}

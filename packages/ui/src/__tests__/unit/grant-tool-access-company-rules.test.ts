@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// TEST_OVERVIEW: the company security policy's rules in an Agent's Tool access dialog, read-only. A rule that covers an operation shows under that operation, a rule of a whole tool under the tool, and a rule of the whole Agent once at the top, each with a lock, who it leaves the call to ("Company policy · only testers"), the policy's sentence quoted and "can't be changed here", and no control of its own. On a row a company rule covers, the mode control is the owner's own: captioned "Your rule" and named "Your rule for <tool>" or "Your rule for <tool> <operation>", editable in every direction, and an "In effect" line under the company rule takes the two together. Rows a company rule does not cover, and the rows under an Agent-wide rule, keep their control's name and show no caption and no "In effect" line. An Agent no company rule covers shows nothing extra.
+// TEST_OVERVIEW: the company security policy's rules in an Agent's Tool access dialog, read-only. A rule of the whole Agent shows once at the top, with a lock, who it leaves the call to ("Company policy · only testers"), the policy's sentence quoted and "can't be changed here". On a tool or an operation a company rule covers, a rule of the whole Agent included, the row shows only a small lock named "Set by the company security policy", whose tooltip gives the rule ("Company policy · only testers · “<sentence>”") and what is in effect, the company rule and the owner's own rule taken together; the owner's control beside it is named "Your rule for <tool>" or "Your rule for <tool> <operation>" and stays editable in every direction. A row no company rule covers keeps its control's name "<tool>" or "<tool> <operation>" and shows no lock. An Agent no company rule covers shows nothing extra.
 import type {
   CompanyRulesForAgent,
   ConnectionView,
@@ -17,6 +17,26 @@ const world = vi.hoisted(() => ({
 
 vi.mock("@/components/ui/tooltip", () => ({
   Tooltip: ({ children }: { children: ReactNode }) => children,
+  HintTooltip: ({
+    children,
+    content,
+    label,
+    ...rest
+  }: {
+    children: ReactNode;
+    content: ReactNode;
+    label: string;
+  }) =>
+    createElement(
+      "span",
+      null,
+      createElement(
+        "button",
+        { type: "button", "aria-label": label, ...rest },
+        children,
+      ),
+      content,
+    ),
 }));
 vi.mock("../../auth.js", () => ({
   getUser: () => ({ profile: { sub: "owner-sub" } }),
@@ -136,46 +156,101 @@ afterEach(() => {
   world.rules = undefined;
 });
 
+const RULE_ONLY: CompanyRulesForAgent = { ...RULES, agentWide: [] };
+
+const tooltipOf = (id: string) => byTestId(`${id}-tooltip`)!.textContent;
+
 describe("company rules in the Tool access dialog", () => {
-  // TEST_SCENARIO: the owner allows closing; the close operation still shows the company rule, with its lock, its label and the quoted sentence, beside the owner's own control, which stays editable.
-  it("shows a company rule under its operation", () => {
-    world.rules = RULES;
+  // TEST_SCENARIO: the close operation, reserved for testers, which the owner allows: the row shows a lock named "Set by the company security policy" and no text of its own; its tooltip quotes the rule and says a tester is allowed. The owner's control is named "Your rule for issue_write close"; the owner goes Ask always, Ask once, Block and back to Allow, each step taken, and the tooltip follows.
+  it("shows a company rule of an operation as a lock beside the owner's rule", () => {
+    world.rules = RULE_ONLY;
     open();
-    const note = byTestId("tool-operation-issue_write-close-company")!;
-    expect(note.textContent).toBe(
-      "Company policy · only testers · “Only testers may close issues.” · can't be changed here",
+    const base = "tool-operation-issue_write-close";
+    const lock = byTestId(`${base}-company`)!;
+    expect(lock.tagName).toBe("BUTTON");
+    expect(lock.getAttribute("aria-label")).toBe(
+      "Set by the company security policy",
     );
-    expect(note.querySelector("svg")).not.toBeNull();
-    expect(note.querySelector("button, input, select")).toBeNull();
-    const own = byTestId("tool-operation-issue_write-close-rule-block")!;
-    expect(own).not.toBeNull();
-    act(() => own.click());
-    expect(byTestId("tool-operation-issue_write-close-company")).not.toBeNull();
+    expect(lock.querySelector("svg")).not.toBeNull();
+    expect(
+      radiogroupNamed("Your rule for issue_write close")!.dataset.testid,
+    ).toBe(`${base}-rule`);
+    expect(radiogroupNamed("issue_write close")).toBeNull();
+    expect(
+      byTestId(base)!
+        .textContent!.replace(tooltipOf(`${base}-company`)!, "")
+        .includes("Only testers"),
+    ).toBe(false);
+    expect(document.body.textContent).not.toContain("Your rule");
+    expect(document.body.textContent).not.toContain("can't be changed here");
+    expect(tooltipOf(`${base}-company`)).toBe(
+      "Company policy · only testers · “Only testers may close issues.”In effect: a tester, allowed",
+    );
+    for (const [rule, want] of [
+      ["ask", "In effect: a tester, and you're asked every time"],
+      ["ask_once", "In effect: a tester, and you're asked the first time"],
+      ["block", "In effect: blocked"],
+      ["allow", "In effect: a tester, allowed"],
+    ] as const) {
+      act(() => byTestId(`${base}-rule-${rule}`)!.click());
+      expect(checkedOf(`${base}-rule`)).toBe(`${base}-rule-${rule}`);
+      expect(tooltipOf(`${base}-company`)).toContain(want);
+    }
   });
 
-  // TEST_SCENARIO: a rule of a whole tool shows under the tool, naming both roles.
-  it("shows a company rule under its tool", () => {
-    world.rules = RULES;
+  // TEST_SCENARIO: a whole tool for developers or testers: its row shows the lock, the control is "Your rule for add_issue_comment", and the tooltip says a developer or tester is allowed. Its own operations are covered too.
+  it("shows a company rule of a tool as a lock", () => {
+    world.rules = RULE_ONLY;
     open();
-    expect(byTestId("tool-rule-add_issue_comment-company")!.textContent).toBe(
-      "Company policy · only developers or testers · “Developers and testers may comment on issues.” · can't be changed here",
+    expect(
+      radiogroupNamed("Your rule for add_issue_comment")!.dataset.testid,
+    ).toBe("tool-rule-add_issue_comment-rule");
+    expect(tooltipOf("tool-rule-add_issue_comment-company")).toBe(
+      "Company policy · only developers or testers · “Developers and testers may comment on issues.”In effect: a developer or tester, allowed",
     );
   });
 
-  // TEST_SCENARIO: a rule of the whole Agent shows once, at the top of the dialog, and nowhere under a tool.
-  it("shows an Agent-wide rule at the top", () => {
-    world.rules = RULES;
+  // TEST_SCENARIO: rows no company rule covers keep their name and show no lock: another operation of the same tool, the tool itself, and a read tool.
+  it("leaves rows no company rule covers as they were", () => {
+    world.rules = RULE_ONLY;
     open();
+    act(() => byTestId("tool-group-read-toggle")!.click());
+    for (const [base, name] of [
+      ["tool-operation-issue_write-label", "issue_write label"],
+      ["tool-rule-issue_write", "issue_write"],
+      ["tool-rule-issue_read", "issue_read"],
+    ] as const) {
+      expect(radiogroupNamed(name)!.dataset.testid).toBe(`${base}-rule`);
+      expect(byTestId(`${base}-company`)).toBeNull();
+      act(() => byTestId(`${base}-rule-block`)!.click());
+      expect(checkedOf(`${base}-rule`)).toBe(`${base}-rule-block`);
+    }
+  });
+
+  // TEST_SCENARIO: a rule of the whole Agent shows once at the top, with its sentence, and every row shows the lock, its tooltip quoting the rule, while each row's control stays editable.
+  it("shows an Agent-wide rule at the top and a lock on every row", () => {
+    world.rules = { ...RULES, tools: [] };
+    open();
+    act(() => byTestId("tool-group-read-toggle")!.click());
     const top = byTestId("grant-tool-access-company")!;
     expect(top.textContent).toContain(
       "Company policy · only testers · “The QA sign-off agent is used by testers only.” · can't be changed here",
     );
-    expect(
-      document.body.textContent!.split(
-        "The QA sign-off agent is used by testers only.",
-      ).length,
-    ).toBe(2);
     expect(top.querySelector("button, input, select")).toBeNull();
+    for (const [base, name] of [
+      ["tool-rule-issue_read", "issue_read"],
+      ["tool-rule-add_issue_comment", "add_issue_comment"],
+      ["tool-operation-issue_write-label", "issue_write label"],
+    ] as const) {
+      expect(radiogroupNamed(`Your rule for ${name}`)!.dataset.testid).toBe(
+        `${base}-rule`,
+      );
+      expect(tooltipOf(`${base}-company`)).toContain(
+        "Company policy · only testers · “The QA sign-off agent is used by testers only.”",
+      );
+      act(() => byTestId(`${base}-rule-ask_once`)!.click());
+      expect(checkedOf(`${base}-rule`)).toBe(`${base}-rule-ask_once`);
+    }
   });
 
   // TEST_SCENARIO: no company rule covers the Agent, or the rules have not loaded: the dialog shows nothing extra.
@@ -188,82 +263,11 @@ describe("company rules in the Tool access dialog", () => {
       open();
       expect(byTestId("grant-tool-access-company")).toBeNull();
       expect(document.body.textContent).not.toContain("Company policy");
+      expect(
+        document.querySelector(
+          '[aria-label="Set by the company security policy"]',
+        ),
+      ).toBeNull();
     }
-  });
-});
-
-describe("the owner's rule beside a company rule", () => {
-  // TEST_SCENARIO: the close operation, reserved for testers, which the owner allows: its control is captioned "Your rule" and named "Your rule for issue_write close", and the line under the company rule says a tester is allowed. The owner goes Ask always, Ask once, Block and back to Allow, each step taken, and the line follows: asked every time, asked the first time, blocked, allowed.
-  it("keeps the owner's rule editable in every direction, with what is in effect", () => {
-    world.rules = RULES;
-    open();
-    const base = "tool-operation-issue_write-close";
-    expect(byTestId(`${base}-own`)!.textContent).toBe("Your rule");
-    const group = radiogroupNamed("Your rule for issue_write close")!;
-    expect(group.dataset.testid).toBe(`${base}-rule`);
-    expect(radiogroupNamed("issue_write close")).toBeNull();
-    const effect = () => byTestId(`${base}-effect`)!.textContent;
-    expect(effect()).toBe("In effect: a tester, allowed");
-    for (const [rule, want] of [
-      ["ask", "In effect: a tester, and you're asked every time"],
-      ["ask_once", "In effect: a tester, and you're asked the first time"],
-      ["block", "In effect: blocked"],
-      ["allow", "In effect: a tester, allowed"],
-      ["ask_once", "In effect: a tester, and you're asked the first time"],
-      ["ask", "In effect: a tester, and you're asked every time"],
-    ] as const) {
-      act(() => byTestId(`${base}-rule-${rule}`)!.click());
-      expect(checkedOf(`${base}-rule`)).toBe(`${base}-rule-${rule}`);
-      expect(effect()).toBe(want);
-      expect(byTestId(`${base}-company`)!.textContent).toContain(
-        "can't be changed here",
-      );
-    }
-  });
-
-  // TEST_SCENARIO: a whole tool for developers or testers: its control is "Your rule for add_issue_comment", and the line says a developer or tester is allowed.
-  it("names the owner's rule of a covered tool", () => {
-    world.rules = RULES;
-    open();
-    expect(byTestId("tool-rule-add_issue_comment-own")!.textContent).toBe(
-      "Your rule",
-    );
-    expect(
-      radiogroupNamed("Your rule for add_issue_comment")!.dataset.testid,
-    ).toBe("tool-rule-add_issue_comment-rule");
-    expect(byTestId("tool-rule-add_issue_comment-effect")!.textContent).toBe(
-      "In effect: a developer or tester, allowed",
-    );
-  });
-
-  // TEST_SCENARIO: rows no company rule of their own covers keep their name and show no caption and no "In effect" line: another operation of the same tool, and, on an Agent the QA sign-off rule covers, every tool under the locked line at the top, each still editable.
-  it("leaves rows without their own company rule as they were", () => {
-    world.rules = RULES;
-    open();
-    act(() => byTestId("tool-group-read-toggle")!.click());
-    for (const [base, name] of [
-      ["tool-operation-issue_write-label", "issue_write label"],
-      ["tool-rule-issue_write", "issue_write"],
-      ["tool-rule-issue_read", "issue_read"],
-    ] as const) {
-      expect(radiogroupNamed(name)!.dataset.testid).toBe(`${base}-rule`);
-      expect(byTestId(`${base}-own`)).toBeNull();
-      expect(byTestId(`${base}-effect`)).toBeNull();
-      expect(byTestId(`${base}-company`)).toBeNull();
-      act(() => byTestId(`${base}-rule-block`)!.click());
-      expect(checkedOf(`${base}-rule`)).toBe(`${base}-rule-block`);
-    }
-    expect(byTestId("grant-tool-access-company")!.textContent).toContain(
-      "can't be changed here",
-    );
-  });
-
-  // TEST_SCENARIO: only the Agent-wide rule covers the Agent: it stays at the top, and no row has a caption or an "In effect" line.
-  it("shows an Agent-wide rule only at the top", () => {
-    world.rules = { ...RULES, tools: [] };
-    open();
-    expect(byTestId("grant-tool-access-company")).not.toBeNull();
-    expect(document.body.textContent).not.toContain("Your rule");
-    expect(document.body.textContent).not.toContain("In effect");
   });
 });
