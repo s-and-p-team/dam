@@ -4,6 +4,7 @@ import type {
   CompanyRulesForAgent,
   ConnectionView,
   GrantToolAccess,
+  GrantToolOrigin,
 } from "api-server-api";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -131,13 +132,17 @@ const checkedOf = (testId: string) =>
   byTestId(testId)!.querySelector<HTMLElement>('[data-state="checked"]')!
     .dataset.testid;
 
-function open() {
+function open(
+  access: GrantToolAccess = ACCESS,
+  origins: readonly GrantToolOrigin[] = [],
+) {
   act(() =>
     root.render(
       createElement(GrantToolAccessDialog, {
         agent: { id: "agent-qa", name: "qa-signoff" },
         connection: GITHUB,
-        access: ACCESS,
+        access,
+        origins,
         onClose: () => {},
       }),
     ),
@@ -184,13 +189,16 @@ describe("company rules in the Tool access dialog", () => {
     expect(document.body.textContent).not.toContain("Your rule");
     expect(document.body.textContent).not.toContain("can't be changed here");
     expect(tooltipOf(`${base}-company`)).toBe(
-      "Company policy · only testers · “Only testers may close issues.”In effect: a tester, allowed",
+      "Company policy · only testers · “Only testers may close issues.”In effect: a tester, allowed by your setting",
     );
     for (const [rule, want] of [
-      ["ask", "In effect: a tester, and you're asked every time"],
-      ["ask_once", "In effect: a tester, and you're asked the first time"],
-      ["block", "In effect: blocked"],
-      ["allow", "In effect: a tester, allowed"],
+      ["ask", "In effect: a tester, asked every time by your setting"],
+      ["ask_once", "In effect: a tester, asked the first time by your setting"],
+      ["block", "In effect: blocked by your setting"],
+      [
+        "allow",
+        "In effect: a tester, allowed by the default for tools that post or change",
+      ],
     ] as const) {
       act(() => byTestId(`${base}-rule-${rule}`)!.click());
       expect(checkedOf(`${base}-rule`)).toBe(
@@ -208,7 +216,7 @@ describe("company rules in the Tool access dialog", () => {
       radiogroupNamed("Your rule for add_issue_comment")!.dataset.testid,
     ).toBe("tool-rule-add_issue_comment-rule");
     expect(tooltipOf("tool-rule-add_issue_comment-company")).toBe(
-      "Company policy · only developers or testers · “Developers and testers may comment on issues.”In effect: a developer or tester, allowed",
+      "Company policy · only developers or testers · “Developers and testers may comment on issues.”In effect: a developer or tester, allowed by the default for tools that post or change",
     );
   });
 
@@ -293,7 +301,7 @@ describe("company rules in the Tool access dialog", () => {
     )!;
     expect([...tooltip.children].map((line) => line.textContent)).toEqual([
       `Company policy · only testers · “${text}”`,
-      "In effect: a tester, allowed",
+      "In effect: a tester, allowed by your setting",
     ]);
     const top = byTestId("grant-tool-access-company-rules")!;
     expect(top.querySelectorAll("li")).toHaveLength(1);
@@ -324,7 +332,122 @@ describe("company rules in the Tool access dialog", () => {
     expect([...tooltip.children].map((line) => line.textContent)).toEqual([
       "Company policy · only developers or testers · “Developers and testers may comment on issues.”",
       "Company policy · only testers · “Only testers may comment on release issues.”",
-      "In effect: a developer or tester and a tester, allowed",
+      "In effect: a developer or tester and a tester, allowed by the default for tools that post or change",
     ]);
+  });
+});
+
+describe("what the In effect line names", () => {
+  const NEVER_RELABELS =
+    "It never relabels issues and never changes what an issue says.";
+  const forRows = (
+    tools: CompanyRulesForAgent["tools"],
+  ): CompanyRulesForAgent => ({ version: 4, agentWide: [], tools });
+  const testersOn = (tool: string, operation: string | null) => ({
+    tool,
+    operation,
+    text: "Only testers may do this.",
+    roles: ["tester"],
+  });
+
+  // TEST_SCENARIO: qa-signoff. The company policy lets developers and testers relabel issues, but the Agent's description blocks the label operation. The tooltip quotes the company rule and says the label operation is blocked by the description, quoting its words; the row itself never shows them.
+  it("names the description that blocks a row, with its words", () => {
+    world.rules = forRows([
+      {
+        tool: "issue_write",
+        operation: "label",
+        text: "Developers and testers may relabel issues.",
+        roles: ["developer", "tester"],
+      },
+    ]);
+    open({ ...ACCESS, operations: { issue_write: { label: "block" } } }, [
+      {
+        rule: { tool: "issue_write", operation: "label" },
+        origin: "description",
+        reason: NEVER_RELABELS,
+        setBy: "sentry",
+        setAt: "2026-12-07T10:00:00.000Z",
+      },
+    ]);
+    const base = "tool-operation-issue_write-label-company";
+    expect(tooltipOf(base)).toBe(
+      `Company policy · only developers or testers · “Developers and testers may relabel issues.”In effect: blocked by this agent's description: “${NEVER_RELABELS}”`,
+    );
+    expect(
+      byTestId("tool-operation-issue_write-label")!
+        .textContent!.replace(tooltipOf(base)!, "")
+        .includes("relabels"),
+    ).toBe(false);
+  });
+
+  // TEST_SCENARIO: the description allows add_issue_comment, which the company leaves to developers and testers: "a developer or tester, allowed by this agent's description", with no quote.
+  it("names the description that allows a row", () => {
+    world.rules = forRows([
+      {
+        tool: "add_issue_comment",
+        operation: null,
+        text: "Developers and testers may comment on issues.",
+        roles: ["developer", "tester"],
+      },
+    ]);
+    open({ ...ACCESS, overrides: { add_issue_comment: "allow" } }, [
+      {
+        rule: { tool: "add_issue_comment" },
+        origin: "description",
+        reason: "Comments on the issues it checks.",
+        setBy: "sentry",
+        setAt: "2026-12-07T10:00:00.000Z",
+      },
+    ]);
+    expect(tooltipOf("tool-rule-add_issue_comment-company")).toContain(
+      "In effect: a developer or tester, allowed by this agent's description",
+    );
+    expect(tooltipOf("tool-rule-add_issue_comment-company")).not.toContain(
+      "Comments on the issues it checks.",
+    );
+  });
+
+  // TEST_SCENARIO: the close operation asks always by an editor's setting, and by the viewer's own: the line names whose setting it is.
+  it("names whose setting decides a row", () => {
+    world.rules = forRows([testersOn("issue_write", "close")]);
+    const asking = { ...ACCESS, operations: { issue_write: { close: "ask" } } };
+    const setBy = (who: string, email?: string): GrantToolOrigin => ({
+      rule: { tool: "issue_write", operation: "close" },
+      origin: "user",
+      setBy: who,
+      ...(email ? { setByEmail: email } : {}),
+      setAt: "2026-12-07T10:00:00.000Z",
+    });
+    open(asking as GrantToolAccess, [
+      setBy("editor-sub", "editor@example.com"),
+    ]);
+    expect(tooltipOf("tool-operation-issue_write-close-company")).toContain(
+      "In effect: a tester, asked every time by editor@example.com's setting",
+    );
+    open(asking as GrantToolAccess, [setBy("owner-sub")]);
+    expect(tooltipOf("tool-operation-issue_write-close-company")).toContain(
+      "In effect: a tester, asked every time by your setting",
+    );
+  });
+
+  // TEST_SCENARIO: a row with no rule of its own names what it follows: a tool, the Default of its group; an operation, its tool's rule where the tool has one, else the group's Default.
+  it("names the default or the tool a row follows", () => {
+    world.rules = forRows([
+      testersOn("add_issue_comment", null),
+      testersOn("issue_write", "reopen"),
+    ]);
+    open({ ...ACCESS, overrides: { issue_write: "ask_once" } });
+    expect(tooltipOf("tool-rule-add_issue_comment-company")).toContain(
+      "In effect: a tester, allowed by the default for tools that post or change",
+    );
+    expect(tooltipOf("tool-operation-issue_write-reopen-company")).toContain(
+      "In effect: a tester, asked the first time by issue_write's rule",
+    );
+    act(() => root.unmount());
+    root = createRoot(host);
+    open({ ...ACCESS, overrides: {} });
+    expect(tooltipOf("tool-operation-issue_write-reopen-company")).toContain(
+      "In effect: a tester, allowed by the default for tools that post or change",
+    );
   });
 });

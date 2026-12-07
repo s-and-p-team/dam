@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import {
   CompanyRuleIcon,
   ownRuleLabel,
+  type RuleSource,
   type ShownCompanyRule,
 } from "../../company-policy/components/company-rule-note.js";
 import { ToolRuleControl } from "../forms/tool-rule-control.js";
@@ -34,6 +35,8 @@ interface Props {
   operationMark?: (operation: string) => ReactNode;
   operationAnswer?: (operation: string) => ReactNode;
   company?: readonly ShownCompanyRule[];
+  source: RuleSource;
+  operationSource: (operation: string) => RuleSource;
   operationCompany?: (operation: string) => readonly ShownCompanyRule[];
   operationsOpen?: boolean;
 }
@@ -59,6 +62,8 @@ export function ToolRuleRow({
   operationMark = () => null,
   operationAnswer = () => null,
   company = [],
+  source,
+  operationSource,
   operationCompany = () => [],
   operationsOpen = false,
 }: Props) {
@@ -98,6 +103,7 @@ export function ToolRuleRow({
           <CompanyRuleIcon
             rules={company}
             rule={rule}
+            source={source}
             testId={`tool-rule-${name}-company`}
           />
         )}
@@ -124,6 +130,7 @@ export function ToolRuleRow({
           markOf={operationMark}
           answerOf={operationAnswer}
           companyOf={operationCompany}
+          sourceOf={operationSource}
           openAtOnce={operationsOpen}
         />
       )}

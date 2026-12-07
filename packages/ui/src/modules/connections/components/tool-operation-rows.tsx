@@ -6,6 +6,7 @@ import { DisclosureToggle } from "@/components/ui/disclosure";
 import {
   CompanyRuleIcon,
   ownRuleLabel,
+  type RuleSource,
   type ShownCompanyRule,
 } from "../../company-policy/components/company-rule-note.js";
 import { ToolRuleControl } from "../forms/tool-rule-control.js";
@@ -24,6 +25,7 @@ interface Props {
   markOf?: (operation: string) => ReactNode;
   answerOf?: (operation: string) => ReactNode;
   companyOf?: (operation: string) => readonly ShownCompanyRule[];
+  sourceOf: (operation: string) => RuleSource;
   openAtOnce?: boolean;
 }
 
@@ -39,6 +41,7 @@ export function ToolOperationRows({
   markOf = () => null,
   answerOf = () => null,
   companyOf = () => [],
+  sourceOf,
   openAtOnce = false,
 }: Props) {
   const exceptions = operations.filter((operation) => operation.exception);
@@ -92,6 +95,7 @@ export function ToolOperationRows({
                     <CompanyRuleIcon
                       rules={company}
                       rule={rule}
+                      source={sourceOf(name)}
                       testId={`tool-operation-${tool}-${name}-company`}
                     />
                   )}

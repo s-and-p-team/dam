@@ -72,19 +72,43 @@ function personOf(roles: readonly string[]): string {
   return `${/^[aeiou]/i.test(named) ? "an" : "a"} ${named}`;
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: what a call of a covered row gets, the company rules and the owner's own rule taken together, the strictest winning: "In effect: a developer or tester, allowed", "… and you're asked every time", "… and you're asked the first time", or "In effect: blocked". Every covering rule must be met, and rules that need the same roles are named once, so two rules for testers give "a tester". The owner's rule never loosens the company rule, so a person the company rule names gets the owner's rule and anyone else is refused. */
+/* UNIT_BOUNDARY_DESCRIPTION: what decides a row's own mode: the Agent's description, with its words; the setting of a person ("you" for the viewer, else their email); the Default of its group, by the group's title; or, for an operation without a rule of its own, its tool's rule. */
+export type RuleSource =
+  | { readonly kind: "description"; readonly reason: string | null }
+  | { readonly kind: "setting"; readonly by: "you" | string }
+  | { readonly kind: "default"; readonly group: string }
+  | { readonly kind: "tool"; readonly tool: string };
+
+function sourceText(source: RuleSource, rule: ToolRule): string {
+  return match(source)
+    .with({ kind: "description" }, ({ reason }) =>
+      rule === "block" && reason
+        ? `this agent's description: “${reason}”`
+        : "this agent's description",
+    )
+    .with({ kind: "setting" }, ({ by }) =>
+      by === "you" ? "your setting" : `${by}'s setting`,
+    )
+    .with({ kind: "default" }, ({ group }) => `the default for ${group}`)
+    .with({ kind: "tool" }, ({ tool }) => `${tool}'s rule`)
+    .exhaustive();
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: what a call of a covered row gets, the company rules and the row's own rule taken together, the strictest winning, and what decides the row's own rule: "In effect: blocked by this agent's description: “<its words>”", "In effect: a developer or tester, allowed by your setting", "… asked every time by <email>'s setting", "… asked the first time by the default for tools that post or change", "… by issue_write's rule". Every covering rule must be met, and rules that need the same roles are named once, so two rules for testers give "a tester". The row's rule never loosens the company rule, so a person the company rule names gets the row's rule and anyone else is refused. */
 export function inEffectLine(
   rules: readonly Pick<ShownCompanyRule, "roles">[],
   rule: ToolRule,
+  source: RuleSource,
 ): string {
-  if (rule === "block") return "In effect: blocked";
+  const by = sourceText(source, rule);
+  if (rule === "block") return `In effect: blocked by ${by}`;
   const who = distinctRoleSets(rules).map(personOf).join(" and ");
   const then = match(rule)
     .with("allow", () => "allowed")
-    .with("ask", () => "and you're asked every time")
-    .with("ask_once", () => "and you're asked the first time")
+    .with("ask", () => "asked every time")
+    .with("ask_once", () => "asked the first time")
     .exhaustive();
-  return `In effect: ${who}, ${then}`;
+  return `In effect: ${who}, ${then} by ${by}`;
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: the company security policy's rules on one row of an Agent's tool access, read-only, each distinct sentence once: a lock, who the rule leaves the call to, the policy's sentence, quoted, and that it can't be changed here, with no control. The Agent's own rule beside it stays the owner's to change; the company rule still limits the call to the people it names, and only the policy's text changes it.
@@ -121,14 +145,16 @@ export function CompanyRuleNotes({
   );
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: on a tool or an operation a company rule covers, the company rule as a small lock only, named "Set by the company security policy". Its tooltip, on hover and on focus, gives each distinct sentence of the covering rules once ("Company policy · only testers · “<sentence>”") and what is in effect, the company rules and the owner's own rule taken together. `testId` is the lock's; the tooltip's text takes `<testId>-tooltip`.
+// UNIT_BOUNDARY_DESCRIPTION: on a tool or an operation a company rule covers, the company rule as a small lock only, named "Set by the company security policy". Its tooltip, on hover and on focus, gives each distinct sentence of the covering rules once ("Company policy · only testers · “<sentence>”") and what is in effect, the company rules and the row's own rule taken together, with what decides that rule (see `inEffectLine`); the description's words show only here, never on the row. `testId` is the lock's; the tooltip's text takes `<testId>-tooltip`.
 export function CompanyRuleIcon({
   rules,
   rule,
+  source,
   testId,
 }: {
   rules: readonly ShownCompanyRule[];
   rule: ToolRule;
+  source: RuleSource;
   testId: string;
 }) {
   if (rules.length === 0) return null;
@@ -144,7 +170,9 @@ export function CompanyRuleIcon({
               {`${sentenceLabel(sentence)} · “${sentence.text}”`}
             </span>
           ))}
-          <span className="font-medium">{inEffectLine(rules, rule)}</span>
+          <span className="font-medium">
+            {inEffectLine(rules, rule, source)}
+          </span>
         </span>
       }
     >
