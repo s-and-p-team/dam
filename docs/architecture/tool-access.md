@@ -21,6 +21,7 @@ Its mode is allow, ask always, ask once or block, and its origin says who set it
 A row with no Agent is the Connection's tool mode, and a grant's rows go with the grant.
 The Connection still stores the tools it last read from the server: they, or the Template's own read list, decide which tools are read tools.
 Each stored tool keeps the description the server gives it, trimmed and cut to 2,000 characters, or none; a list read before descriptions were kept has none.
+Once after it starts, in the background, the api-server reads again, one at a time and as Refresh does, the list of each Connection whose last read succeeded but stored no description, so a list read before descriptions were kept gains them.
 
 A grant that sets no access follows the Connection's **tool mode**: read only, needs approval, or allow all.
 A Connection with no mode of its own takes its Template's default.

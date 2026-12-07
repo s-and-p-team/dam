@@ -444,6 +444,7 @@ import {
   composeConnectionsAtBoot,
   composeAgentSecretRequests,
   composeConnectionsForOwner,
+  composeToolDescriptionBackfill,
   sentryToolRulesOf,
   createConnectionGrantsCleanupHook,
   createConnectionNames,
@@ -1592,6 +1593,18 @@ export async function bootstrap() {
         connectionId,
       ),
   );
+  composeToolDescriptionBackfill({
+    db,
+    serviceFor: connectionsServiceFor,
+    log: (message) => getLogger().info(message),
+  })
+    .runOnce()
+    .catch((err: unknown) =>
+      getLogger().error(
+        { reason: formatError(err) },
+        "connections.tool_description_backfill_failed",
+      ),
+    );
   sweepManagedConnections(
     () => listManagedConnectionOwners(db),
     connectionsServiceFor,

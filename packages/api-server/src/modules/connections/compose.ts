@@ -22,6 +22,7 @@ import {
   type GrantToolAnswerRow,
   listDerivedKeys,
   listConnectionsByTemplate,
+  listConnectionsWithUndescribedTools,
   listOwnersWithChildConnections,
 } from "./infrastructure/connections-repository.js";
 import { readConnectionTemplateIds } from "./infrastructure/connection-template-ids.js";
@@ -111,6 +112,10 @@ import type { RuntimeMutator } from "../runtime-delivery/index.js";
 import type { AgentsRepository } from "../agents/infrastructure/agents-repository.js";
 import type { ConnectionRulesSync } from "../egress-rules/services/connection-rules-sync.js";
 import type { DamKeyPort, DamSkillFile } from "./domain/dam-connection.js";
+import {
+  createToolDescriptionBackfill,
+  type ToolDescriptionBackfill,
+} from "./sagas/tool-description-backfill.js";
 
 export interface SecretRequestStores {
   pending: TtlStore<PendingSecretRequest>;
@@ -503,6 +508,20 @@ export function sentryToolRulesOf(deps: {
         .setDescriptionToolRules({ agentId, connectionId, rules });
     },
   };
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the one-time read at start of the tool lists stored before tool descriptions were kept, each through its owner's Connections service, as the Refresh button reads it. */
+export function composeToolDescriptionBackfill(opts: {
+  db: Db;
+  serviceFor: (ownerId: string) => Pick<ConnectionsService, "refreshTools">;
+  log: (message: string) => void;
+}): ToolDescriptionBackfill {
+  return createToolDescriptionBackfill({
+    connections: () => listConnectionsWithUndescribedTools(opts.db),
+    refresh: (conn) =>
+      opts.serviceFor(conn.ownerId).refreshTools({ id: conn.id }),
+    log: opts.log,
+  });
 }
 
 export function composeConnectionsForOwner(opts: {

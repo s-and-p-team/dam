@@ -485,6 +485,26 @@ export async function listConnectionsByTemplate(
   return connectionsOf(db, rows);
 }
 
+/* UNIT_BOUNDARY_DESCRIPTION: every Connection whose last read of its server's tool list succeeded and stored at least one tool none of which has a description, oldest first: a list stored before the api-server kept descriptions. */
+export async function listConnectionsWithUndescribedTools(
+  db: Db,
+): Promise<Connection[]> {
+  const rows = (await db
+    .select()
+    .from(connectionsTable)
+    .where(
+      sql`(${connectionsTable.toolAccess} -> 'tools') @> '[]'::jsonb
+        AND (${connectionsTable.toolAccess} -> 'tools') <> '[]'::jsonb
+        AND (${connectionsTable.toolAccess} ->> 'listError') IS NULL
+        AND NOT jsonb_path_exists(${connectionsTable.toolAccess}, '$.tools[*].description')`,
+    )
+    .orderBy(
+      asc(connectionsTable.createdAt),
+      asc(connectionsTable.id),
+    )) as ConnectionRow[];
+  return connectionsOf(db, rows);
+}
+
 export function createConnectionsRepository(db: Db): ConnectionsRepository {
   return {
     async insert(input): Promise<void> {
