@@ -11,6 +11,7 @@ import {
   grantAccessOf,
   ruleOfTool,
 } from "../../modules/connections/domain/tool-access.js";
+import { heldConnectionsOf } from "../../modules/connections/domain/tool-access-data.js";
 import {
   accessOfRows,
   modeOfRows,
@@ -146,5 +147,22 @@ describe("tool rule rows", () => {
       w_named: "block",
       x_new: "ask",
     });
+  });
+
+  // TEST_SCENARIO: the gate reads an Agent's grants, their Connections and the tool rules in one read. The Connections the Agent holds come out in the order of its grants, whatever order the read gave the Connections in, and a grant whose Connection the read did not give is left out.
+  it("give the Connections the Agent holds from one read, in the order of its grants", () => {
+    const a = { ...connectionIn("read-only"), id: "conn-a" };
+    const b = { ...connectionIn(undefined), id: "conn-b" };
+    expect(
+      heldConnectionsOf({
+        connections: [a, b],
+        grants: [
+          { agentId: "agent-1", connectionId: "conn-b" },
+          { agentId: "agent-1", connectionId: "conn-gone" },
+          { agentId: "agent-1", connectionId: "conn-a" },
+        ],
+        rules: [],
+      }),
+    ).toEqual([b, a]);
   });
 });

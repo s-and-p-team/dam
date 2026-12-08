@@ -1,4 +1,4 @@
-// TEST_OVERVIEW: the tool-access policy that the chart ships for the OPA sidecar gives every tool call the verdict the gate gave in TypeScript before the decision moved to OPA, so no Agent gains or loses a tool. The api-server pushes the tool rules as rows, with each Connection's MCP host, its Template's default tool mode and its read tools, and the policy decides from them: for every tool mode of the Connection or none, a Template with its own read list or none, every grant access (each read rule, each rule of every other tool, and no override or each rule for one tool) or none, a read tool, a write tool and a tool the list does not name, and for a host with two granted Connections, whether the request names one, the other, or neither. The verdict, and which grant decided it, are the same.
+// TEST_OVERVIEW: the tool-access policy that the chart ships for the OPA sidecar gives every tool call the verdict the gate gave in TypeScript before the decision moved to OPA, so no Agent gains or loses a tool. The api-server sends the Agent's tool rules with each question as rows, with each Connection's MCP host, its Template's default tool mode and its read tools, and the policy decides from them: for every tool mode of the Connection or none, a Template with its own read list or none, every grant access (each read rule, each rule of every other tool, and no override or each rule for one tool) or none, a read tool, a write tool and a tool the list does not name, and for a host with two granted Connections, whether the request names one, the other, or neither. The verdict, and which grant decided it, are the same.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type {
   Connection,
@@ -9,10 +9,7 @@ import type {
 import type { GrantedConnection } from "../../modules/connections/domain/tool-access.js";
 import type { ToolAccessQuery } from "../../modules/approvals/services/tool-access-gate.js";
 import { createOpaClient } from "../../modules/tool-policy/infrastructure/opa-client.js";
-import {
-  TOOL_ACCESS_DATA_PATH,
-  TOOL_ACCESS_DECISION_PATH,
-} from "../../modules/tool-policy/infrastructure/opa-tool-decisions.js";
+import { TOOL_ACCESS_DECISION_PATH } from "../../modules/tool-policy/infrastructure/opa-tool-decisions.js";
 import {
   previousToolAccessDecision,
   startOpa,
@@ -162,7 +159,7 @@ describe("the tool-access policy", () => {
     await opa.stop();
   });
 
-  // TEST_SCENARIO: every combination the gate decided before, each under an Agent of its own in one push of the data. For each, the real policy's verdict and the grants it names as deciding are those of the earlier TypeScript decision.
+  // TEST_SCENARIO: every combination the gate decided before, each under an Agent of its own, with that Agent's rules in the question. For each, the real policy's verdict and the grants it names as deciding are those of the earlier TypeScript decision.
   it(
     "decides every tool call as the gate did before",
     { timeout: 120_000 },
@@ -172,29 +169,25 @@ describe("the tool-access policy", () => {
         cases.map((c, i) => [`agent-${i}`, c.grants]),
       );
       const client = createOpaClient({ url: opa.url, timeoutMs: 30_000 });
-      await client.putData(TOOL_ACCESS_DATA_PATH, {
-        ...toolAccessDataOfGrants(byAgent, templateOf),
-        version: 1,
-      });
       const mismatches: unknown[] = [];
       const queue = cases.map((c, i) => ({ c, i }));
       await Promise.all(
         Array.from({ length: 8 }, async () => {
           for (let next = queue.shift(); next; next = queue.shift()) {
-            const query: ToolAccessQuery = {
-              agent: `agent-${next.i}`,
+            const agent = `agent-${next.i}`;
+            const query: ToolAccessQuery & { tool: string } = {
+              agent,
               connection: next.c.connection,
               host: HOST,
               tool: next.c.tool,
               operations: [],
               people: null,
+              rules: toolAccessDataOfGrants(
+                { [agent]: next.c.grants },
+                templateOf,
+              ),
             };
-            const want = previousToolAccessDecision(
-              byAgent,
-              templateOf,
-              query,
-              1,
-            );
+            const want = previousToolAccessDecision(byAgent, templateOf, query);
             const got = (await client.evaluate(
               TOOL_ACCESS_DECISION_PATH,
               query,
@@ -202,7 +195,6 @@ describe("the tool-access policy", () => {
             const shape = (d: typeof want) => ({
               verdict: d.verdict,
               rules: d.rules.map((rule) => rule.connection),
-              version: d.version,
             });
             if (JSON.stringify(shape(got)) !== JSON.stringify(shape(want)))
               mismatches.push({ query, want: shape(want), got: shape(got) });

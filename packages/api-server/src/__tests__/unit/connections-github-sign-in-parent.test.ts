@@ -285,7 +285,6 @@ function makeRepo(initial: Connection[]) {
       else own.set(`${c}|${a}`, { scope, derivedKey });
       return true;
     },
-    listGrantedConnections: async () => [],
     readToolAccessSnapshot: async () => ({
       connections: [],
       grants: [],

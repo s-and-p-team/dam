@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { request } from "node:http";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import type { GrantToolAccess } from "api-server-api";
@@ -23,10 +24,7 @@ import {
   createOpaClient,
   type OpaClient,
 } from "../../modules/tool-policy/infrastructure/opa-client.js";
-import {
-  createOpaToolDecisions,
-  TOOL_ACCESS_DATA_PATH,
-} from "../../modules/tool-policy/infrastructure/opa-tool-decisions.js";
+import { createOpaToolDecisions } from "../../modules/tool-policy/infrastructure/opa-tool-decisions.js";
 import type {
   ToolAccessDecisions,
   ToolAccessQuery,
@@ -100,7 +98,7 @@ export async function startOpa(
   };
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the policy's data for Agents' grants as the gate tests write them: each Connection's tool mode as its two mode rows, and each grant's tool access as its rows, the way the repository stores them. */
+/* UNIT_BOUNDARY_DESCRIPTION: the tool rules the gate sends with a question, for Agents' grants as the gate tests write them: each Connection's tool mode as its two mode rows, and each grant's tool access as its rows, the way the repository stores them. */
 export function toolAccessDataOfGrants(
   byAgent: Readonly<Record<string, readonly GrantedConnection[]>>,
   templateOf: (templateId: string) => ToolAccessTemplate | null | undefined,
@@ -149,28 +147,73 @@ export function toolAccessDataOfGrants(
   );
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the gate's tool-access decisions from a real OPA, with every change pushed before the next decision: decisions run one at a time, and each first writes the data the test holds now under a new version, as the api-server's sync does on a change, then asks the policy through the same adapter the api-server uses. */
-export function opaDecisionsOf(
-  opa: RunningOpa,
-  dataOf: () => ToolAccessData,
-): ToolAccessDecisions {
-  const client = createOpaClient({ url: opa.url });
-  let version = 0;
-  const decisions = createOpaToolDecisions({
-    opa: client,
-    requiredVersion: () => version,
-    refill: () => {},
-  });
-  let tail: Promise<unknown> = Promise.resolve();
+/* UNIT_BOUNDARY_DESCRIPTION: the gate's tool-access decisions from a real OPA, through the same adapter the api-server uses. */
+export function opaDecisionsOf(opa: RunningOpa): ToolAccessDecisions {
+  return createOpaToolDecisions({ opa: createOpaClient({ url: opa.url }) });
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: an OPA client for tests that freeze the clock: the same call as the api-server's client, sent with node's HTTP on a new connection each time and with no timeout, so no timer stands between a question and its answer. */
+export function steppedOpaClient(opa: RunningOpa): OpaClient {
   return {
-    decide(query) {
-      const decided = tail.then(async () => {
-        version += 1;
-        await client.putData(TOOL_ACCESS_DATA_PATH, { ...dataOf(), version });
-        return decisions.decide(query);
-      });
-      tail = decided.catch(() => {});
-      return decided;
+    evaluate: (path, input) =>
+      new Promise<unknown>((resolve, reject) => {
+        const sent = request(
+          new URL(`/v1/data/${path}`, opa.url),
+          {
+            method: "POST",
+            agent: false,
+            headers: { "content-type": "application/json" },
+          },
+          (response) => {
+            const chunks: Buffer[] = [];
+            response.on("data", (chunk: Buffer) => chunks.push(chunk));
+            response.on("error", reject);
+            response.on("end", () => {
+              const status = response.statusCode ?? 0;
+              if (status < 200 || status >= 300)
+                return reject(
+                  new Error(`OPA answered POST ${path} with ${status}`),
+                );
+              const answer: unknown = JSON.parse(
+                Buffer.concat(chunks).toString("utf8"),
+              );
+              resolve(
+                typeof answer === "object" && answer !== null
+                  ? (answer as { result?: unknown }).result
+                  : undefined,
+              );
+            });
+          },
+        );
+        sent.on("error", reject);
+        sent.end(JSON.stringify({ input }));
+      }),
+  };
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the gate's decisions from the chart's policy in a real OPA, for tests that step the gate under a frozen clock. `decisions` asks the policy through the api-server's own adapter; `settled` resolves when no question is open and the gate has run on, so a test can wait for the policy's answers where it once waited for microtasks alone. */
+export function steppedOpaDecisions(opa: () => RunningOpa): {
+  readonly decisions: ToolAccessDecisions;
+  settled(): Promise<void>;
+} {
+  const open = new Set<Promise<unknown>>();
+  let inner: ToolAccessDecisions | undefined;
+  return {
+    decisions: {
+      decide(query) {
+        inner ??= createOpaToolDecisions({ opa: steppedOpaClient(opa()) });
+        const answer = inner.decide(query);
+        open.add(answer);
+        void answer.finally(() => open.delete(answer));
+        return answer;
+      },
+    },
+    async settled() {
+      for (;;) {
+        for (let i = 0; i < 50; i++) await Promise.resolve();
+        if (open.size === 0) return;
+        await Promise.allSettled([...open]);
+      }
     },
   };
 }
@@ -182,13 +225,11 @@ const STRICTNESS = { allow: 0, ask: 1, deny: 2 } as const;
 export function previousToolAccessDecision(
   byAgent: Readonly<Record<string, readonly GrantedConnection[]>>,
   templateOf: (templateId: string) => ToolAccessTemplate | null | undefined,
-  input: ToolAccessQuery,
-  version: number,
+  input: Omit<ToolAccessQuery, "rules"> & { tool: string },
 ): {
   verdict: "allow" | "ask" | "deny";
   reason: string;
   rules: { connection: string }[];
-  version: number;
 } {
   const held = byAgent[input.agent] ?? [];
   const onHost = held.filter(
@@ -202,7 +243,7 @@ export function previousToolAccessDecision(
     (input.connection !== null &&
       !held.some((grant) => grant.connection.id === input.connection)) ||
     subjects.length === 0;
-  if (stale) return { verdict: "deny", reason: "stale", rules: [], version };
+  if (stale) return { verdict: "deny", reason: "stale", rules: [] };
   const ruled = subjects.map((grant) => {
     const template = templateOf(grant.connection.templateId);
     const rule = ruleOfTool(
@@ -218,36 +259,5 @@ export function previousToolAccessDecision(
     verdict: deciding[0]!.verdict,
     reason: "previous",
     rules: deciding.map((r) => ({ connection: r.connection })),
-    version,
   };
-}
-
-/* UNIT_BOUNDARY_DESCRIPTION: an OPA client faked at its HTTP boundary: it answers the tool-access decision from the grants the test holds at that moment, with the gate's earlier TypeScript decision, and resolves without I/O, so tests that step the gate a microtask at a time keep their timing. */
-export function fakeOpaClient(
-  grantsOf: () => Readonly<Record<string, readonly GrantedConnection[]>>,
-  templateOf: (templateId: string) => ToolAccessTemplate | null | undefined,
-): OpaClient {
-  return {
-    async putData() {},
-    async evaluate(_path, input) {
-      return previousToolAccessDecision(
-        grantsOf(),
-        templateOf,
-        input as ToolAccessQuery,
-        0,
-      );
-    },
-  };
-}
-
-/* UNIT_BOUNDARY_DESCRIPTION: the gate's tool-access decisions through the api-server's own OPA adapter, over the fake client. */
-export function fakeOpaDecisionsOf(
-  grantsOf: () => Readonly<Record<string, readonly GrantedConnection[]>>,
-  templateOf: (templateId: string) => ToolAccessTemplate | null | undefined,
-): ToolAccessDecisions {
-  return createOpaToolDecisions({
-    opa: fakeOpaClient(grantsOf, templateOf),
-    requiredVersion: () => 0,
-    refill: () => {},
-  });
 }

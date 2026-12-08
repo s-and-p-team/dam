@@ -7,6 +7,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  or,
   sql,
   type Db,
   type DbTx,
@@ -15,7 +16,6 @@ import {
   toolRules as toolRulesTable,
 } from "db";
 import { DAM_KEY_INPUT } from "../domain/dam-connection.js";
-import type { GrantedConnection } from "../domain/tool-access.js";
 import type { ToolAccessSnapshot } from "../domain/tool-access-data.js";
 import {
   accessOfRows,
@@ -118,10 +118,8 @@ export interface ConnectionsRepository {
     toolAccess: GrantToolAccess,
     actor: string,
   ): Promise<boolean>;
-  /* UNIT_BOUNDARY_DESCRIPTION: the Agent's granted Connections, each with its tool mode and the tool access its grant stores, in one consistent read, so a change between the reads never mixes an old and a new rule. */
-  listGrantedConnections(agentId: string): Promise<GrantedConnection[]>;
-  /* UNIT_BOUNDARY_DESCRIPTION: every grant of the install, each granted Connection and every tool rule, in one consistent read, for the copy the tool-access policy decides from. */
-  readToolAccessSnapshot(): Promise<ToolAccessSnapshot>;
+  /* UNIT_BOUNDARY_DESCRIPTION: the Agent's grants in the order they were given, the Connections they grant and the tool rules of both, in one consistent read, so a change between the reads never mixes an old and a new rule. The gate's tool-access step reads it once for each request. */
+  readToolAccessSnapshot(agentId: string): Promise<ToolAccessSnapshot>;
   setPreferred(
     agentId: string,
     connectionId: string,
@@ -619,31 +617,7 @@ export function createConnectionsRepository(db: Db): ConnectionsRepository {
       });
     },
 
-    async listGrantedConnections(agentId): Promise<GrantedConnection[]> {
-      return db.transaction(async (tx) => {
-        const rows = (await tx
-          .select({ connection: connectionsTable })
-          .from(connectionGrantsTable)
-          .innerJoin(
-            connectionsTable,
-            eq(connectionGrantsTable.connectionId, connectionsTable.id),
-          )
-          .where(eq(connectionGrantsTable.agentId, agentId))) as {
-          connection: ConnectionRow;
-        }[];
-        const accesses = await grantAccessesOf(tx, agentId);
-        const connections = await connectionsOf(
-          tx,
-          rows.map((row) => row.connection),
-        );
-        return connections.map((connection) => ({
-          connection,
-          toolAccess: accesses.get(connection.id) ?? null,
-        }));
-      }, CONSISTENT_READ);
-    },
-
-    async readToolAccessSnapshot(): Promise<ToolAccessSnapshot> {
+    async readToolAccessSnapshot(agentId): Promise<ToolAccessSnapshot> {
       return db.transaction(async (tx) => {
         const grants = await tx
           .select({
@@ -651,21 +625,30 @@ export function createConnectionsRepository(db: Db): ConnectionsRepository {
             connectionId: connectionGrantsTable.connectionId,
           })
           .from(connectionGrantsTable)
+          .where(eq(connectionGrantsTable.agentId, agentId))
           .orderBy(
             asc(connectionGrantsTable.grantedAt),
             asc(connectionGrantsTable.connectionId),
           );
-        const granted = [...new Set(grants.map((g) => g.connectionId))];
-        const rows =
-          granted.length === 0
-            ? []
-            : ((await tx
-                .select()
-                .from(connectionsTable)
-                .where(
-                  inArray(connectionsTable.id, granted),
-                )) as ConnectionRow[]);
-        const rules = await tx.select(toolRuleColumns).from(toolRulesTable);
+        if (grants.length === 0)
+          return { connections: [], grants: [], rules: [] };
+        const granted = grants.map((g) => g.connectionId);
+        const rows = (await tx
+          .select()
+          .from(connectionsTable)
+          .where(inArray(connectionsTable.id, granted))) as ConnectionRow[];
+        const rules = await tx
+          .select(toolRuleColumns)
+          .from(toolRulesTable)
+          .where(
+            and(
+              inArray(toolRulesTable.connectionId, granted),
+              or(
+                isNull(toolRulesTable.agentId),
+                eq(toolRulesTable.agentId, agentId),
+              ),
+            ),
+          );
         return {
           connections: await connectionsOf(tx, rows),
           grants,

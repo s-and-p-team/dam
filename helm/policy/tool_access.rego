@@ -1,25 +1,33 @@
 # The decision of the egress gate's tool-access step, for one MCP tool call of
-# one Agent. The rules are data, pushed by the api-server to data.tool_access:
+# one Agent. The rules are data. The api-server reads them from its database
+# for each request and sends them with the question, as input.rules:
 #
-#   version      the data version the api-server labelled this copy with
 #   connections  {<id>: {host, default_mode, read_tools, rules}} for every
-#                granted Connection whose requests the gateway reads: its MCP
-#                host, its Template's default tool mode (or null), its read
-#                tools (the Template's own read list, else the tools the server
-#                marks as reading), and the tool_rules rows of its tool mode
-#   grants       {<agent>: [{connection, rules}, ...]}, every grant of each
+#                Connection the Agent holds whose requests the gateway reads:
+#                its MCP host, its Template's default tool mode (or null), its
+#                read tools (the Template's own read list, else the tools the
+#                server marks as reading), and the tool_rules rows of its tool
+#                mode
+#   grants       {<agent>: [{connection, rules}, ...]}, every grant of the
 #                Agent in the order the api-server read them, with the
 #                tool_rules rows of the grant
 #
 # A row is {tool_group, tool, operation, mode}, as tool_rules stores it. The
-# input is {agent, connection, host, tool, operations, people}; operations and
-# people are not read yet. The decision is {verdict, reason, rules, version}:
-# rules are the rules that gave the verdict, the deciding one first.
+# input is {agent, connection, host, tool, operations, people, rules};
+# operations and people are not read yet. The decision is
+# {verdict, reason, rules}: rules are the rules that gave the verdict, the
+# deciding one first. OPA holds no rules of its own, so a decision is never
+# made from an older copy.
+#
+# A null tool asks about a call whose tool cannot be told: it gets the
+# strictest rule any tool could get, so the gate reads no rule itself to know
+# whether anything limits a request. A null host asks about a request whose
+# host cannot be told: every Connection the Agent holds decides it.
 package dam.tool_access
 
 import rego.v1
 
-tool_access := data.tool_access
+tool_access := input.rules
 
 verdict_of_mode := {
 	"allow": "allow",
@@ -54,8 +62,17 @@ held := [g.connection | some g in grants]
 
 on_host := [id |
 	some id in held
-	tool_access.connections[id].host == input.host
+	reaches(id)
 ]
+
+reaches(id) if tool_access.connections[id].host == input.host
+
+reaches(id) if {
+	input.host == null
+	is_object(tool_access.connections[id])
+}
+
+known_tool if input.tool != null
 
 named_on_host if {
 	input.connection != null
@@ -140,7 +157,13 @@ grant_rule(rows, _) := {"verdict": "deny", "scope": "unreadable", "mode": null} 
 	not has_groups(rows)
 }
 
+grant_rule(rows, _) := {"verdict": strictest([verdict_of_mode[r.mode] | some r in rows]), "scope": "any", "mode": null} if {
+	not known_tool
+	has_groups(rows)
+}
+
 grant_rule(rows, c) := object.union(base, {"verdict": strictest(array.concat([base.verdict], operation_verdicts(rows)))}) if {
+	known_tool
 	has_groups(rows)
 	base := grant_base(rows, c)
 }
@@ -154,7 +177,11 @@ subject_rule(c) := mode_rule(c) if {
 	count(grant_rows(c)) == 0
 }
 
-reason_of(rule) := sprintf("the tool %q is %s by %s", [input.tool, said[rule.verdict], whose[rule.source][rule.scope]]) if {
+asked_about := sprintf("the tool %q", [input.tool]) if known_tool
+
+else := "a call whose tool cannot be told"
+
+reason_of(rule) := sprintf("%s is %s by %s", [asked_about, said[rule.verdict], whose[rule.source][rule.scope]]) if {
 	said := {"allow": "allowed", "ask": "asked for", "deny": "blocked"}
 	whose := {
 		"grant": {
@@ -163,6 +190,7 @@ reason_of(rule) := sprintf("the tool %q is %s by %s", [input.tool, said[rule.ver
 			"read": "the Agent's rule for the read tools",
 			"other": "the Agent's rule for every other tool",
 			"unreadable": "the Agent's tool rules, which lack a group rule",
+			"any": "the strictest of the Agent's tool rules",
 		},
 		"connection": {
 			"read": "the Connection's tool mode, which allows the read tools",
@@ -191,29 +219,40 @@ deciding := [r |
 	r.verdict == verdict
 ]
 
-# Data that does not hold what the api-server read from the database: a
-# Connection the request names that the Agent holds no grant of, no grant on
-# the host at all, or a grant whose rule cannot be told. The gate asks only for a request that a grant limits, so
-# such a copy is stale, and the call is refused.
-stale if {
+# Rules that do not hold what the gate asks about: a Connection the request
+# names that the Agent holds no grant of, no grant on the host at all, or a
+# grant whose rule cannot be told. The gate asks only about a host that a
+# Connection of the Agent reaches, so such a question is refused.
+unruled if {
 	input.connection != null
 	not input.connection in held
 }
 
-stale if count(subjects) == 0
+unruled if count(subjects) == 0
 
-stale if count(ruled) != count(subjects)
+unruled if count(ruled) != count(subjects)
+
+# A question that carries no rules gets no decision at all, which the gate
+# refuses.
+carries_rules if {
+	is_object(tool_access.connections)
+	is_object(tool_access.grants)
+}
 
 decision := {
 	"verdict": "deny",
-	"reason": "the policy's data holds no grant of this Agent that limits this request",
+	"reason": "the rules sent with the question hold no grant of this Agent that limits this request",
 	"rules": [],
-	"version": tool_access.version,
-} if stale
+} if {
+	carries_rules
+	unruled
+}
 
 decision := {
 	"verdict": verdict,
 	"reason": deciding[0].reason,
 	"rules": deciding,
-	"version": tool_access.version,
-} if not stale
+} if {
+	carries_rules
+	not unruled
+}

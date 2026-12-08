@@ -252,14 +252,6 @@ export function serviceHarness(opts: {
         else grantScopes.set(grantKey(c, a), { scope, derivedKey });
         return true;
       },
-      listGrantedConnections: async (agentId) =>
-        [...rows.values()]
-          .filter((c) => grants.has(grantKey(c.id, agentId)))
-          .map((connection) => ({
-            connection,
-            toolAccess:
-              grantAccess.get(grantKey(connection.id, agentId)) ?? null,
-          })),
       listAgentGrants: async (agentId) =>
         [...rows.keys()]
           .filter((c) => grants.has(grantKey(c, agentId)))

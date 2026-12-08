@@ -1,14 +1,12 @@
 import { z } from "zod";
 import type { OpaClient } from "./opa-client.js";
 
-export const TOOL_ACCESS_DATA_PATH = "tool_access";
 export const TOOL_ACCESS_DECISION_PATH = "dam/tool_access/decision";
 
 const decisionSchema = z.object({
   verdict: z.enum(["allow", "ask", "deny"]),
   reason: z.string(),
   rules: z.array(z.looseObject({ connection: z.string() })),
-  version: z.number(),
 });
 
 type Decision =
@@ -17,19 +15,15 @@ type Decision =
       readonly verdict: "allow" | "ask" | "deny";
       readonly reason: string;
       readonly connections: readonly string[];
-      readonly version: number;
     }
   | { readonly kind: "undecided"; readonly reason: string };
 
-/* UNIT_BOUNDARY_DESCRIPTION: asks the OPA sidecar's tool-access policy for the decision on one tool call, and fails closed. A sidecar that cannot be reached, an answer that is not a decision (no data at all gives none), and a decision made from a data version older than the last change this process made are each undecided, which the gate refuses. The version required is read before the question is sent. An answer from missing or old data, or a deny that names no rule, as the policy gives on data that does not hold the Agent's grant, also asks the sync to refill the sidecar. */
-export function createOpaToolDecisions(deps: {
-  opa: OpaClient;
-  requiredVersion: () => number;
-  refill: () => void;
-}): { decide(query: object): Promise<Decision> } {
+/* UNIT_BOUNDARY_DESCRIPTION: asks the OPA sidecar's tool-access policy for the decision on one tool call, and fails closed. A sidecar that cannot be reached and an answer that is not a decision (a question without rules gives none) are each undecided, which the gate refuses. */
+export function createOpaToolDecisions(deps: { opa: OpaClient }): {
+  decide(query: object): Promise<Decision>;
+} {
   return {
     async decide(query) {
-      const required = deps.requiredVersion();
       let answer: unknown;
       try {
         answer = await deps.opa.evaluate(TOOL_ACCESS_DECISION_PATH, query);
@@ -40,28 +34,17 @@ export function createOpaToolDecisions(deps: {
         };
       }
       const parsed = decisionSchema.safeParse(answer);
-      if (!parsed.success) {
-        deps.refill();
+      if (!parsed.success)
         return {
           kind: "undecided",
           reason: "the tool-access policy gave no decision",
         };
-      }
       const decision = parsed.data;
-      if (decision.version < required) {
-        deps.refill();
-        return {
-          kind: "undecided",
-          reason: `the tool-access policy decided from data version ${decision.version}, older than ${required}`,
-        };
-      }
-      if (decision.rules.length === 0) deps.refill();
       return {
         kind: "decided",
         verdict: decision.verdict,
         reason: decision.reason,
         connections: decision.rules.map((rule) => rule.connection),
-        version: decision.version,
       };
     },
   };

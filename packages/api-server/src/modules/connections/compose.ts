@@ -17,7 +17,6 @@ import { getLogger } from "../../core/logger.js";
 import { createKbShareResolver } from "../kb-shares/index.js";
 import {
   createConnectionsRepository,
-  type ConnectionsRepository,
   listDerivedKeys,
   listConnectionsByTemplate,
   listOwnersWithChildConnections,
@@ -47,18 +46,16 @@ import {
   type ConnectionTemplateRegistry,
 } from "./domain/connection-template.js";
 import {
-  heldToolAccess,
-  toolAccessFor,
+  connectionsReaching,
   type LimitingConnection,
   type McpToolLister,
-  type ToolAccessLimit,
 } from "./domain/tool-access.js";
 import { buildCatalog, type OperatorCredentials } from "./domain/catalog.js";
 import {
+  heldConnectionsOf,
   toolAccessDataOf,
   type ToolAccessData,
 } from "./domain/tool-access-data.js";
-import { Subject } from "rxjs";
 import {
   createConnectionsService,
   REMOVED_PROVIDER_TEMPLATE_IDS,
@@ -122,8 +119,6 @@ export interface ConnectionsBootCompose {
   refreshLoop: OAuthRefreshLoop;
   accountLabelBackfill: AccountLabelBackfill;
   providerModelCatalog: ProviderModelCatalog;
-  /* UNIT_BOUNDARY_DESCRIPTION: emits after every write of a Connections service that can change what the tool-access policy decides: a tool rule, a grant, a Connection's host or tool list, or a removed Connection. */
-  toolAccessChanges: Subject<void>;
 }
 
 export interface ComposeConnectionsAtBootOpts {
@@ -186,7 +181,6 @@ export function composeConnectionsAtBoot(
     s3CredentialProbe,
     providerKeyProbe,
     mcpToolLister: createMcpToolLister(),
-    toolAccessChanges: new Subject<void>(),
     refreshLoop,
     accountLabelBackfill,
     providerModelCatalog: createProviderModelCatalog({
@@ -336,71 +330,30 @@ export function createProviderEgressScopes(db: Db): {
   };
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: answers the egress gate which grant limits the tool calls of a request of an Agent to a host, and the rule of each tool. Any MCP Connection with a Secret can limit its own MCP host, so it reads the Agent's granted Connections with each grant's tool access once for each request, with no cache, and the owner's change holds from the next request. The one read answers every host the check looks up, and whether the Agent holds a limiting grant on any host, for a request whose real host the gateway did not say.
+// UNIT_BOUNDARY_DESCRIPTION: what the egress gate's tool-access step needs of one Agent, from one read of the database for each request, with no cache, so an owner's change holds from the next request: which of the Agent's Connections reach a host (any MCP Connection with a Secret reaches its own MCP host), whether it holds a Connection, and its tool rules in the shape the tool-access policy reads. It tells no rule's meaning; the policy does.
 export function createToolAccessConnections(
   db: Db,
   templates: Pick<ConnectionTemplateRegistry, "get">,
 ): {
   forAgent(agentId: string): Promise<{
-    limiting(request: {
-      host: string;
-      connectionId: string | null;
-    }): ToolAccessLimit | null;
-    held(): LimitingConnection | null;
+    reaching(host: string | null): LimitingConnection[];
     granted(connectionId: string): boolean;
+    rules: ToolAccessData;
   }>;
 } {
   const repo = createConnectionsRepository(db);
   const templateOf = (templateId: string) => templates.get(templateId);
   return {
     async forAgent(agentId) {
-      const granted = await repo.listGrantedConnections(agentId);
+      const snapshot = await repo.readToolAccessSnapshot(agentId);
+      const held = heldConnectionsOf(snapshot);
       return {
-        limiting: (request) => toolAccessFor(granted, templateOf, request),
-        held: () => heldToolAccess(granted, templateOf),
+        rules: toolAccessDataOf(snapshot, templateOf),
+        reaching: (host) => connectionsReaching(held, host),
         granted: (connectionId) =>
-          granted.some((grant) => grant.connection.id === connectionId),
+          held.some((connection) => connection.id === connectionId),
       };
     },
-  };
-}
-
-// UNIT_BOUNDARY_DESCRIPTION: reads the tool-access policy's data from the database: every grant, the granted Connections with their Templates' facts, and every tool rule, in one consistent read.
-export function createToolAccessData(
-  db: Db,
-  templates: Pick<ConnectionTemplateRegistry, "get">,
-): { read(): Promise<ToolAccessData> } {
-  const repo = createConnectionsRepository(db);
-  return {
-    async read() {
-      return toolAccessDataOf(await repo.readToolAccessSnapshot(), (id) =>
-        templates.get(id),
-      );
-    },
-  };
-}
-
-function notifyingToolAccessChanges(
-  repo: ConnectionsRepository,
-  changed: () => void,
-): ConnectionsRepository {
-  const after =
-    <A extends unknown[], R>(write: (...args: A) => Promise<R>) =>
-    async (...args: A): Promise<R> => {
-      const result = await write(...args);
-      changed();
-      return result;
-    };
-  return {
-    ...repo,
-    setToolMode: after(repo.setToolMode),
-    setGrantToolAccess: after(repo.setGrantToolAccess),
-    grant: after(repo.grant),
-    revoke: after(repo.revoke),
-    revokeAllForAgent: after(repo.revokeAllForAgent),
-    delete: after(repo.delete),
-    updateContributions: after(repo.updateContributions),
-    updateToolList: after(repo.updateToolList),
   };
 }
 
@@ -454,12 +407,8 @@ export function composeConnectionsForOwner(opts: {
   mirroredChildren?: (agentId: string) => Promise<string[]>;
   connectionChildren?: (agentId: string) => Promise<string[]>;
   parentOf: (agentId: string) => Promise<string | null>;
-  toolAccessChanged: () => void;
 }): ConnectionsService & ManagedProviderConnections {
-  const repo = notifyingToolAccessChanges(
-    createConnectionsRepository(opts.db),
-    opts.toolAccessChanged,
-  );
+  const repo = createConnectionsRepository(opts.db);
   const derivedKeys = listDerivedKeys(opts.db);
   const connectionLock = createXactLock(opts.db);
 

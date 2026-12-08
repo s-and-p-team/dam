@@ -38,17 +38,19 @@ A custom MCP server with no auth has no Secret, so the gateway does not read its
 ### The policy
 
 An OPA sidecar in the api-server's pod decides each tool call, with one fixed policy the chart ships (`helm/policy/tool_access.rego`).
-The rules are data, not code: the api-server pushes the tool rule rows, a Connection's mode rows with the Connection and a grant's rows with the grant.
+The rules are data, not code: the gate sends the Agent's tool rule rows with each question, a Connection's mode rows with the Connection and a grant's rows with the grant.
 Each Connection also carries what the database does not hold: its MCP host, its Template's default mode and its read tools.
-The policy answers allow, ask or deny, with its reason, the rules that gave the verdict, and the data version it used.
-The database stays the source of truth, and still says which grants limit a request; the policy says what each tool call gets.
+The policy answers allow, ask or deny, with its reason and the rules that gave the verdict.
+The database stays the source of truth, and says which of the Agent's Connections reach a request's host.
+The policy says everything a rule means: what each tool call gets, and whether anything limits a request at all.
+The gate asks the second as the rule of a call whose tool it cannot tell, which the policy answers with the strictest rule any tool could get, so the gate reads no rule itself.
+A request with no tool call in a readable body passes without a question.
 Its table tests run in OPA itself (`mise run //helm:check:policy`).
 
-The api-server keeps the sidecar's copy in step.
-It pushes the full data on start and every 30 seconds.
-It pushes again after every write that can change a decision: a tool rule, a grant, a Connection's host or tool list, or a removed Connection.
-Each change takes a new data version, larger than every earlier one, and the gate refuses a decision from an older version.
-A sidecar that restarted empty is filled again as soon as a decision finds no data.
+The sidecar holds the policy and no rules.
+For each request the gate reads the Agent's grants and their tool rules from the database in one consistent read, and sends them with every question of that request.
+So a change of a rule holds from the next request, on every api-server replica, and a sidecar that restarted needs no filling.
+A question without rules gets no decision, which the gate refuses.
 
 Ask once asks as ask always does, until remembered answers exist.
 Operations and the people the Agent acts for are part of the policy's input, sent empty for now.
@@ -57,8 +59,8 @@ Operations and the people the Agent acts for are part of the policy's input, sen
 
 - A new grant never starts looser than its Connection's tool mode.
 - Only the Connection's owner sets a grant's tool access, and every change is written to the security log.
-- The gateway reads which grants limit a request on every request, with no cache; an access it cannot read blocks every tool.
-- A tool call the policy cannot decide is refused with a retry: the sidecar unreachable, no decision, or a decision from data older than the last change.
+- The gateway reads the Agent's grants and tool rules on every request, with no cache; an access it cannot read blocks every tool.
+- A tool call the policy cannot decide is refused with a retry: the sidecar unreachable, or no decision. This holds for an Agent whose rules allow every tool too, since only the policy says so.
 - Approve once sends exactly one call.
 
 ## Related

@@ -1,5 +1,5 @@
 # Table tests of the tool-access decision, run by `opa test` in
-# `mise run //helm:check:policy`. Each case is data and an input, and the
+# `mise run //helm:check:policy`. Each case is the rules and a call, and the
 # verdict the gate acted on before the decision moved to OPA.
 package dam.tool_access_test
 
@@ -40,7 +40,6 @@ grant_rows(read, other) := [
 # One Connection c1 on the host, with its Template's default and its mode
 # rows, granted to agent-1 with the grant's rows.
 one_connection(default_mode, connection_rules, grant_rules) := {
-	"version": 7,
 	"connections": {"c1": connection(default_mode, connection_rules)},
 	"grants": {"agent-1": [{"connection": "c1", "rules": grant_rules}]},
 }
@@ -55,7 +54,7 @@ call(tool) := {
 }
 
 decided(d, i) := result if {
-	result := tool_access.decision with data.tool_access as d with input as i
+	result := tool_access.decision with input as object.union(i, {"rules": d})
 }
 
 verdict_of(d, i) := v if {
@@ -190,7 +189,6 @@ test_another_agents_grant_does_not_apply if {
 # Three Connections granted to agent-1, c1 and c2 on the host and c3 on
 # another host, each with the grant rows given.
 three_grants(c1, c2, c3) := {
-	"version": 7,
 	"connections": {
 		"c1": connection(null, []),
 		"c2": connection(null, []),
@@ -237,9 +235,8 @@ test_a_tie_names_the_first_grant if {
 	decided(d, unnamed("w_tool")).rules[0].connection == "c1"
 }
 
-test_the_decision_carries_the_data_version_and_the_deciding_rule if {
+test_the_decision_carries_the_deciding_rule if {
 	d := decided(one_connection("needs-approval", [], []), call("w_tool"))
-	d.version == 7
 	d.verdict == "ask"
 	d.reason == "the tool \"w_tool\" is asked for by the Template's default tool mode needs-approval"
 	d.rules == [{
@@ -257,19 +254,58 @@ test_the_input_may_carry_operations_and_people if {
 	verdict_of(one_connection("read-only", [], []), i) == "deny"
 }
 
-test_a_named_connection_the_data_holds_no_grant_of_is_refused if {
+test_a_named_connection_the_rules_hold_no_grant_of_is_refused if {
 	d := decided(one_connection("allow-all", [], []), object.union(call("w_tool"), {"connection": "c9"}))
 	d.verdict == "deny"
 	d.rules == []
-	d.version == 7
 }
 
-test_an_agent_the_data_holds_no_grant_of_is_refused if {
+test_an_agent_the_rules_hold_no_grant_of_is_refused if {
 	d := decided(one_connection("allow-all", [], []), object.union(unnamed("w_tool"), {"agent": "agent-9"}))
 	d.verdict == "deny"
 	d.rules == []
 }
 
-test_no_data_decides_nothing if {
+test_a_question_without_rules_decides_nothing if {
 	not tool_access.decision with input as call("w_tool")
+}
+
+# A call whose tool cannot be told gets the strictest rule any tool could get:
+# of a grant's rows, every one of them; of a tool mode, its rule of every
+# other tool.
+unknown_tool_cases := [
+	{"default": null, "mode": [], "grant": [], "want": "allow"},
+	{"default": "read-only", "mode": [], "grant": [], "want": "deny"},
+	{"default": "read-only", "mode": mode_rows("ask_always"), "grant": [], "want": "ask"},
+	{"default": "read-only", "mode": [], "grant": grant_rows("allow", "allow"), "want": "allow"},
+	{"default": null, "mode": [], "grant": grant_rows("ask_always", "allow"), "want": "ask"},
+	{"default": null, "mode": [], "grant": array.concat(grant_rows("allow", "allow"), [row(null, "w_tool", null, "block")]), "want": "deny"},
+	{"default": null, "mode": [], "grant": array.concat(grant_rows("allow", "allow"), [row(null, "w_tool", "send", "ask_once")]), "want": "ask"},
+	{"default": null, "mode": [], "grant": [row("read", null, null, "allow")], "want": "deny"},
+]
+
+unknown_tool_failures contains [c, got] if {
+	some c in unknown_tool_cases
+	got := verdict_of(one_connection(c.default, c.mode, c.grant), call(null))
+	got != c.want
+}
+
+test_a_call_whose_tool_cannot_be_told_gets_the_strictest_rule if {
+	count(unknown_tool_failures) == 0
+}
+
+test_a_call_whose_tool_cannot_be_told_names_the_strictest_grant_first if {
+	d := three_grants(grant_rows("allow", "ask_always"), array.concat(grant_rows("allow", "allow"), [row(null, "w_tool", null, "block")]), [])
+	got := decided(d, unnamed(null))
+	got.verdict == "deny"
+	got.rules[0].connection == "c2"
+	got.reason == "a call whose tool cannot be told is blocked by the strictest of the Agent's tool rules"
+}
+
+test_a_request_whose_host_cannot_be_told_gets_every_grant_the_agent_holds if {
+	d := three_grants([], [], grant_rows("allow", "block"))
+	got := decided(d, object.union(unnamed(null), {"host": null}))
+	got.verdict == "deny"
+	[r.connection | some r in got.rules] == ["c3"]
+	verdict_of(d, unnamed(null)) == "allow"
 }

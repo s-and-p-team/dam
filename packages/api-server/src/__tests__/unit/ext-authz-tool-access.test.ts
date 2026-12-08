@@ -1,4 +1,4 @@
-// TEST_OVERVIEW: the tool access of a grant at the ext_authz gate, which the tool-access policy in the OPA sidecar decides. Most scenarios fake the sidecar at its HTTP boundary with the gate's earlier decision, which the policy's tests prove it reproduces; the last ones run the chart's policy in a real OPA, and show the gate fails closed: a sidecar it cannot reach, one with no data, or one whose data is older than the last change refuses the call with a retry and sends nothing. Each Agent's grant of an MCP Connection gives each tool one rule: allow sends the call, ask holds it as a tool-call approval, and block refuses it. The rule of a tool is its override, else the rule of the read tools for a read tool, else the rule of every other tool, which a tool the read list does not name takes too. A grant that stores no access follows its Connection's tool mode: read only allows the read tools and blocks the rest, needs approval allows the read tools and asks for the rest, and allow all limits nothing. A blocked call is answered with a JSON-RPC error the agent can read that names the Connection and says the tool is blocked for this agent, and it is never sent on, even when an egress rule allows the host. A call that asks waits as a tool-call approval that names the tool and its arguments: approve once sends it, and deny once, the end of the hold window or a channel turn nobody attends answers it with a JSON-RPC error. The same call sent again within the approval's hold window joins it, and a batch with such a call is refused, since one approval answers one call; a batch of allowed calls only passes. A new approval also names the call's target, which the Connection's Template looks up; a lookup that fails or takes more than two seconds files the approval without a name. A held call whose client goes away stops waiting and leaves the approval pending. Each approve once makes exactly one call: the held call it releases, or else the next identical call sent before the hold window ends. The access is read once on every request, and each Agent gets the rules of its own grant. A request that names no Connection gets for each tool the strictest rule among the Agent's grants on the host: block, then ask, then allow. A request that names a Connection the Agent holds no grant of is refused, so a gateway that still carries a revoked Connection's credential does not spend it,  A body the gateway did not send, or that is not one strict JSON document, is refused rather than passed, and so is a TLS request with a body that comes without its server name while the Agent holds a grant that limits tool calls.
+// TEST_OVERVIEW: the tool access of a grant at the ext_authz gate, which the tool-access policy in the OPA sidecar decides. Every scenario asks the chart's policy in a real OPA, which also tells the gate whether anything limits a request; the ones that freeze the clock wait for the policy's answers. The last ones show the gate fails closed: a sidecar it cannot reach, one with no data, or one whose data is older than the last change refuses the call with a retry and sends nothing. Each Agent's grant of an MCP Connection gives each tool one rule: allow sends the call, ask holds it as a tool-call approval, and block refuses it. The rule of a tool is its override, else the rule of the read tools for a read tool, else the rule of every other tool, which a tool the read list does not name takes too. A grant that stores no access follows its Connection's tool mode: read only allows the read tools and blocks the rest, needs approval allows the read tools and asks for the rest, and allow all limits nothing. A blocked call is answered with a JSON-RPC error the agent can read that names the Connection and says the tool is blocked for this agent, and it is never sent on, even when an egress rule allows the host. A call that asks waits as a tool-call approval that names the tool and its arguments: approve once sends it, and deny once, the end of the hold window or a channel turn nobody attends answers it with a JSON-RPC error. The same call sent again within the approval's hold window joins it, and a batch with such a call is refused, since one approval answers one call; a batch of allowed calls only passes. A new approval also names the call's target, which the Connection's Template looks up; a lookup that fails or takes more than two seconds files the approval without a name. A held call whose client goes away stops waiting and leaves the approval pending. Each approve once makes exactly one call: the held call it releases, or else the next identical call sent before the hold window ends. The access is read once on every request, and each Agent gets the rules of its own grant. A request that names no Connection gets for each tool the strictest rule among the Agent's grants on the host: block, then ask, then allow. A request that names a Connection the Agent holds no grant of is refused, so a gateway that still carries a revoked Connection's credential does not spend it,  A body the gateway did not send, or that is not one strict JSON document, is refused rather than passed, and so is a TLS request with a body that comes without its server name while the Agent holds a grant that limits tool calls.
 import {
   afterAll,
   afterEach,
@@ -18,8 +18,7 @@ import {
 } from "../../modules/approvals/services/tool-access-gate.js";
 import type { ModelCallBody } from "../../modules/approvals/services/web-search-gate.js";
 import {
-  heldToolAccess,
-  toolAccessFor,
+  connectionsReaching,
   type GrantedConnection,
 } from "../../modules/connections/domain/tool-access.js";
 import type { ToolCallLabels } from "../../modules/approvals/services/tool-call-hold.js";
@@ -29,17 +28,14 @@ import {
   noToolCallLabels,
 } from "../helpers/approvals-fakes.js";
 import {
-  fakeOpaDecisionsOf,
   opaDecisionsOf,
   startOpa,
+  steppedOpaDecisions,
   toolAccessDataOfGrants,
   type RunningOpa,
 } from "../helpers/opa.js";
 import { createOpaClient } from "../../modules/tool-policy/infrastructure/opa-client.js";
-import {
-  createOpaToolDecisions,
-  TOOL_ACCESS_DATA_PATH,
-} from "../../modules/tool-policy/infrastructure/opa-tool-decisions.js";
+import { createOpaToolDecisions } from "../../modules/tool-policy/infrastructure/opa-tool-decisions.js";
 
 const unlinkedReach = { reachOf: async () => "unlinked" as const };
 
@@ -191,19 +187,18 @@ function world(
               : (opts.otherAgents?.[agentId] ?? [])),
           ];
           return {
-            limiting: (request) => toolAccessFor(held, templateOf, request),
-            held: () => heldToolAccess(held, templateOf),
+            reaching: (host) =>
+              connectionsReaching(
+                held.map((grant) => grant.connection),
+                host,
+              ),
             granted: (connectionId) =>
               held.some((grant) => grant.connection.id === connectionId),
+            rules: toolAccessDataOfGrants({ [agentId]: held }, templateOf),
           };
         },
       },
-      decisions:
-        opts.decisions ??
-        fakeOpaDecisionsOf(
-          () => ({ ...opts.otherAgents, "agent-1": granted }),
-          templateOf,
-        ),
+      decisions: opts.decisions ?? stepped.decisions,
     }),
     toolCallLabels: opts.labels ?? noToolCallLabels,
   });
@@ -234,6 +229,16 @@ function world(
     });
   return { send, reads, ruleReads, granted, repo, bus };
 }
+
+let policy: RunningOpa;
+beforeAll(async () => {
+  policy = await startOpa();
+});
+afterAll(async () => {
+  await policy.stop();
+});
+
+const stepped = steppedOpaDecisions(() => policy);
 
 function refusalOf(
   decision: Awaited<ReturnType<ReturnType<typeof world>["send"]>>,
@@ -582,7 +587,7 @@ describe("a grant that follows a read-only Connection at the gate", () => {
 });
 
 async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 50; i++) await Promise.resolve();
+  await stepped.settled();
 }
 
 describe("a Connection that needs approval at the gate", () => {
@@ -985,6 +990,7 @@ describe("a Connection that needs approval at the gate", () => {
       },
     });
     void w.send(bodyOf(toolCall("notes_write")), named);
+    await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(1_999);
     expect(w.repo.inserts).toBe(0);
 
@@ -1259,10 +1265,9 @@ describe("the tool-access policy in a real OPA at the gate", () => {
     await opa.stop();
   });
 
-  const realDecisions = (granted: GrantedConnection[]) =>
-    opaDecisionsOf(opa, () =>
-      toolAccessDataOfGrants({ "agent-1": granted }, templateOf),
-    );
+  const withRules = (rules: object | undefined): ToolAccessDecisions => ({
+    decide: (query) => opaDecisionsOf(opa).decide({ ...query, rules } as never),
+  });
 
   function undecidedRefusal(
     decision: Awaited<ReturnType<ReturnType<typeof world>["send"]>>,
@@ -1278,10 +1283,10 @@ describe("the tool-access policy in a real OPA at the gate", () => {
     return answer;
   }
 
-  // TEST_SCENARIO: the chart's own policy decides from the rows the api-server pushes. On a read-only Connection a read tool goes on to the egress rules, a write tool is refused as blocked, and on a Connection that needs approval a write tool is held as a tool-call approval, as before the decision moved to OPA.
+  // TEST_SCENARIO: the chart's own policy decides from the rows the gate sends with each question. On a read-only Connection a read tool goes on to the egress rules, a write tool is refused as blocked, and on a Connection that needs approval a write tool is held as a tool-call approval, as before the decision moved to OPA.
   it("allows, blocks and holds as the rules say", async () => {
     const readOnly = [grantOf("conn-a")];
-    const reading = world(readOnly, { decisions: realDecisions(readOnly) });
+    const reading = world(readOnly, { decisions: opaDecisionsOf(opa) });
     expect(await reading.send(bodyOf(toolCall("notes_search")), named)).toBe(
       "allow",
     );
@@ -1295,7 +1300,7 @@ describe("the tool-access policy in a real OPA at the gate", () => {
     );
 
     const asking = [grantOf("conn-a", { mode: "needs-approval" })];
-    const held = world(asking, { decisions: realDecisions(asking) });
+    const held = world(asking, { decisions: opaDecisionsOf(opa) });
     const inflight = held.send(bodyOf(toolCall("notes_write")), named);
     await vi.waitFor(() => expect(held.repo.inserts).toBe(1));
     const row = held.repo.rows[0]!;
@@ -1316,68 +1321,100 @@ describe("the tool-access policy in a real OPA at the gate", () => {
     const { send, ruleReads } = world([grantOf("conn-a")], {
       decisions: createOpaToolDecisions({
         opa: createOpaClient({ url: closed.url, timeoutMs: 500 }),
-        requiredVersion: () => 0,
-        refill: () => {},
       }),
     });
     undecidedRefusal(await send(bodyOf(toolCall("notes_search")), named));
     expect(ruleReads).toEqual([]);
   });
 
-  // TEST_SCENARIO: a sidecar that restarted holds no data, so the policy gives no decision at all. Even a read tool is refused rather than read as allowed, and the sync is asked to refill the sidecar.
-  it("refuses a call when the sidecar holds no data, and asks for a refill", async () => {
-    const empty = await startOpa();
-    try {
-      let refills = 0;
-      const { send } = world([grantOf("conn-a")], {
-        decisions: createOpaToolDecisions({
-          opa: createOpaClient({ url: empty.url }),
-          requiredVersion: () => 0,
-          refill: () => {
-            refills += 1;
-          },
-        }),
-      });
-      undecidedRefusal(await send(bodyOf(toolCall("notes_search")), named));
-      expect(refills).toBe(1);
-    } finally {
-      await empty.stop();
-    }
-  });
-
-  // TEST_SCENARIO: the owner set the Connection to read only, and the push of the new data has not reached the sidecar yet. The sidecar's older data would allow the write, but a decision from a data version older than the last change is refused.
-  it("refuses a decision made from data older than the last change", async () => {
-    const client = createOpaClient({ url: opa.url });
-    await client.putData(TOOL_ACCESS_DATA_PATH, {
-      ...toolAccessDataOfGrants(
-        { "agent-1": [grantOf("conn-a", { mode: "allow-all" })] },
-        templateOf,
+  // TEST_SCENARIO: the owner allows every tool. The gate reads no rule itself, so it asks the policy whether anything limits the request, as a call whose tool it cannot tell, and the policy says nothing does: the call goes on. A request that calls no tool is not asked about at all.
+  it("passes a call that nothing limits on the policy's word", async () => {
+    const asked: (string | null)[] = [];
+    const real = opaDecisionsOf(opa);
+    const { send } = world([grantOf("conn-a", { mode: "allow-all" })], {
+      decisions: {
+        decide: (query) => {
+          asked.push(query.tool);
+          return real.decide(query);
+        },
+      },
+    });
+    expect(await send(bodyOf(toolCall("notes_write")), named)).toBe("allow");
+    expect(asked).toEqual([null]);
+    expect(
+      await send(
+        bodyOf({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        named,
       ),
-      version: 4,
-    });
-    const { send } = world([grantOf("conn-a", { mode: "read-only" })], {
-      decisions: createOpaToolDecisions({
-        opa: client,
-        requiredVersion: () => 5,
-        refill: () => {},
-      }),
-    });
-    undecidedRefusal(await send(bodyOf(toolCall("notes_write")), named));
+    ).toBe("allow");
+    expect(asked).toEqual([null]);
   });
 
-  // TEST_SCENARIO: the sidecar's data does not hold the grant the database shows, as when a grant was added and its push has not landed. The policy denies with no rule, and the gate refuses with the retry, not as a blocked tool the owner would go looking for.
-  it("refuses with a retry when the policy's data lacks the grant", async () => {
-    const client = createOpaClient({ url: opa.url });
-    await client.putData(TOOL_ACCESS_DATA_PATH, {
-      ...toolAccessDataOfGrants({ "agent-1": [] }, templateOf),
-      version: 1,
-    });
-    const { send } = world([grantOf("conn-a")], {
-      decisions: createOpaToolDecisions({
-        opa: client,
-        requiredVersion: () => 1,
-        refill: () => {},
+  // TEST_SCENARIO: the owner allows every tool and the sidecar is down. Whether anything limits the call is the policy's to say, so the gate cannot pass it: the call is refused with a retry, while a request that calls no tool still goes on.
+  it("refuses a call that nothing limits when the sidecar cannot be reached", async () => {
+    const closed = await startOpa();
+    await closed.stop();
+    const { send, ruleReads } = world(
+      [grantOf("conn-a", { mode: "allow-all" })],
+      {
+        decisions: createOpaToolDecisions({
+          opa: createOpaClient({ url: closed.url, timeoutMs: 500 }),
+        }),
+      },
+    );
+    undecidedRefusal(await send(bodyOf(toolCall("notes_write")), named));
+    expect(ruleReads).toEqual([]);
+    expect(
+      await send(
+        bodyOf({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        named,
+      ),
+    ).toBe("allow");
+  });
+
+  // TEST_SCENARIO: the sidecar is down and the request is not one the gate can read as tool calls: another method, a body that is not JSON, and a request of a gateway that sent no server name. Whether anything limits them is the policy's to say, so each is refused, with a plain retry, since none is known to be a JSON-RPC request, and with no claim that a Connection limits the Agent.
+  it("refuses what it cannot read with a plain retry when the sidecar cannot be reached", async () => {
+    const closed = await startOpa();
+    await closed.stop();
+    const { send, ruleReads } = world(
+      [grantOf("conn-a", { mode: "allow-all" })],
+      {
+        decisions: createOpaToolDecisions({
+          opa: createOpaClient({ url: closed.url, timeoutMs: 500 }),
+        }),
+      },
+    );
+    for (const decision of [
+      await send(bodyOf(toolCall("notes_write")), { ...named, method: "PUT" }),
+      await send(bodyOf("{ not json"), named),
+      await send(bodyOf(toolCall("notes_write")), {
+        host: "api.example.com",
+        tlsHost: null,
       }),
+    ]) {
+      const response = refusalOf(decision);
+      expect(response.status).toBe(503);
+      expect(response.headers["retry-after"]).toBe("5");
+      expect(response.body).toContain("could not decide the tool access");
+      expect(response.body).not.toContain("limits");
+    }
+    expect(ruleReads).toEqual([]);
+  });
+
+  // TEST_SCENARIO: a question reaches the policy without the Agent's rules. The policy gives no decision at all, so even a read tool is refused rather than read as allowed.
+  it("refuses a call when the question carries no rules", async () => {
+    const { send } = world([grantOf("conn-a")], {
+      decisions: withRules(undefined),
+    });
+    undecidedRefusal(await send(bodyOf(toolCall("notes_search")), named));
+  });
+
+  // TEST_SCENARIO: the rules sent with the question do not hold the grant the gate found limiting the request. The policy denies with no rule, and the gate refuses with the retry, not as a blocked tool the owner would go looking for.
+  it("refuses with a retry when the rules lack the grant", async () => {
+    const { send } = world([grantOf("conn-a")], {
+      decisions: withRules(
+        toolAccessDataOfGrants({ "agent-1": [] }, templateOf),
+      ),
     });
     undecidedRefusal(await send(bodyOf(toolCall("notes_write")), named));
   });

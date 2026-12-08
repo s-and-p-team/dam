@@ -83,14 +83,25 @@ export function refusedToolCalls(
   return jsonRpcErrors(message, input.ids, input.batch);
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the answer to a tool call whose tool access the gateway could not decide: the policy that decides it could not be reached, gave no decision, or decided from rules older than the last change. Nothing is sent, so the gate fails closed, and since the policy is filled again within seconds the text asks for a retry. It answers every request of the body, in the same shape as a refusal of a blocked tool.
+// UNIT_BOUNDARY_DESCRIPTION: the answer to a tool call whose tool access the gateway could not decide: the policy that decides it could not be reached or gave no decision. Nothing is sent, so the gate fails closed, and the text asks for a retry. It names the Connection without saying that it limits the Agent, since the policy may not have said so. It answers every request of the body, in the same shape as a refusal of a blocked tool.
 export function undecidedToolCalls(
   limit: ToolAccessLimit,
   input: { ids: readonly JsonRpcId[]; batch: boolean },
 ): ToolAccessRefusal {
   const unsent = input.batch ? " No request of this batch was sent." : "";
-  const message = `Refused by the platform's egress gateway, not by ${limit.host}: ${limits(limit)}, and the gateway could not decide this call's tool access just now, so the call was not made.${unsent} Retry in a few seconds.`;
+  const message = `Refused by the platform's egress gateway, not by ${limit.host}: the gateway could not decide this call's tool access on the Connection "${limit.connectionName}" just now, so the call was not made.${unsent} Retry in a few seconds.`;
   return jsonRpcErrors(message, input.ids, input.batch);
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: the answer to a request the gateway could not read as tool calls (another method, a missing or unreadable body, no server name) while the policy could not say whether anything limits it. It is not known to be a JSON-RPC request, so the answer is a plain retry, and it claims no limit, since none is known.
+export function undecidedRequestRefusal(
+  limit: ToolAccessLimit,
+): ToolAccessRefusal {
+  return plain(
+    503,
+    `The platform's egress gateway could not decide the tool access of this request to ${limit.host} on the Connection "${limit.connectionName}" just now, so it was not sent. Retry in a few seconds.`,
+    { "retry-after": "5" },
+  );
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: the answer to a batch that holds a call of a tool that needs approval for this agent. The gateway holds one call at a time, as one approval, so it sends no part of the batch and asks the agent to send each call in a request of its own. It answers every request of the batch, in the same shape as a refusal of a blocked tool.

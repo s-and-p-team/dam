@@ -843,7 +843,7 @@ spec:
           resources:
             {{- toYaml .Values.apiServer.resources | nindent 12 }}
         # Decides the tool access of the MCP tool calls the egress gate checks,
-        # from the tool rules the api-server pushes to it. It listens on the
+        # from the tool rules the api-server sends with each question. It listens on the
         # pod's loopback alone, so only the api-server reaches it and no
         # NetworkPolicy or mesh rule needs to admit it. It has no probe: a
         # kubelet probe comes from outside the pod, and the api-server refuses

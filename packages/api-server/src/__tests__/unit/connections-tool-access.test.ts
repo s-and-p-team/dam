@@ -11,7 +11,7 @@ import {
 import type { Connection, ToolMode } from "api-server-api";
 import { buildCatalog } from "../../modules/connections/domain/catalog.js";
 import { createConnectionTemplateRegistry } from "../../modules/connections/domain/connection-template.js";
-import { toolAccessFor } from "../../modules/connections/domain/tool-access.js";
+import { connectionsReaching } from "../../modules/connections/domain/tool-access.js";
 import { createToolCallLabels } from "../../modules/connections/services/tool-call-labels.js";
 import type { SecretStore } from "../../modules/secret-store/index.js";
 import {
@@ -358,7 +358,7 @@ describe("the tool list of an MCP Connection", () => {
     ]);
   });
 
-  // TEST_SCENARIO: the owner sets a custom MCP Connection to read only, and the Agent's grant stores no access of its own. The gate's limit on its MCP host holds the Connection, and the tool-access policy, given the stored list as the Connection's read tools, allows only the tools it marks as reading, and blocks a write tool and a tool the list does not name.
+  // TEST_SCENARIO: the owner sets a custom MCP Connection to read only, and the Agent's grant stores no access of its own. The Connection reaches its MCP host and no other, and the tool-access policy, which also tells that the Connection limits a call whose tool cannot be told, given the stored list as the Connection's read tools, allows only the tools it marks as reading, and blocks a write tool and a tool the list does not name.
   it("limits a read-only custom MCP Connection to its read tools", async () => {
     const h = harness({
       lister: fakeMcpToolLister({ ok: true, tools: NOTES_TOOLS }),
@@ -366,15 +366,16 @@ describe("the tool list of an MCP Connection", () => {
     const created = await connectCustomMcp(h);
     await h.svc.setToolMode({ id: created.id, mode: "read-only" });
     const granted = [{ connection: h.rows.get(created.id)!, toolAccess: null }];
-    const limit = toolAccessFor(granted, (id) => templates.get(id), {
-      host: "mcp.example.com",
-      connectionId: null,
-    });
-    expect(limit).toMatchObject({ connectionId: created.id });
-    const decisions = opaDecisionsOf(opa, () =>
-      toolAccessDataOfGrants({ "agent-1": granted }, (id) => templates.get(id)),
-    );
-    const verdictOf = async (tool: string) => {
+    const reaching = (host: string) =>
+      connectionsReaching(
+        granted.map((grant) => grant.connection),
+        host,
+      );
+    expect(reaching("mcp.example.com")).toMatchObject([
+      { connectionId: created.id },
+    ]);
+    const decisions = opaDecisionsOf(opa);
+    const verdictOf = async (tool: string | null) => {
       const decision = await decisions.decide({
         agent: "agent-1",
         connection: null,
@@ -382,18 +383,17 @@ describe("the tool list of an MCP Connection", () => {
         tool,
         operations: [],
         people: null,
+        rules: toolAccessDataOfGrants({ "agent-1": granted }, (id) =>
+          templates.get(id),
+        ),
       });
       return decision.kind === "decided" ? decision.verdict : decision.kind;
     };
     expect(await verdictOf("notes_search")).toBe("allow");
     expect(await verdictOf("notes_write")).toBe("deny");
     expect(await verdictOf("notes_new_tool")).toBe("deny");
-    expect(
-      toolAccessFor(granted, (id) => templates.get(id), {
-        host: "api.example.com",
-        connectionId: null,
-      }),
-    ).toBeNull();
+    expect(await verdictOf(null)).toBe("deny");
+    expect(reaching("api.example.com")).toEqual([]);
   });
 });
 

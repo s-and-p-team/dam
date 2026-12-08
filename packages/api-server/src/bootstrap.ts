@@ -452,7 +452,6 @@ import {
   listGitHubParentsGrantedTo,
   createProviderEgressScopes,
   createToolAccessConnections,
-  createToolAccessData,
   createToolCallLabels,
   listConnectionGrantAgentIds,
   listConnectionTemplateIds,
@@ -1391,15 +1390,7 @@ export async function bootstrap() {
         : {}),
     },
   });
-  const toolPolicy = composeToolPolicy({
-    opaUrl: config.opaUrl,
-    data: createToolAccessData(db, connectionsBoot.templates),
-    log: (message) => getLogger().warn(message),
-  });
-  const toolAccessChangesSub = connectionsBoot.toolAccessChanges.subscribe(
-    () => void toolPolicy.sync.changed(),
-  );
-  void toolPolicy.sync.start();
+  const toolPolicy = composeToolPolicy({ opaUrl: config.opaUrl });
   const damKeyFor = (ownerId: string) =>
     damKeyPortOf(apiKeysModule, ownerId, config.brand.name);
   const connectionsServiceFor = (ownerId: string) =>
@@ -1425,7 +1416,6 @@ export async function bootstrap() {
       providerModelCatalog: connectionsBoot.providerModelCatalog,
       damKey: damKeyFor(ownerId),
       mcpToolLister: connectionsBoot.mcpToolLister,
-      toolAccessChanged: () => connectionsBoot.toolAccessChanges.next(),
     });
   await periodicJobs
     .register("oauth-refresh", 60_000, () =>
@@ -3611,8 +3601,6 @@ export async function bootstrap() {
   void leaderLease.start();
 
   const cleanup = async (): Promise<void> => {
-    toolAccessChangesSub.unsubscribe();
-    toolPolicy.sync.stop();
     publicAgentProfileSub.unsubscribe();
     agentKeysSub.unsubscribe();
     attachFirstProviderSub.unsubscribe();

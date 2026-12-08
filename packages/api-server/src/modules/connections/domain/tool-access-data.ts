@@ -17,7 +17,7 @@ export interface ScopedToolRule {
   readonly mode: ToolRuleMode;
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: every grant of the install, the granted Connections and every tool rule, as one consistent read of the database saw them. Grants are in the order the read gave them. */
+/* UNIT_BOUNDARY_DESCRIPTION: the grants of one Agent, the Connections they grant and the tool rules of both, as one consistent read of the database saw them. Grants are in the order the read gave them. */
 export interface ToolAccessSnapshot {
   readonly connections: readonly Connection[];
   readonly grants: readonly {
@@ -46,10 +46,21 @@ export interface ToolAccessDataGrant {
   readonly rules: readonly ToolAccessDataRule[];
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the data the tool-access policy decides from, in the shape `helm/policy/tool_access.rego` reads under `data.tool_access`, without its version. The rows of a Connection's tool mode sit on the Connection and the rows of a grant on the grant, so the policy finds them without scanning every rule of the install. */
+/* UNIT_BOUNDARY_DESCRIPTION: the data the tool-access policy decides from, in the shape `helm/policy/tool_access.rego` reads as `input.rules`. The rows of a Connection's tool mode sit on the Connection and the rows of a grant on the grant, so the policy finds them without scanning every rule. */
 export interface ToolAccessData {
   readonly connections: Readonly<Record<string, ToolAccessDataConnection>>;
   readonly grants: Readonly<Record<string, readonly ToolAccessDataGrant[]>>;
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the Connections the Agent holds as one read of the database saw them, in the order of the grants. A grant whose Connection the read did not give is left out. */
+export function heldConnectionsOf(snapshot: ToolAccessSnapshot): Connection[] {
+  const connections = new Map(
+    snapshot.connections.map((connection) => [connection.id, connection]),
+  );
+  return snapshot.grants.flatMap((grant) => {
+    const connection = connections.get(grant.connectionId);
+    return connection ? [connection] : [];
+  });
 }
 
 function dataRuleOf(rule: ScopedToolRule): ToolAccessDataRule {
