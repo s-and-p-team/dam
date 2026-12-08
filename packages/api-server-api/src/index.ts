@@ -310,6 +310,7 @@ export {
 } from "./modules/agent-policy/schemas.js";
 export type {
   AgentPolicy,
+  AgentPolicyForConnection,
   AgentPolicyRule,
   AgentPolicyRuleInput,
   AgentPolicySaveInput,

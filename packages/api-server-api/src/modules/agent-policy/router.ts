@@ -8,6 +8,7 @@ import {
 } from "../../auth-procedures.js";
 import { t } from "../../trpc.js";
 import {
+  agentPolicyForConnectionInputSchema,
   agentPolicyGetInputSchema,
   agentPolicySaveInputSchema,
 } from "./schemas.js";
@@ -22,6 +23,17 @@ export const agentPolicyRouter = t.router({
       if (!(await ctx.agents.isOwned(input.agentId)))
         throw new TRPCError({ code: "NOT_FOUND" });
       return ctx.agentPolicy.get(input);
+    }),
+
+  /* UNIT_BOUNDARY_DESCRIPTION: the rules of an Agent's policy that decide its calls on one of its Connections, for its tool access, read-only. Whoever may view the Agent may read them; nothing here changes a rule. */
+  forConnection: readBoundAgentProcedure
+    .input(agentPolicyForConnectionInputSchema)
+    .use(agentPermission("view", (input) => agentTarget(input.agentId)))
+    .query(async ({ ctx, input }) => {
+      checkAgentBinding(ctx, input.agentId);
+      if (!(await ctx.agents.isOwned(input.agentId)))
+        throw new TRPCError({ code: "NOT_FOUND" });
+      return ctx.agentPolicy.forConnection(input);
     }),
 
   /* UNIT_BOUNDARY_DESCRIPTION: saves the text of an Agent's policy as a new version. Only who holds the Agent's `policy` permission, its owner, may; the rules split from it are never written here. */

@@ -67,7 +67,7 @@ export interface ShownSentence {
   readonly roleSets: readonly (readonly string[])[];
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the rules of one row by sentence, each distinct sentence of each policy once, in the order they first come, merging the rules that share it, such as an operation's rule and the Agent's rule split from the same sentence. */
+/* UNIT_BOUNDARY_DESCRIPTION: the rules of one row by sentence, each distinct sentence of each policy once, the Agent's own policy's above the company's, each in the order they first come, merging the rules that share it, such as an operation's rule and the Agent's rule split from the same sentence. */
 export function sentencesOf(
   rules: readonly ShownCompanyRule[],
 ): readonly ShownSentence[] {
@@ -76,7 +76,11 @@ export function sentencesOf(
     const key = `${rule.policy ?? "company"}\n${rule.text}`;
     byText.set(key, [...(byText.get(key) ?? []), rule]);
   }
-  return [...byText.values()].map((same) => ({
+  const agentFirst = [...byText.values()].sort(
+    (a, b) =>
+      Number(a[0]!.policy !== "agent") - Number(b[0]!.policy !== "agent"),
+  );
+  return agentFirst.map((same) => ({
     text: same[0]!.text,
     ...(same[0]!.kind ? { kind: same[0]!.kind } : {}),
     ...(same[0]!.policy ? { policy: same[0]!.policy } : {}),
@@ -230,7 +234,20 @@ export function inEffectLine(
     : `In effect: ${then} by ${by}`;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the company security policy's rules on one row of an Agent's tool access, read-only, each distinct sentence once: a lock, who the rule leaves the call to, the policy's sentence, quoted, and that it can't be changed here, with no control. The Agent's own rule beside it stays the owner's to change; the company rule still limits the call to the people it names, and only the policy's text changes it.
+/* UNIT_BOUNDARY_DESCRIPTION: the accessible name of a lock that shows policy rules: "Set by the company security policy", "Set by this agent's policy", or both where rules of both show. */
+export function policyLockLabel(
+  rules: readonly Pick<ShownCompanyRule, "policy">[],
+): string {
+  const agent = rules.some((rule) => rule.policy === "agent");
+  const company = rules.some((rule) => rule.policy !== "agent");
+  if (agent && company)
+    return "Set by this agent's policy and the company security policy";
+  return agent
+    ? "Set by this agent's policy"
+    : "Set by the company security policy";
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: the policy rules on one row of an Agent's tool access, read-only, each distinct sentence once, the Agent's own policy's above the company's: a lock, who the rule leaves the call to, the policy's sentence, quoted, and that it can't be changed here, with no control. The Agent's own rule beside it stays the owner's to change; the company rule still limits the call to the people it names, and only the policy's text changes it.
 export function CompanyRuleNotes({
   rules,
   testId,
@@ -250,7 +267,7 @@ export function CompanyRuleNotes({
           <Locked
             size={12}
             className="mt-0.5 shrink-0"
-            aria-label="Set by the company security policy"
+            aria-label={policyLockLabel([sentence])}
           />
           <span className="break-words">
             <span className="font-medium text-foreground">
@@ -264,7 +281,7 @@ export function CompanyRuleNotes({
   );
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: on a tool or an operation a company rule covers, the company rule as a small lock only, named "Set by the company security policy". Its tooltip, on hover and on focus, gives each distinct sentence of the covering rules once ("Company policy · only testers · “<sentence>”"), then where the row's own rule comes from (`sourceLine`), then, in bold, what is in effect, the company rules and the row's own rule taken together, with what decides that rule (see `inEffectLine`); the description's words show only here, never on the row. `testId` is the lock's; the tooltip's text takes `<testId>-tooltip`.
+// UNIT_BOUNDARY_DESCRIPTION: on a tool or an operation a policy rule covers and matters on, the rules as a small lock only, named "Set by the company security policy", "Set by this agent's policy" or both (see `policyLockLabel`). Its tooltip, on hover and on focus, gives each distinct sentence of the rules once, the Agent's own policy's first ("Agent policy · only testers · “<sentence>”", then "Company policy · developers or testers may · “<sentence>”"), then where the row's own rule comes from (`sourceLine`), then, in bold, what is in effect, the company rules and the row's own rule taken together, with what decides that rule (see `inEffectLine`); the description's words show only here, never on the row. `testId` is the lock's; the tooltip's text takes `<testId>-tooltip`.
 export function CompanyRuleIcon({
   rules,
   rule,
@@ -279,7 +296,7 @@ export function CompanyRuleIcon({
   if (rules.length === 0) return null;
   return (
     <HintTooltip
-      label="Set by the company security policy"
+      label={policyLockLabel(rules)}
       data-testid={testId}
       className="rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
       content={

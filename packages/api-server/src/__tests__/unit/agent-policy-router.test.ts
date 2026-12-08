@@ -32,7 +32,14 @@ function setup() {
     const ctx = {
       user,
       agents: { isOwned: async () => role !== null },
-      agentPolicy: createAgentPolicyForUser({ repo })({
+      agentPolicy: createAgentPolicyForUser({
+        repo,
+        forConnection: async () => ({
+          version: null,
+          agentWide: [],
+          tools: [],
+        }),
+      })({
         sub: user.sub,
         email: user.email ?? null,
       }),

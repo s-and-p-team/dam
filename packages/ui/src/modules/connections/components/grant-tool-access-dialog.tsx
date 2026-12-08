@@ -14,8 +14,12 @@ import {
 } from "@/components/modal";
 import { Callout } from "@/components/ui/callout";
 
+import { useAgentPolicyRulesForConnection } from "../../agent-policy/api/agent-rules.js";
 import { useCompanyRulesForAgent } from "../../company-policy/api/agent-rules.js";
-import { CompanyRuleNotes } from "../../company-policy/components/company-rule-note.js";
+import {
+  CompanyRuleNotes,
+  type ShownCompanyRule,
+} from "../../company-policy/components/company-rule-note.js";
 import {
   useRefreshConnectionTools,
   useResetToolAnswer,
@@ -53,7 +57,7 @@ interface Props {
 const NO_ANSWERS: readonly GrantToolAnswer[] = [];
 const NO_ORIGINS: readonly GrantToolOrigin[] = [];
 
-// UNIT_BOUNDARY_DESCRIPTION: the dialog where the owner sets what one Agent may do with the tools of one MCP connection: a rule for the tools that read and one for the tools that post or change, each the default for its tools without their own rule, and a tool that differs from its group as an exception. Each rule is Allow, Ask always, Ask once or Block; a rule a person set says who changed it and when, and may reset to the description's rule, and Default on a tool or an operation removes its own rule (see the group); an Ask once rule shows its remembered answer, who gave it and when, with Ask again, which forgets the answer at once, apart from Save. A tool the server adds later follows the second group. At the top, the Agent's description, read-only, for reference, and the company security policy's rules of the whole Agent; a tool or an operation a company rule covers shows a lock with the rule in its tooltip, beside the Agent's own rule, which stays the owner's to change. Save changes this Agent's grant only, never another Agent's, and forgets the answer of every rule whose mode it changes.
+// UNIT_BOUNDARY_DESCRIPTION: the dialog where the owner sets what one Agent may do with the tools of one MCP connection: a rule for the tools that read and one for the tools that post or change, each the default for its tools without their own rule, and a tool that differs from its group as an exception. Each rule is Allow, Ask always, Ask once or Block; a rule a person set says who changed it and when, and may reset to the description's rule, and Default on a tool or an operation removes its own rule (see the group); an Ask once rule shows its remembered answer, who gave it and when, with Ask again, which forgets the answer at once, apart from Save. A tool the server adds later follows the second group. At the top, the Agent's description, read-only, for reference, and the rules of the whole Agent of its own policy ("Agent policy · only testers · “…”") above the company security policy's; a tool or an operation a rule of either policy covers, where it matters, shows a lock with the rules in its tooltip, the Agent's policy's first, beside the Agent's own rule, which stays the owner's to change. Save changes this Agent's grant only, never another Agent's, and forgets the answer of every rule whose mode it changes.
 export function GrantToolAccessDialog({
   agent,
   connection,
@@ -87,6 +91,20 @@ export function GrantToolAccessDialog({
     "Couldn't forget the answer. Please try again.",
   );
   const companyRules = useCompanyRulesForAgent(agent.id, connection.id).data;
+  const agentRules = useAgentPolicyRulesForConnection(
+    agent.id,
+    connection.id,
+  ).data;
+  const ofAgent = <T extends ShownCompanyRule>(rules: readonly T[] = []) =>
+    rules.map((rule) => ({ ...rule, policy: "agent" as const }));
+  const agentWide: readonly ShownCompanyRule[] = [
+    ...ofAgent(agentRules?.agentWide),
+    ...(companyRules?.agentWide ?? []),
+  ];
+  const toolRules = [
+    ...ofAgent(agentRules?.tools),
+    ...(companyRules?.tools ?? []),
+  ];
   const refresh = useRefreshConnectionTools();
   const toolAccess = refresh.data ?? connection.toolAccess;
   const tools = toolAccess?.tools ?? null;
@@ -124,16 +142,20 @@ export function GrantToolAccessDialog({
         {agent.description?.trim() && (
           <AgentDescription description={agent.description.trim()} />
         )}
-        {companyRules && companyRules.agentWide.length > 0 && (
+        {agentWide.length > 0 && (
           <div
-            className="rounded-lg border border-border px-3 py-2.5"
+            className="flex flex-col gap-1 rounded-lg border border-border px-3 py-2.5"
             data-testid="grant-tool-access-company"
           >
             <p className="mb-1 text-sm font-semibold text-foreground">
               Every tool of this agent
             </p>
             <CompanyRuleNotes
-              rules={companyRules.agentWide}
+              rules={ofAgent(agentRules?.agentWide)}
+              testId="grant-tool-access-agent-policy-rules"
+            />
+            <CompanyRuleNotes
+              rules={companyRules?.agentWide ?? []}
               testId="grant-tool-access-company-rules"
             />
           </div>
@@ -145,8 +167,8 @@ export function GrantToolAccessDialog({
           operations={operations}
           onChange={setDraft}
           remembered={remembered}
-          company={companyRules?.tools}
-          agentWide={companyRules?.agentWide}
+          company={toolRules}
+          agentWide={agentWide}
           origins={shownOrigins}
         />
         <ToolRuleGroup
@@ -156,8 +178,8 @@ export function GrantToolAccessDialog({
           operations={operations}
           onChange={setDraft}
           remembered={remembered}
-          company={companyRules?.tools}
-          agentWide={companyRules?.agentWide}
+          company={toolRules}
+          agentWide={agentWide}
           origins={shownOrigins}
           defaultOpen
         />

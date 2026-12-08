@@ -15,6 +15,7 @@ vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 const world = vi.hoisted(() => ({
   rules: undefined as CompanyRulesForAgent | undefined,
+  agentRules: undefined as CompanyRulesForAgent | undefined,
 }));
 
 vi.mock("@/components/ui/tooltip", () => ({
@@ -51,6 +52,9 @@ vi.mock("../../auth.js", () => ({
 }));
 vi.mock("../../modules/company-policy/api/agent-rules.js", () => ({
   useCompanyRulesForAgent: () => ({ data: world.rules }),
+}));
+vi.mock("../../modules/agent-policy/api/agent-rules.js", () => ({
+  useAgentPolicyRulesForConnection: () => ({ data: world.agentRules }),
 }));
 vi.mock("../../modules/connections/api/mutations.js", () => ({
   useSetGrantToolAccess: () => ({
@@ -170,6 +174,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   world.rules = undefined;
+  world.agentRules = undefined;
 });
 
 const RULE_ONLY: CompanyRulesForAgent = { ...RULES, agentWide: [] };
@@ -686,5 +691,115 @@ describe("company grants in the Tool access dialog", () => {
     ).toBe(
       "In effect: a developer, allowed by the company security policy; a tester, asked every time by this agent's description",
     );
+  });
+});
+
+describe("agent policy rules in the Tool access dialog", () => {
+  const TESTERS_ONLY = {
+    text: "This agent is used by testers only.",
+    kind: "restrict" as const,
+    roles: ["tester"],
+  };
+  const ONLY_TESTERS_CLOSE = {
+    tool: "issue_write",
+    operation: "close",
+    text: "Only testers close an issue from this agent.",
+    kind: "restrict" as const,
+    roles: ["tester"],
+  };
+
+  // TEST_SCENARIO: the Agent's policy reserves the Agent for testers, and the company reserves it too: the box at the top lists the Agent's policy's line above the company's, each read-only with its own lock, and every row's tooltip names the Agent's policy first.
+  it("lists the agent policy's rules above the company's", () => {
+    world.agentRules = { version: 2, agentWide: [TESTERS_ONLY], tools: [] };
+    world.rules = { ...RULES, tools: [] };
+    open();
+    const box = byTestId("grant-tool-access-company")!;
+    const mine = byTestId("grant-tool-access-agent-policy-rules-0")!;
+    const company = byTestId("grant-tool-access-company-rules-0")!;
+    expect(mine.textContent).toBe(
+      "Agent policy · only testers · “This agent is used by testers only.” · can't be changed here",
+    );
+    expect(
+      mine.compareDocumentPosition(company) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(mine.querySelector("svg")!.getAttribute("aria-label")).toBe(
+      "Set by this agent's policy",
+    );
+    expect(box.querySelector('[role="radiogroup"]')).toBeNull();
+    const lock = byTestId("tool-rule-add_issue_comment-company")!;
+    expect(lock.getAttribute("aria-label")).toBe(
+      "Set by this agent's policy and the company security policy",
+    );
+    expect(
+      [...byTestId("tool-rule-add_issue_comment-company-tooltip")!.children]
+        .slice(0, 2)
+        .map((line) => line.textContent),
+    ).toEqual([
+      "Agent policy · only testers · “This agent is used by testers only.”",
+      "Company policy · only testers · “The QA sign-off agent is used by testers only.”",
+    ]);
+  });
+
+  // TEST_SCENARIO: the Agent's policy reserves closing for testers: the close row shows the lock, named for the Agent's policy, whose tooltip quotes the rule, read-only, and says a tester gets the row's own rule; rows it does not name show nothing of it.
+  it("shows an agent policy rule on the rows it covers, read-only", () => {
+    world.agentRules = {
+      version: 2,
+      agentWide: [],
+      tools: [ONLY_TESTERS_CLOSE],
+    };
+    open();
+    const close = "tool-operation-issue_write-close";
+    expect(byTestId(`${close}-company`)!.getAttribute("aria-label")).toBe(
+      "Set by this agent's policy",
+    );
+    expect(tooltipOf(`${close}-company`)).toBe(
+      "Agent policy · only testers · “Only testers close an issue from this agent.”Your settingIn effect: a tester, allowed by your setting",
+    );
+    expect(byTestId("tool-operation-issue_write-label-company")).toBeNull();
+    expect(byTestId("grant-tool-access-company")).toBeNull();
+  });
+
+  // TEST_SCENARIO: the description blocks labelling, and the Agent's policy grants it to developers: the In effect line names the Agent's policy as what opens the row, and the description's block for anyone else.
+  it("names an agent policy grant that opens a row", () => {
+    world.agentRules = {
+      version: 2,
+      agentWide: [],
+      tools: [
+        {
+          tool: "issue_write",
+          operation: "label",
+          text: "Developers may label issues from this agent.",
+          kind: "grant" as const,
+          roles: ["developer"],
+        },
+      ],
+    };
+    open({ ...ACCESS, operations: { issue_write: { label: "block" } } }, [
+      {
+        rule: { tool: "issue_write", operation: "label" },
+        origin: "description",
+        reason: "It never relabels issues.",
+        setBy: "sentry",
+        setAt: "2026-12-07T10:00:00.000Z",
+      },
+    ]);
+    expect(tooltipOf("tool-operation-issue_write-label-company")).toBe(
+      "Agent policy · developers may · “Developers may label issues from this agent.”Agent description · “It never relabels issues.”In effect: a developer, allowed by this agent's policy; anyone else, blocked by this agent's description",
+    );
+  });
+
+  // TEST_SCENARIO: on a row a policy decides, every mode stays choosable: a grant's outcome is Allow, which no mode is looser than, and a restrict refuses only people the row's own rule never reaches; a person's stricter choice stands over a grant.
+  it("keeps every mode of a policy's row choosable", () => {
+    world.agentRules = {
+      version: 2,
+      agentWide: [],
+      tools: [ONLY_TESTERS_CLOSE],
+    };
+    open();
+    const items = byTestId(
+      "tool-operation-issue_write-close-rule",
+    )!.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+    expect(items.length).toBe(5);
+    expect([...items].filter((item) => item.disabled)).toEqual([]);
   });
 });
