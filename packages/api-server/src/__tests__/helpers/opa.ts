@@ -277,12 +277,13 @@ const VERDICT_OF_RULE = {
 } as const satisfies Record<ToolRule, "allow" | "ask" | "deny">;
 const STRICTNESS = { allow: 0, ask: 1, deny: 2 } as const;
 
-/* UNIT_BOUNDARY_DESCRIPTION: the decision the gate made in TypeScript before the policy moved to OPA, in the policy's answer shape: for each tool call (its tool and its operations), the strictest rule among the grants that decide the request (the named grant on the host, else every grant there), with the first grant that gives it as the deciding rule. An operation with a rule of its own takes it, any other follows its tool's rule, and the unknown operation the stricter of its tool's rule and the rule of every other tool; a call of no operation is decided as the whole tool, at least as strict as each rule of its operations. An Ask once rule follows its remembered answer; the deciding rule names the Ask once rules without an answer the call read (remember), the answer it followed, and the operation that decided it. A named Connection the Agent holds no grant of, or no grant on the host, is the policy's deny with no rule. The policy's own table tests and a comparison with a real OPA over every combination prove the two agree, so the gate tests can use it with no I/O. */
+/* UNIT_BOUNDARY_DESCRIPTION: the decision the gate made in TypeScript before the policy moved to OPA, in the policy's answer shape: for each tool call (its tool and its operations), the strictest rule among the grants that decide the request (the named grant on the host, else every grant there), with the first grant that gives it as the deciding rule. An operation with a rule of its own takes it, any other follows its tool's rule, and the unknown operation the stricter of its tool's rule and the rule of every other tool; a call of no operation is decided as the whole tool, at least as strict as each rule of its operations. An Ask once rule follows its remembered answer; the deciding rule names the Ask once rules without an answer the call read (remember), the answer it followed, and the operation that decided it. Where `opening` names a grant of a policy that opens an operation, the operation is allowed, unless a rule a person set of it or of its tool is stricter, which then decides (see the policy's grants). A named Connection the Agent holds no grant of, or no grant on the host, is the policy's deny with no rule. The policy's own table tests and a comparison with a real OPA over every combination prove the two agree, so the gate tests can use it with no I/O. */
 export function previousToolAccessDecision(
   byAgent: Readonly<Record<string, readonly AnsweredGrant[]>>,
   templateOf: (templateId: string) => ToolAccessTemplate | null | undefined,
   input: ToolAccessQuery,
   version: number,
+  opening: (operation: string | null) => OpeningGrant | null = () => null,
 ): {
   verdict: "allow" | "ask" | "deny";
   reason: string;
@@ -295,6 +296,7 @@ export function previousToolAccessDecision(
       answered_by: string;
       answered_at: string;
     };
+    granted?: OpeningGrant;
   }[];
   version: number;
 } {
@@ -351,6 +353,58 @@ export function previousToolAccessDecision(
       decidedBy: readonly ToolAnswerRule[];
       read: readonly ToolAnswerRule[];
       operation?: string;
+      granted?: OpeningGrant;
+    };
+    const ownerSet = (scope: ToolAnswerRule) =>
+      own &&
+      !("group" in scope) &&
+      (grant.origins?.find((o) => sameAnswerRule(o.rule, scope))?.origin ??
+        "user") !== "description";
+    const ownerScopes = (operation: string | null): ToolAnswerRule[] => {
+      const toolOwn: ToolAnswerRule[] = Object.hasOwn(
+        access.overrides,
+        input.tool,
+      )
+        ? [{ tool: input.tool }]
+        : [];
+      const scopes: ToolAnswerRule[] =
+        operation === null
+          ? [...toolOwn, ...opScopes]
+          : operation !== UNKNOWN_OPERATION && Object.hasOwn(opRules, operation)
+            ? [{ tool: input.tool, operation }]
+            : toolOwn;
+      return scopes.filter(ownerSet);
+    };
+    const policied = (ruled: Ruled, operation: string | null): Ruled => {
+      const opener = opening(operation);
+      if (!opener || ruled.verdict === "allow") return ruled;
+      const owners = ownerScopes(operation);
+      const top = owners
+        .map(verdictAt)
+        .reduce<"allow" | "ask" | "deny">(
+          (a, b) => (STRICTNESS[b] > STRICTNESS[a] ? b : a),
+          "allow",
+        );
+      if (top === "allow")
+        return {
+          verdict: "allow",
+          decidedBy: [],
+          read: [],
+          ...(ruled.operation !== undefined
+            ? { operation: ruled.operation }
+            : {}),
+          granted: opener,
+        };
+      if (top === ruled.verdict) return ruled;
+      const deciding = owners.find((scope) => verdictAt(scope) === top)!;
+      return {
+        verdict: top,
+        decidedBy: [deciding],
+        read: [deciding],
+        ...(ruled.operation !== undefined
+          ? { operation: ruled.operation }
+          : {}),
+      };
     };
     const ruledOf = (): Ruled[] => {
       if (input.operations.length === 0) {
@@ -359,7 +413,9 @@ export function previousToolAccessDecision(
             ? [toolScope]
             : [{ group: "read" }, { group: "write" }];
         const read = [...base, ...opScopes];
-        return [{ verdict: strictest(read), decidedBy: read, read }];
+        return [
+          policied({ verdict: strictest(read), decidedBy: read, read }, null),
+        ];
       }
       return input.operations.map((operation) => {
         const read: ToolAnswerRule[] =
@@ -368,7 +424,10 @@ export function previousToolAccessDecision(
             : Object.hasOwn(opRules, operation)
               ? [{ tool: input.tool, operation }]
               : [toolScope];
-        return { verdict: strictest(read), decidedBy: read, read, operation };
+        return policied(
+          { verdict: strictest(read), decidedBy: read, read, operation },
+          operation,
+        );
       });
     };
     const ruled = ruledOf();
@@ -393,6 +452,7 @@ export function previousToolAccessDecision(
     return {
       connection,
       verdict,
+      ...(deciding.granted ? { granted: deciding.granted } : {}),
       ...(own && deciding.operation ? { operation: deciding.operation } : {}),
       ...(own ? { remember } : {}),
       ...(followed
@@ -416,33 +476,110 @@ export function previousToolAccessDecision(
   };
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the company security policy's rules a test holds, in the shape the policy's data takes them, and the Agents with Sentry on, the only ones they decide. */
-export interface TestCompanyRules {
-  readonly rules: readonly {
-    readonly id: string;
-    readonly text: string;
-    readonly operations: readonly {
-      readonly host: string;
-      readonly tool: string;
-      readonly operation: string | null;
-    }[];
-    readonly agents: readonly string[];
-    readonly roles: readonly string[];
+/* UNIT_BOUNDARY_DESCRIPTION: one rule of a policy a test holds, in the shape the policy's data takes it: a grant or a restrict (a restrict where no kind is given), its sentence, the operations it covers, empty for every one, and the realm roles it names. */
+export interface TestPolicyRule {
+  readonly id: string;
+  readonly kind?: "grant" | "restrict";
+  readonly text: string;
+  readonly operations: readonly {
+    readonly host: string;
+    readonly tool: string;
+    readonly operation: string | null;
   }[];
+  readonly roles: readonly string[];
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the company security policy's rules a test holds, each with the Agents it covers (empty for every one), the agent policy rules of each Agent, and the Agents with Sentry on, the only ones the policies decide. */
+export interface TestCompanyRules {
+  readonly rules: readonly (TestPolicyRule & {
+    readonly agents: readonly string[];
+  })[];
+  readonly agentPolicies?: Readonly<Record<string, readonly TestPolicyRule[]>>;
   readonly sentryAgents: readonly string[];
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the company rules as the policy's data carries them beside the tool rules. */
+/* UNIT_BOUNDARY_DESCRIPTION: the policies' rules as the policy's data carries them beside the tool rules. */
 export function companyDataOf(company: TestCompanyRules) {
   return {
     company: { version: 1, rules: company.rules },
+    agent_policies: Object.fromEntries(
+      Object.entries(company.agentPolicies ?? {}).map(([agent, rules]) => [
+        agent,
+        { version: 1, rules },
+      ]),
+    ),
     sentry_agents: Object.fromEntries(
       company.sentryAgents.map((id) => [id, true] as const),
     ),
   };
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the company rules applied on top of a decision of the tool rules, in TypeScript, as the policy applies them: on an Agent with Sentry on, a rule covers a call whose Agent it names (or every Agent) and one of whose operations it names (the whole tool covers a call of no operation and every operation; one operation also covers the unknown operation), and every person the Agent acts for must hold one of its roles, nobody at all meeting none. A tool rule's deny and a stale copy stay as they are; an allow or an ask a covering rule is not met for becomes a deny that names the first rule and person, on the deciding grant. */
+/* UNIT_BOUNDARY_DESCRIPTION: a grant of a policy that opens an operation of a call, as the decision names it. */
+export interface OpeningGrant {
+  readonly policy: "company" | "agent";
+  readonly rule: string;
+  readonly text: string;
+  readonly roles: readonly string[];
+}
+
+type PolicyRule = TestPolicyRule & { readonly policy: "company" | "agent" };
+
+function policyRulesOf(
+  company: TestCompanyRules,
+  input: ToolAccessQuery,
+): PolicyRule[] {
+  if (!company.sentryAgents.includes(input.agent)) return [];
+  return [
+    ...company.rules
+      .filter(
+        (rule) => rule.agents.length === 0 || rule.agents.includes(input.agent),
+      )
+      .map((rule) => ({ ...rule, policy: "company" as const })),
+    ...(company.agentPolicies?.[input.agent] ?? []).map((rule) => ({
+      ...rule,
+      policy: "agent" as const,
+    })),
+  ];
+}
+
+const namesTool = (
+  o: TestPolicyRule["operations"][number],
+  input: ToolAccessQuery,
+) => o.host.toLowerCase() === input.host.toLowerCase() && o.tool === input.tool;
+
+/* UNIT_BOUNDARY_DESCRIPTION: the grants of the policies, in TypeScript, as the policy applies them: on an Agent with Sentry on, the first grant, the company's before the Agent's own, that covers an operation of the call (exactly, or as the whole tool or every operation; a grant of one operation never covers the unknown operation) and whose roles every person the Agent acts for holds, nobody at all holding none. */
+export function policyOpening(
+  company: TestCompanyRules,
+  input: ToolAccessQuery,
+): (operation: string | null) => OpeningGrant | null {
+  const people = input.people ?? [];
+  const grants = policyRulesOf(company, input).filter(
+    (rule) => rule.kind === "grant",
+  );
+  return (operation) => {
+    if (people.length === 0) return null;
+    const grant = grants.find(
+      (rule) =>
+        (rule.operations.length === 0 ||
+          rule.operations.some(
+            (o) =>
+              namesTool(o, input) &&
+              (o.operation === null || o.operation === operation),
+          )) &&
+        people.every((p) => rule.roles.some((r) => p.roles.includes(r))),
+    );
+    return grant
+      ? {
+          policy: grant.policy,
+          rule: grant.id,
+          text: grant.text,
+          roles: grant.roles,
+        }
+      : null;
+  };
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the restricts of the policies applied on top of a decision of the tool rules with the grants applied, in TypeScript, as the policy applies them: on an Agent with Sentry on, a restrict covers a call whose Agent it covers and one of whose operations it names (the whole tool covers a call of no operation and every operation; one operation also covers the unknown operation), and every person the Agent acts for must hold one of its roles, nobody at all meeting none. A tool rule's deny and a stale copy stay as they are; an allow or an ask a covering restrict is not met for becomes a deny that names the first restrict, the company's before the Agent's own, and person, on the deciding grant, under `company` or `agent_policy`. */
 export function withCompanyRules(
   decision: ReturnType<typeof previousToolAccessDecision>,
   company: TestCompanyRules,
@@ -450,24 +587,23 @@ export function withCompanyRules(
 ): ReturnType<typeof previousToolAccessDecision> & {
   rules: {
     company?: { text: string; person: string | null; roles: string[] };
+    agent_policy?: { text: string; person: string | null; roles: string[] };
   }[];
 } {
   if (decision.verdict === "deny" || decision.rules.length === 0)
     return decision;
-  if (!company.sentryAgents.includes(input.agent)) return decision;
   const ops: (string | null)[] =
     input.operations.length > 0 ? [...input.operations] : [null];
   const people = input.people ?? [];
-  for (const rule of company.rules) {
-    if (rule.agents.length > 0 && !rule.agents.includes(input.agent)) continue;
+  for (const rule of policyRulesOf(company, input)) {
+    if (rule.kind === "grant") continue;
     const covered =
       rule.operations.length === 0
         ? ops
         : ops.filter((op) =>
             rule.operations.some(
               (o) =>
-                o.host.toLowerCase() === input.host.toLowerCase() &&
-                o.tool === input.tool &&
+                namesTool(o, input) &&
                 (o.operation === null ||
                   o.operation === op ||
                   op === UNKNOWN_OPERATION),
@@ -485,13 +621,17 @@ export function withCompanyRules(
     const op = covered[0];
     return {
       verdict: "deny",
-      reason: "company",
+      reason: rule.policy,
       rules: [
         {
           connection: decision.rules[0]!.connection,
           ...(op !== null && op !== undefined ? { operation: op } : {}),
           remember: [],
-          company: { text: rule.text, person, roles: [...rule.roles] },
+          [rule.policy === "company" ? "company" : "agent_policy"]: {
+            text: rule.text,
+            person,
+            roles: [...rule.roles],
+          },
         },
       ],
       version: decision.version,
@@ -500,7 +640,28 @@ export function withCompanyRules(
   return decision;
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: an OPA client faked at its HTTP boundary: it answers the tool-access decision from the grants the test holds at that moment, with the gate's earlier TypeScript decision, and resolves without I/O, so tests that step the gate a microtask at a time keep their timing. */
+/* UNIT_BOUNDARY_DESCRIPTION: the decision of both policies, in TypeScript: the tool rules with the policies' grants applied per operation (see `policyOpening`), then their restricts (see `withCompanyRules`). */
+export function withPolicies(
+  byAgent: Readonly<Record<string, readonly AnsweredGrant[]>>,
+  templateOf: (templateId: string) => ToolAccessTemplate | null | undefined,
+  input: ToolAccessQuery,
+  version: number,
+  company: TestCompanyRules,
+): ReturnType<typeof withCompanyRules> {
+  return withCompanyRules(
+    previousToolAccessDecision(
+      byAgent,
+      templateOf,
+      input,
+      version,
+      policyOpening(company, input),
+    ),
+    company,
+    input,
+  );
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: an OPA client faked at its HTTP boundary: it answers the tool-access decision from the grants the test holds at that moment, with the gate's earlier TypeScript decision and, where the test holds policies, their grants and restricts, and resolves without I/O, so tests that step the gate a microtask at a time keep their timing. */
 export function fakeOpaClient(
   grantsOf: () => Readonly<Record<string, readonly AnsweredGrant[]>>,
   templateOf: (templateId: string) => ToolAccessTemplate | null | undefined,
@@ -509,15 +670,10 @@ export function fakeOpaClient(
   return {
     async putData() {},
     async evaluate(_path, input) {
-      const decided = previousToolAccessDecision(
-        grantsOf(),
-        templateOf,
-        input as ToolAccessQuery,
-        0,
-      );
+      const query = input as ToolAccessQuery;
       return companyOf
-        ? withCompanyRules(decided, companyOf(), input as ToolAccessQuery)
-        : decided;
+        ? withPolicies(grantsOf(), templateOf, query, 0, companyOf())
+        : previousToolAccessDecision(grantsOf(), templateOf, query, 0);
     },
   };
 }

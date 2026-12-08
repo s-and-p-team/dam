@@ -7,6 +7,7 @@ import {
   CompanyRuleIcon,
   ownRuleLabel,
   type RuleSource,
+  rulesThatMatter,
   type ShownCompanyRule,
   WhyRuleIcon,
 } from "../../company-policy/components/company-rule-note.js";
@@ -40,7 +41,7 @@ interface Props {
   operationsOpen?: boolean;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: one tool in the tool access dialog with its Allow, Ask always, Ask once or Block control. Its fifth choice, "Default (<its group's rule>)", is selected while the tool has no rule of its own, and choosing it removes the tool's own rule, so it follows its group's Default. Under the control, a rule a person set shows who changed it and when, and the remembered answer of its own Ask once rule. A rule a person set where the description has a rule of its own has "Reset to the description". Where a company rule covers the tool and the tool is not blocked anyway (a company rule changes nothing on a blocked row), a lock beside the control gives the company rule and what is in effect in its tooltip, and the control is named "Your rule for <tool>". A tool with its own rule that the tool list does not name is marked as such. A tool that does several things through its arguments expands into its operations, each with its own control, mark, Reset and remembered answer.
+// UNIT_BOUNDARY_DESCRIPTION: one tool in the tool access dialog with its Allow, Ask always, Ask once or Block control. Its fifth choice, "Default (<its group's rule>)", is selected while the tool has no rule of its own, and choosing it removes the tool's own rule, so it follows its group's Default. Under the control, a rule a person set shows who changed it and when, and the remembered answer of its own Ask once rule. A rule a person set where the description has a rule of its own has "Reset to the description". Where a policy rule covers the tool and matters there (see `rulesThatMatter`: a restrict changes nothing on a blocked row, and a grant opens only a row no person set), a lock beside the control gives the policy's rules and what is in effect in its tooltip, and the control is named "Your rule for <tool>". A tool with its own rule that the tool list does not name is marked as such. A tool that does several things through its arguments expands into its operations, each with its own control, mark, Reset and remembered answer.
 export function ToolRuleRow({
   name,
   listed,
@@ -65,7 +66,8 @@ export function ToolRuleRow({
   operationCompany = () => [],
   operationsOpen = false,
 }: Props) {
-  const covered = company.length > 0 && rule !== "block";
+  const shown = rulesThatMatter(company, rule, source);
+  const covered = shown.length > 0;
   return (
     <li
       className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-1.5"
@@ -100,7 +102,7 @@ export function ToolRuleRow({
         )}
         {covered && (
           <CompanyRuleIcon
-            rules={company}
+            rules={shown}
             rule={rule}
             source={source}
             testId={`tool-rule-${name}-company`}

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// TEST_OVERVIEW: the company security policy's rules in an Agent's Tool access dialog, read-only. A rule of the whole Agent shows once at the top, with a lock, who it leaves the call to ("Company policy · only testers"), the policy's sentence quoted and "can't be changed here". On a tool or an operation a company rule covers, a rule of the whole Agent included, the row shows only a small lock named "Set by the company security policy", whose tooltip gives the rule ("Company policy · only testers · “<sentence>”") and what is in effect, the company rule and the owner's own rule taken together; the owner's control beside it is named "Your rule for <tool>" or "Your rule for <tool> <operation>" and stays editable in every direction. A row no company rule covers keeps its control's name "<tool>" or "<tool> <operation>" and shows no lock. An Agent no company rule covers shows nothing extra. A company rule changes nothing on a row that is blocked anyway, by any source, so such a row shows no lock and keeps its plain name; the draft counts.
+// TEST_OVERVIEW: the company security policy's rules in an Agent's Tool access dialog, read-only. A rule of the whole Agent shows once at the top, with a lock, who it leaves the call to ("Company policy · only testers"), the policy's sentence quoted and "can't be changed here". On a tool or an operation a company rule covers, a rule of the whole Agent included, the row shows only a small lock named "Set by the company security policy", whose tooltip gives the rule ("Company policy · only testers · “<sentence>”") and what is in effect, the company rule and the owner's own rule taken together; the owner's control beside it is named "Your rule for <tool>" or "Your rule for <tool> <operation>" and stays editable in every direction. A row no company rule covers keeps its control's name "<tool>" or "<tool> <operation>" and shows no lock. An Agent no company rule covers shows nothing extra. A company restrict changes nothing on a row that is blocked anyway, by any source, so such a row shows no lock and keeps its plain name; the draft counts. A company grant ("Company policy · developers or testers may") shows only where it opens a row, one that its own rule does not allow and no person set: its In effect line names the grant that opens it, then what anyone else gets.
 import type {
   CompanyRulesForAgent,
   ConnectionView,
@@ -106,6 +106,7 @@ const RULES: CompanyRulesForAgent = {
   agentWide: [
     {
       text: "The QA sign-off agent is used by testers only.",
+      kind: "restrict" as const,
       roles: ["tester"],
     },
   ],
@@ -114,12 +115,14 @@ const RULES: CompanyRulesForAgent = {
       tool: "issue_write",
       operation: "close",
       text: "Only testers may close issues.",
+      kind: "restrict" as const,
       roles: ["tester"],
     },
     {
       tool: "add_issue_comment",
       operation: null,
       text: "Developers and testers may comment on issues.",
+      kind: "restrict" as const,
       roles: ["developer", "tester"],
     },
   ],
@@ -308,11 +311,17 @@ describe("company rules in the Tool access dialog", () => {
     world.rules = {
       version: 3,
       agentWide: [
-        { text, roles: ["tester"] },
-        { text, roles: ["tester", "tester"] },
+        { text, kind: "restrict", roles: ["tester"] },
+        { text, kind: "restrict", roles: ["tester", "tester"] },
       ],
       tools: [
-        { tool: "issue_write", operation: "close", text, roles: ["tester"] },
+        {
+          tool: "issue_write",
+          operation: "close",
+          text,
+          kind: "restrict" as const,
+          roles: ["tester"],
+        },
       ],
     };
     open();
@@ -339,12 +348,14 @@ describe("company rules in the Tool access dialog", () => {
           tool: "add_issue_comment",
           operation: null,
           text: "Developers and testers may comment on issues.",
+          kind: "restrict" as const,
           roles: ["developer", "tester", "developer"],
         },
         {
           tool: "add_issue_comment",
           operation: null,
           text: "Only testers may comment on release issues.",
+          kind: "restrict" as const,
           roles: ["tester"],
         },
       ],
@@ -369,6 +380,7 @@ describe("what the In effect line names", () => {
     tool,
     operation,
     text: "Only testers may do this.",
+    kind: "restrict" as const,
     roles: ["tester"],
   });
 
@@ -379,6 +391,7 @@ describe("what the In effect line names", () => {
       agentWide: [
         {
           text: "The QA sign-off agent is used by testers only.",
+          kind: "restrict" as const,
           roles: ["tester"],
         },
       ],
@@ -387,12 +400,14 @@ describe("what the In effect line names", () => {
           tool: "issue_write",
           operation: "label",
           text: "Developers and testers may relabel issues.",
+          kind: "restrict" as const,
           roles: ["developer", "tester"],
         },
         {
           tool: "issue_write",
           operation: "close",
           text: "Only testers may close issues.",
+          kind: "restrict" as const,
           roles: ["tester"],
         },
       ],
@@ -469,6 +484,7 @@ describe("what the In effect line names", () => {
         tool: "issue_write",
         operation: "label",
         text: "Developers and testers may relabel issues.",
+        kind: "restrict" as const,
         roles: ["developer", "tester"],
       },
     ]);
@@ -489,6 +505,7 @@ describe("what the In effect line names", () => {
         tool: "add_issue_comment",
         operation: null,
         text: "Developers and testers may comment on issues.",
+        kind: "restrict" as const,
         roles: ["developer", "tester"],
       },
     ]);
@@ -590,5 +607,84 @@ describe("why a row has its rule", () => {
       "tool-operation-issue_write-reopen-why",
     ])
       expect(byTestId(id)).toBeNull();
+  });
+});
+
+describe("company grants in the Tool access dialog", () => {
+  const LABEL_GRANT = {
+    tool: "issue_write",
+    operation: "label",
+    text: "Developers and testers may label issues.",
+    kind: "grant" as const,
+    roles: ["developer", "tester"],
+  };
+  const described = (operation: string, reason: string): GrantToolOrigin => ({
+    rule: { tool: "issue_write", operation },
+    origin: "description",
+    reason,
+    setBy: "sentry",
+    setAt: "2026-12-07T10:00:00.000Z",
+  });
+  const blockedLabel: GrantToolAccess = {
+    ...ACCESS,
+    operations: { issue_write: { label: "block" } },
+  };
+
+  // TEST_SCENARIO: qa-signoff's description blocks labelling, and the company grants it to developers and testers: the row shows the lock, the grant's line names whom it opens to, and the In effect line names the grant that opens it, then everyone else's description block.
+  it("names a grant that opens a row the description blocks", () => {
+    world.rules = { version: 5, agentWide: [], tools: [LABEL_GRANT] };
+    open(blockedLabel, [described("label", "It never relabels issues.")]);
+    const label = "tool-operation-issue_write-label";
+    expect(byTestId(`${label}-company`)).not.toBeNull();
+    expect(byTestId(`${label}-why`)).toBeNull();
+    expect(tooltipOf(`${label}-company`)).toBe(
+      "Company policy · developers or testers may · “Developers and testers may label issues.”Agent description · “It never relabels issues.”In effect: a developer or tester, allowed by the company security policy; anyone else, blocked by this agent's description",
+    );
+    expect(radiogroupNamed("Your rule for issue_write label")).not.toBeNull();
+  });
+
+  // TEST_SCENARIO: the owner blocks labelling themselves: a grant never loosens a person's setting, so it changes nothing and the row shows the owner's own explanation, not the grant.
+  it("leaves out a grant where the owner's setting decides", () => {
+    world.rules = { version: 5, agentWide: [], tools: [LABEL_GRANT] };
+    open(blockedLabel);
+    const label = "tool-operation-issue_write-label";
+    expect(byTestId(`${label}-company`)).toBeNull();
+    expect(tooltipOf(`${label}-why`)).toContain(
+      "In effect: blocked by your setting",
+    );
+  });
+
+  // TEST_SCENARIO: a row the description already allows gains nothing from a grant, so no lock shows for it.
+  it("leaves out a grant on a row that is allowed anyway", () => {
+    world.rules = { version: 5, agentWide: [], tools: [LABEL_GRANT] };
+    open(ACCESS, []);
+    expect(byTestId("tool-operation-issue_write-label-company")).toBeNull();
+  });
+
+  // TEST_SCENARIO: a grant to developers and a restrict to developers or testers on the same row the description asks about: a developer is allowed by the grant, and a tester asked by the description.
+  it("names who a grant opens a row to and who the restricts leave to its rule", () => {
+    world.rules = {
+      version: 5,
+      agentWide: [],
+      tools: [
+        { ...LABEL_GRANT, roles: ["developer"] },
+        {
+          tool: "issue_write",
+          operation: null,
+          text: "Only developers and testers write issues.",
+          kind: "restrict" as const,
+          roles: ["developer", "tester"],
+        },
+      ],
+    };
+    open({ ...ACCESS, operations: { issue_write: { label: "ask" } } }, [
+      described("label", "Asks before it relabels."),
+    ]);
+    expect(
+      byTestId("tool-operation-issue_write-label-company-tooltip")!
+        .lastElementChild!.textContent,
+    ).toBe(
+      "In effect: a developer, allowed by the company security policy; a tester, asked every time by this agent's description",
+    );
   });
 });

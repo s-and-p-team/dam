@@ -336,7 +336,18 @@ export function ToolRuleGroup({
                     (o) => o.name === operation,
                   )?.exception ?? false,
                   overrideOf(access, name) !== undefined
-                    ? { kind: "tool", tool: name }
+                    ? {
+                        kind: "tool",
+                        tool: name,
+                        setting:
+                          ruleSourceOf(
+                            origins,
+                            access,
+                            { tool: name },
+                            true,
+                            followsGroup,
+                          ).kind === "setting",
+                      }
                     : followsGroup,
                 )
               }

@@ -167,29 +167,28 @@ The gate sends each call's operations in the policy's input, and asks once for e
 An Operator writes the **company security policy** once, in plain language, on the Operator page, which an install with Sentry shows.
 Each save replaces the text and counts up its version, and the policy needs no Agent or gateway restart.
 Sentry reads each new version through the Sentry API (`GET /internal/sentry/company-policy`) and splits it into **company rules** about who may do what.
-A company rule is data: the policy's sentence, the operations it covers (a tool of an MCP host, and one of its operations or every one) or the Agents it covers, either empty for every one, and the realm roles any one of which a person must hold.
+A company rule is data: the policy's sentence, its kind, the operations it covers (a tool of an MCP host, and one of its operations or every one) or the Agents it covers, either empty for every one, and the realm roles it names.
+A rule is a **grant**, which opens what it covers to a person who holds one of its roles ("Developers and testers may label issues."), or a **restrict**, which refuses it to a person who holds none of them ("Only testers close an issue."); Sentry decides the kind from the sentence, and every write names it.
+A rule stored before rules had a kind restricts, which is what it meant then.
 Sentry writes the rules of one version with `PUT /internal/sentry/company-rules`, with the version, and the write replaces every company rule, so a new version's rules replace the old version's.
 A write for a version the policy no longer holds is refused as stale, so Sentry splits the newer one; until it writes, the earlier version's rules still decide, and the Operator page says so.
 The endpoint takes only rules about who may do what: rules about which data may go where are Sentry's own and never reach the database.
 The Operator page lists the rules under the text, read-only.
 The rules are read-only everywhere: no API of the app writes one, and the only way to change them is the policy's text.
 An Agent's tool access dialog shows the company rules that cover it, read-only, beside the Agent's own rules.
-Those of the whole Agent show at the top, with a lock, who they leave the call to, the sentence quoted and that they can't be changed there.
-A company rule is mentioned on a row only where it matters, where the row's own mode (its rule, its Default or its tool's rule, the draft's included) would let a call through: a blocked row shows no lock and no company line, and its control keeps its plain name.
+Those of the whole Agent show at the top, with a lock, who they leave the call to ("Company policy · only testers") or open it to ("Company policy · developers or testers may"), the sentence quoted and that they can't be changed there.
+A company rule is mentioned on a row only where it matters, judged on the row's own mode (its rule, its Default or its tool's rule, the draft's included): a restrict where a call could get through, by that mode or by a grant that opens the row; a grant where it opens the row, which that mode does not allow and no person set, also by the tool's rule an operation follows.
+A row no rule matters on shows no lock and no company line, and its control keeps its plain name.
 A tool or an operation a company rule covers, one of the whole Agent included, and that is not blocked shows only a lock beside its control; its tooltip quotes each distinct sentence of the covering rules once, then a line for where the row's own rule comes from, "Agent description · “<its words>”" or "Your setting · last changed Dec 7, 3:27 PM" (or "<email>'s setting"), then, in bold, what is in effect, the two taken together, with what decides the row's own rule: the description, a person's setting, the group's Default, or, for an operation, its tool's rule.
 Examples are "In effect: a developer or tester, asked every time by your setting" and "In effect: a tester, allowed by the default for tools that post or change"; the description's words show only in the source line of a tooltip, never on the row.
+Where a grant opens the row, the line names it first, with the people it opens the row to, narrowed to those every restrict leaves the call to, then whom the row's own rule still decides, such as "In effect: a developer or tester, allowed by the company security policy; anyone else, blocked by this agent's description".
 A row with a rule of its own, from the description or set by a person, and no company rule that matters shows the same small lock, named "Why this rule" so a screen reader tells it from the company's, whose tooltip has the same source line and the bold "In effect" line, such as "Agent description · “It never relabels issues and never changes what an issue says.”" over "In effect: blocked by this agent's description"; every row with an explanation shows one lock, never two, and a row that follows its Default shows neither.
 The owner's control on such a row is named "Your rule for" the tool or operation, so a screen reader tells it from the company's.
 The owner's rule on a covered tool or operation stays the owner's to change: the owner can make it stricter than the company rule, in any direction among the stricter modes, and back, such as Allow, then Ask always, then Ask once, then Allow, and every save is taken.
-The check is against the company rule, not against the rule before: no owner rule loosens a company rule, because a company rule is a condition on the person's realm roles, not a mode, and the strictest verdict wins across sources.
+The check is against the company rule, not against the rule before: no owner rule loosens a company rule, because a restrict is a condition on the person's realm roles, not a mode, and applies after every other source, and a grant never loosens a rule a person set.
 A company rule changes only with the policy's text.
 
-The company rules decide only Agents with Sentry on, and for them every grant on an MCP host is asked about, an allow-all one included.
-Every person the Agent acts for must hold one of the roles of every company rule that covers the call, and nobody at all holds none.
-A rule of one operation also covers the unknown operation of its tool, which could be that operation.
-A company rule never allows: an allow, an ask or a remembered allow of the tool rules that a covering rule is not met for becomes a deny, and a tool rule's own deny keeps its reason.
-The refusal quotes the policy's sentence and names the person, such as `the company security policy says: "Only testers may close issues." and alice does not hold tester`, or says nobody signed in is behind the call, and says only an Operator changes the policy.
-The rules go to the policy's data with the tool rules, under `company`, with the Agents that have Sentry on under `sentry_agents`; a write of the rules or a change of an Agent's Sentry switch pushes a new data version.
+How the company rules decide a call, with the agent policy's, is under [How the policies decide](#how-the-policies-decide).
 
 ### The agent policy
 
@@ -206,6 +205,30 @@ An agent policy names no other Agent, so a rule has no Agents of its own.
 The endpoint takes only rules about who may do what of the Agent's own MCP Connections: a data rule, a rule without a kind or a role, and an operation on a host none of the Agent's MCP Connections serves, or one the tool does not read there, are refused.
 Until Sentry writes a new version's rules, the earlier version's still decide, and the Agent's settings say so.
 The rules are stored beside the company rules, and like them are read-only everywhere: no API, CLI or screen of the app writes one, and the only way to change them is the policy's text.
+
+### How the policies decide
+
+The company rules and the agent policy rules decide only Agents with Sentry on, and for them every grant on an MCP host is asked about, an allow-all one included.
+The policy decides each operation of a call in this order, and the strictest outcome over the call's operations decides the call, as for the tool rules alone:
+
+1. The base: the tool rules, as above: the operation's own rule, else its tool's, else its group's Default (or the Connection's tool mode, for a grant with no access of its own), with Ask always, Ask once and remembered answers.
+2. Every grant, from the company policy and the agent policy, that covers the operation opens it, as allowed, when every person the Agent acts for holds one of its roles.
+3. A rule a person set, of the operation or of the tool it follows, that is stricter than the result still stands: a grant opens only what the description, a Default or a tool mode gave, never what a person chose.
+4. Every restrict, from either policy, that covers the call refuses it when any person the Agent acts for holds none of its roles.
+
+So a restrict always beats a grant: a company restrict binds every Agent, an agent policy's grant never loosens it, and an agent policy's restrict narrows even the company's grants for its Agent.
+Nobody at all behind the call gets no grant and is refused by every restrict that covers it.
+A grant covers the operation it names, or every operation of the tool it names whole, or every call of the Agent where it names no operation; a grant of one operation never opens the unknown operation, which could be another one.
+A restrict of one operation also covers the unknown operation of its tool, which could be that operation.
+A grant with no access of its own, which follows the Connection's tool mode, is opened only when every operation of the call is.
+An operation a grant opens is allowed outright, so it is not asked about and no remembered answer applies to it; an ask the result keeps asks as before.
+
+A tool rule's own deny keeps its reason.
+An allow, an ask or a remembered allow that a restrict refuses becomes a deny, the company's restrict named before the Agent's own.
+A refusal by a company restrict quotes the policy's sentence and names the person, such as `the company security policy says: "Only testers may close issues." and alice does not hold tester`, or says nobody signed in is behind the call, and says only an Operator changes the policy.
+A refusal by an agent policy's restrict quotes it the same way, as `the agent's policy says: "Only testers label issues from this agent." and alice does not hold tester`, and says only the agent's owner changes it, in the agent's General settings.
+The decision of a call a grant opened names the grant, its policy and its sentence.
+The rules go to the policy's data with the tool rules: the company's under `company`, each Agent's own under `agent_policies`, and the Agents that have Sentry on under `sentry_agents`; a write of either policy's rules, a deleted Agent's policy, or a change of an Agent's Sentry switch pushes a new data version.
 
 ### The data check
 
@@ -251,7 +274,7 @@ The token keeps a call from naming a Session it was not given: nobody can guess 
 It does not separate the Sessions of one Agent from each other.
 They share the Agent's machine, so a process there can read the tokens of all its Sessions, and can ask the Agent's harness route for the token of any reference it knows.
 So this attributes calls correctly for an Agent that behaves, and it is not a boundary between Sessions of one Agent.
-The company security policy's rules read the people.
+The rules of the company security policy and of the agent policy read the people.
 
 ## Guarantees
 

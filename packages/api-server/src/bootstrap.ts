@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { composeLoginTestimonialsModule } from "./modules/login-testimonials/index.js";
 import { composeCompanyPolicyModule } from "./modules/company-policy/index.js";
 import { composeAgentPolicyModule } from "./modules/agent-policy/index.js";
+import { agentPoliciesDataOf } from "./modules/agent-policy/domain/agent-policies-data.js";
 import { companyRulesDataOf } from "./modules/company-policy/domain/company-rules-data.js";
 import { sweepTestimonialPhotos } from "./modules/login-testimonials/infrastructure/testimonial-photos.js";
 import {
@@ -1443,9 +1444,10 @@ export async function bootstrap() {
     opaUrl: config.opaUrl,
     data: {
       read: async () => {
-        const [tools, rules, sentryAgents] = await Promise.all([
+        const [tools, rules, agentRules, sentryAgents] = await Promise.all([
           toolAccessData.read(),
           companyPolicy.readRules(),
+          agentPolicy.readAllRules(),
           sentryAgentsNow(),
         ]);
         return {
@@ -1454,6 +1456,7 @@ export async function bootstrap() {
             rules,
             sentryAgents.map((agent) => agent.id),
           ),
+          ...agentPoliciesDataOf(agentRules),
         };
       },
     },

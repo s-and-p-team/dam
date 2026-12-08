@@ -70,7 +70,7 @@ export interface ToolRuleSource {
   readonly by: string | null;
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: a rule of the company security policy that refused a call: its sentence, the person the Agent acts for who does not meet it, or null when nobody is behind the call, and the roles any one of which they would need. */
+/* UNIT_BOUNDARY_DESCRIPTION: a restrict of the company security policy, or of the Agent's own policy, that refused a call: its sentence, the person the Agent acts for who does not meet it, or null when nobody is behind the call, and the roles any one of which they would need. */
 export interface CompanyRuleRefusal {
   readonly text: string;
   readonly person: string | null;
@@ -89,6 +89,7 @@ export type ToolAccessDecision =
       readonly answer?: RememberedToolAnswer;
       readonly setFrom?: ToolRuleSource;
       readonly company?: CompanyRuleRefusal;
+      readonly agentPolicy?: CompanyRuleRefusal;
       readonly version: number;
     }
   | { readonly kind: "undecided"; readonly reason: string };
@@ -205,6 +206,7 @@ function ruleOfDecision(
   readonly operation?: string;
   readonly setFrom?: ToolRuleSource;
   readonly company?: CompanyRuleRefusal;
+  readonly agentPolicy?: CompanyRuleRefusal;
 } {
   if (decision.kind === "undecided")
     return {
@@ -234,6 +236,7 @@ function ruleOfDecision(
       : {}),
     ...(decision.setFrom ? { setFrom: decision.setFrom } : {}),
     ...(decision.company ? { company: decision.company } : {}),
+    ...(decision.agentPolicy ? { agentPolicy: decision.agentPolicy } : {}),
   };
 }
 
@@ -560,6 +563,9 @@ export function createToolAccessGate(deps: {
               ...(firstBlocked.company
                 ? { company: firstBlocked.company }
                 : {}),
+              ...(firstBlocked.agentPolicy
+                ? { agentPolicy: firstBlocked.agentPolicy }
+                : {}),
             },
           ),
           {
@@ -567,6 +573,7 @@ export function createToolAccessGate(deps: {
             why: firstBlocked.reason,
             ...(firstBlocked.answer ? { remembered: true } : {}),
             ...(firstBlocked.company ? { source: "company" } : {}),
+            ...(firstBlocked.agentPolicy ? { source: "agent-policy" } : {}),
           },
         );
       }

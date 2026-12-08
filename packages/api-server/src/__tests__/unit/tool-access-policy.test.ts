@@ -1,4 +1,4 @@
-// TEST_OVERVIEW: the tool-access policy that the chart ships for the OPA sidecar gives every tool call the verdict the gate gave in TypeScript before the decision moved to OPA, so no Agent gains or loses a tool, and follows the remembered answers of Ask once rules as the gate tests' fake does. The api-server pushes the tool rules as rows, with each Connection's MCP host, its Template's default tool mode and its read tools, and the policy decides from them: for every tool mode of the Connection or none, a Template with its own read list or none, every grant access (each read rule, each rule of every other tool, and no override or each rule for one tool, Ask always and Ask once among them) or none, with no remembered answer, an allow or a deny for every Ask once rule, or a mix, a read tool, a write tool and a tool the list does not name, and for a host with two granted Connections, whether the request names one, the other, or neither. A tool that does several things through its arguments is decided per operation: for every rule of the tool or none, every rule of one operation or none (Ask once with and without answers among them), a second operation blocked or not, the tool as a read tool or not, and calls of no operation, one operation, an operation with no rule, two operations and the unknown operation. A tool a Template defines in its own operations is decided the same way, with the operations its Connection reads from each call. The verdict, which grant and which operation decided it, the Ask once rules it would remember and the answer it followed are the same. The company security policy's rules are applied on top as the TypeScript fake applies them, for the operation calls under every set of company rules (an operation rule, a whole-tool rule, an Agent rule, a rule of another host or Agent, none) and the people one tester, one developer, both, nobody and an empty list, on an Agent with Sentry on or off: the verdict, the deciding rule's operation, the sentence and the person named are the same.
+// TEST_OVERVIEW: the tool-access policy that the chart ships for the OPA sidecar gives every tool call the verdict the gate gave in TypeScript before the decision moved to OPA, so no Agent gains or loses a tool, and follows the remembered answers of Ask once rules as the gate tests' fake does. The api-server pushes the tool rules as rows, with each Connection's MCP host, its Template's default tool mode and its read tools, and the policy decides from them: for every tool mode of the Connection or none, a Template with its own read list or none, every grant access (each read rule, each rule of every other tool, and no override or each rule for one tool, Ask always and Ask once among them) or none, with no remembered answer, an allow or a deny for every Ask once rule, or a mix, a read tool, a write tool and a tool the list does not name, and for a host with two granted Connections, whether the request names one, the other, or neither. A tool that does several things through its arguments is decided per operation: for every rule of the tool or none, every rule of one operation or none (Ask once with and without answers among them), a second operation blocked or not, the tool as a read tool or not, and calls of no operation, one operation, an operation with no rule, two operations and the unknown operation. A tool a Template defines in its own operations is decided the same way, with the operations its Connection reads from each call. The verdict, which grant and which operation decided it, the Ask once rules it would remember and the answer it followed are the same. The company security policy's rules are applied on top as the TypeScript fake applies them, for the operation calls under every set of company rules (an operation rule, a whole-tool rule, an Agent rule, a rule of another host or Agent, none) and the people one tester, one developer, both, nobody and an empty list, on an Agent with Sentry on or off: the verdict, the deciding rule's operation, the sentence and the person named are the same. Grants and restricts of both policies, the company's and the Agent's own, are applied as the fake applies them, for calls whose rules a person set and calls whose rules all come from the description, under every set of people: a grant opens an operation for people who all hold one of its roles, never below a rule a person set; a restrict refuses anyone without its roles; the grant that opened a call and the restrict that refused it are the same.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type {
   Connection,
@@ -25,6 +25,8 @@ import {
   type AnsweredGrant,
   type RunningOpa,
   type TestToolAnswer,
+  type TestToolOrigin,
+  withPolicies,
 } from "../helpers/opa.js";
 
 const HOST = "mcp.example.com";
@@ -126,6 +128,24 @@ function askOnceRulesOf(access: GrantToolAccess | null): ToolAnswerRule[] {
       ),
     ),
   ];
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: every rule of a grant access marked as from the description, so the policies' grants may open it. */
+function describedEverywhere(access: GrantToolAccess | null): TestToolOrigin[] {
+  if (!access) return [];
+  const scopes: ToolAnswerRule[] = [
+    { group: "read" },
+    { group: "write" },
+    ...Object.keys(access.overrides).map((tool) => ({ tool })),
+    ...Object.entries(access.operations ?? {}).flatMap(([tool, rules]) =>
+      Object.keys(rules).map((operation) => ({ tool, operation })),
+    ),
+  ];
+  return scopes.map((rule) => ({
+    rule,
+    origin: "description" as const,
+    reason: "The description's words.",
+  }));
 }
 
 /* UNIT_BOUNDARY_DESCRIPTION: the remembered answers a grant access is tried with: none, and where it has Ask once rules, an allow for each, a deny for each, and allow and deny in turn. */
@@ -514,6 +534,195 @@ describe("the tool-access policy", () => {
         );
       }
       expect(cases.length).toBeGreaterThan(1_000);
+      expect(mismatches.slice(0, 5)).toEqual([]);
+    },
+  );
+
+  // TEST_SCENARIO: a sample of the operation calls, each with its rules set by a person and with every rule from the description, under sets of policies that grant and restrict at both levels (a company grant, an agent restrict narrowing it, an agent grant a company restrict refuses, a grant of the whole tool, an agent grant of every operation, a grant for another Agent), for every set of people. For each, the real policy and the TypeScript fake give the same verdict, deciding operation, the grant that opened it, and the restrict, sentence and person that refused it.
+  it(
+    "applies grants and restricts of both policies as the fake does",
+    { timeout: 120_000 },
+    async () => {
+      const op = (operation: string | null) => [
+        { host: HOST, tool: "issue_write", operation },
+      ];
+      const company = (
+        id: string,
+        kind: "grant" | "restrict",
+        operations: { host: string; tool: string; operation: string | null }[],
+        roles: readonly string[],
+        agents: readonly string[] = [],
+      ) => ({ id, kind, text: `${id}.`, operations, agents, roles });
+      const own = (
+        id: string,
+        kind: "grant" | "restrict",
+        operations: { host: string; tool: string; operation: string | null }[],
+        roles: readonly string[],
+      ) => ({ id, kind, text: `${id}.`, operations, roles });
+      const SETS: {
+        company: TestCompanyRules["rules"];
+        agent: NonNullable<TestCompanyRules["agentPolicies"]>[string];
+      }[] = [
+        {
+          company: [
+            company("Developers and testers may label", "grant", op("label"), [
+              "developer",
+              "tester",
+            ]),
+          ],
+          agent: [],
+        },
+        {
+          company: [
+            company("Developers and testers may label", "grant", op("label"), [
+              "developer",
+              "tester",
+            ]),
+          ],
+          agent: [
+            own("Only testers label here", "restrict", op("label"), ["tester"]),
+          ],
+        },
+        {
+          company: [
+            company("Only testers close", "restrict", op("close"), ["tester"]),
+          ],
+          agent: [
+            own("Developers may close here", "grant", op("close"), [
+              "developer",
+            ]),
+          ],
+        },
+        {
+          company: [
+            company("Developers may write issues", "grant", op(null), [
+              "developer",
+            ]),
+          ],
+          agent: [],
+        },
+        {
+          company: [
+            company("Testers may close", "grant", op("close"), ["tester"]),
+          ],
+          agent: [own("Testers may do anything here", "grant", [], ["tester"])],
+        },
+        {
+          company: [
+            company(
+              "Developers may label elsewhere",
+              "grant",
+              op("label"),
+              ["developer"],
+              ["someone-else"],
+            ),
+          ],
+          agent: [],
+        },
+      ];
+      const PEOPLE: ToolAccessQuery["people"][] = [
+        null,
+        [],
+        [{ username: "bob", roles: ["tester"] }],
+        [{ username: "alice", roles: ["developer"] }],
+        [
+          { username: "bob", roles: ["tester"] },
+          { username: "alice", roles: ["developer"] },
+        ],
+      ];
+      const base = issueWriteCases()
+        .filter((_, i) => i % 37 === 0)
+        .flatMap((c) => [
+          c,
+          {
+            ...c,
+            grants: c.grants.map((grant) => ({
+              ...grant,
+              origins: describedEverywhere(grant.toolAccess),
+            })),
+          },
+        ]);
+      const cases = base.flatMap((c) =>
+        PEOPLE.map((people) => ({ c, people })),
+      );
+      const agentOf = (i: number) => `policy-agent-${i}`;
+      const byAgent = Object.fromEntries(
+        cases.map((k, i) => [agentOf(i), k.c.grants]),
+      );
+      const everyAgent = cases.map((_, i) => agentOf(i));
+      const client = createOpaClient({ url: opa.url, timeoutMs: 30_000 });
+      const mismatches: unknown[] = [];
+      let opened = 0;
+      let refusedByAgent = 0;
+      for (const [set, rules] of SETS.entries()) {
+        const policies: TestCompanyRules = {
+          rules: rules.company,
+          agentPolicies: Object.fromEntries(
+            everyAgent.map((agent) => [agent, rules.agent]),
+          ),
+          sentryAgents: everyAgent,
+        };
+        await client.putData(TOOL_ACCESS_DATA_PATH, {
+          ...toolAccessDataOfGrants(byAgent, templateOf),
+          ...companyDataOf(policies),
+          version: set + 100,
+        });
+        const queue = cases.map((k, i) => ({ k, i }));
+        await Promise.all(
+          Array.from({ length: 8 }, async () => {
+            for (let next = queue.shift(); next; next = queue.shift()) {
+              const query: ToolAccessQuery = {
+                agent: agentOf(next.i),
+                connection: next.k.c.connection,
+                host: HOST,
+                tool: next.k.c.tool,
+                operations: next.k.c.operations ?? [],
+                people: next.k.people,
+              };
+              const want = withPolicies(
+                byAgent,
+                templateOf,
+                query,
+                set + 100,
+                policies,
+              );
+              const got = (await client.evaluate(
+                TOOL_ACCESS_DECISION_PATH,
+                query,
+              )) as typeof want;
+              const shape = (d: typeof want) => ({
+                verdict: d.verdict,
+                operation: d.rules[0]?.operation ?? null,
+                granted: d.rules[0]?.granted
+                  ? [d.rules[0].granted.policy, d.rules[0].granted.text]
+                  : null,
+                company: d.rules[0]?.company
+                  ? [d.rules[0].company.text, d.rules[0].company.person]
+                  : null,
+                agent: d.rules[0]?.agent_policy
+                  ? [
+                      d.rules[0].agent_policy.text,
+                      d.rules[0].agent_policy.person,
+                    ]
+                  : null,
+                remember: d.rules.flatMap((rule) => rule.remember ?? []),
+              });
+              if (want.rules[0]?.granted) opened += 1;
+              if (want.rules[0]?.agent_policy) refusedByAgent += 1;
+              if (JSON.stringify(shape(got)) !== JSON.stringify(shape(want)))
+                mismatches.push({
+                  set,
+                  query,
+                  want: shape(want),
+                  got: shape(got),
+                });
+            }
+          }),
+        );
+      }
+      expect(cases.length).toBeGreaterThan(1_000);
+      expect(opened).toBeGreaterThan(100);
+      expect(refusedByAgent).toBeGreaterThan(100);
       expect(mismatches.slice(0, 5)).toEqual([]);
     },
   );
