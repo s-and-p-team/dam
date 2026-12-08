@@ -81,6 +81,8 @@ export {
   loginTestimonials,
   companySecurityPolicy,
   companyRules,
+  agentPolicies,
+  agentPolicyRules,
   spendCalls,
   spendAgentNames,
   spendDaily,

@@ -20,6 +20,7 @@ export const AGENT_PERMISSIONS = [
   "sessions",
   "terminal",
   "editors",
+  "policy",
   "delete",
 ] as const;
 

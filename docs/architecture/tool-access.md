@@ -1,6 +1,6 @@
 # Tool access
 
-Last verified: 2026-12-07
+Last verified: 2026-12-08
 
 **Tool access** is what one Agent may do with the tools of one MCP Connection, and it belongs to the grant.
 Each tool has a **tool rule**: allow sends the call, ask always holds every call for the owner, ask once holds the first call and remembers its answer, and block refuses it.
@@ -191,6 +191,22 @@ A company rule never allows: an allow, an ask or a remembered allow of the tool 
 The refusal quotes the policy's sentence and names the person, such as `the company security policy says: "Only testers may close issues." and alice does not hold tester`, or says nobody signed in is behind the call, and says only an Operator changes the policy.
 The rules go to the policy's data with the tool rules, under `company`, with the Agents that have Sentry on under `sentry_agents`; a write of the rules or a change of an Agent's Sentry switch pushes a new data version.
 
+### The agent policy
+
+Each Agent has a **policy** of its own, which its owner writes in plain language in the Agent's General settings, under its description, on an install with Sentry.
+Only the owner changes it: saving needs the Agent Permission `policy`, which only the owner holds ([agent-editors](agent-editors.md#agent-permissions)); an editor sees the text and its rules read-only.
+Each save replaces the text and counts up the Agent's version, from 1 at the first save, and goes to the security log with the Agent, the version and the text's length, never the text.
+Deleting the Agent deletes its policy and its rules.
+
+Sentry reads each new version through the Sentry API and splits it into **agent policy rules**, scoped to that Agent, as it splits the company policy.
+`GET /internal/sentry/agents/{agentId}/policy` answers `{ agentId, text, version, rulesVersion, rules }`, text "" and version 0 before the owner saves one; an Agent the install does not hold is 404, and one with Sentry off is 409 `sentry-off`.
+`PUT /internal/sentry/agents/{agentId}/policy-rules` takes `{ version, rules: [{ text, kind, operations, roles }] }` and replaces that Agent's rules, and no other Agent's, with them: 200 `{ version, written }`; 409 `stale-version` when the Agent's policy is at another version, so Sentry splits the newer one; 404 for an Agent the install does not hold; 400 for anything else it cannot take.
+A rule is the policy's clause, verbatim, its kind, `grant` or `restrict`, the operations it covers (each an MCP host, a tool, and one of its operations or null for every one; none for every call of the Agent), and the realm roles it names, at least one.
+An agent policy names no other Agent, so a rule has no Agents of its own.
+The endpoint takes only rules about who may do what of the Agent's own MCP Connections: a data rule, a rule without a kind or a role, and an operation on a host none of the Agent's MCP Connections serves, or one the tool does not read there, are refused.
+Until Sentry writes a new version's rules, the earlier version's still decide, and the Agent's settings say so.
+The rules are stored beside the company rules, and like them are read-only everywhere: no API, CLI or screen of the app writes one, and the only way to change them is the policy's text.
+
 ### The data check
 
 The company security policy can also say which data may leave, such as "Personal data may not leave the company.".
@@ -249,6 +265,7 @@ The company security policy's rules read the people.
 - A tool call the policy cannot decide is refused with a retry: the sidecar unreachable, no decision, or a decision from data older than the last change.
 - Approve once sends exactly one call.
 - Company rules are written by Sentry alone, through the Sentry API, for the policy version an Operator saved, and nobody edits one in the app.
+- An Agent's policy is changed by its owner alone, every save is written to the security log, and its rules are written by Sentry alone, through the Sentry API, for the version the owner saved.
 - On an Agent with Sentry on and an install with a data check, no tool call is sent or held for approval without an allow from the data check.
 - The people the Agent acts for are the Senders the relay stamped and the realm roles of their verified sign-in, never a Sender the client claims.
 - A Connection's tool call is decided for the people of a Session only when it carries a Session token the api-server signed for the calling Agent; any other call acts for nobody.

@@ -415,6 +415,10 @@ describe("the owner's tool access and the Connection's view", () => {
         read: () => Promise.reject(new Error("not in this test")),
         write: () => Promise.reject(new Error("not in this test")),
       },
+      agentPolicy: {
+        read: () => Promise.reject(new Error("not in this test")),
+        write: () => Promise.reject(new Error("not in this test")),
+      },
     });
     const headers = {
       authorization: "Bearer sentry-service-token-of-the-install",

@@ -1,6 +1,6 @@
 # Agent editors
 
-Last verified: 2026-12-04
+Last verified: 2026-12-08
 
 An Agent has exactly one owner, who can name **Agent Editors**: other people who work on the Agent with them.
 The Agent's **Editor List** holds them, and an Agent with at least one editor is a **Shared Agent**, shown as **Shared**.
@@ -47,6 +47,7 @@ An editor without the permission is refused as forbidden, never as not found.
 The owner, an API key and a stranger keep their own context, so nothing changes for them.
 
 Reading the Agent's set-up needs `view`.
+Changing the Agent's own policy ([tool-access](tool-access.md#the-agent-policy)) needs `policy`, which only the owner holds.
 Reading its connections gives an editor each granted connection's display fields, never a secret.
 An approval adds the permission of what it lets through: `sessions` for a tool call, and `egressRules` for network access, a proposed rule or a web search ([web-search-control](web-search-control.md)).
 A spend limit question stays with the owner, because continuing it raises the owner's own spending.

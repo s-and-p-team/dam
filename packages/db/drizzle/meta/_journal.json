@@ -1282,6 +1282,13 @@
       "when": 1796662234672,
       "tag": "0182_tool_rule_described",
       "breakpoints": true
+    },
+    {
+      "idx": 183,
+      "version": "7",
+      "when": 1796727198476,
+      "tag": "0183_agent_policy",
+      "breakpoints": true
     }
   ]
 }

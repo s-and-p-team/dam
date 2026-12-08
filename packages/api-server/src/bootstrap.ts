@@ -3,6 +3,7 @@ import { createRemoteJWKSet } from "jose";
 import { readFileSync } from "node:fs";
 import { composeLoginTestimonialsModule } from "./modules/login-testimonials/index.js";
 import { composeCompanyPolicyModule } from "./modules/company-policy/index.js";
+import { composeAgentPolicyModule } from "./modules/agent-policy/index.js";
 import { companyRulesDataOf } from "./modules/company-policy/domain/company-rules-data.js";
 import { sweepTestimonialPhotos } from "./modules/login-testimonials/infrastructure/testimonial-photos.js";
 import {
@@ -20,6 +21,7 @@ import {
 import {
   ChannelType,
   CURVE_BENDER_DEPLOYMENT_TEMPLATE_ID,
+  type AgentPolicyRuleInput,
   type CompanyRuleInput,
 } from "api-server-api";
 import {
@@ -1430,6 +1432,11 @@ export async function bootstrap() {
       );
       return held ? (mcpServerOf(held.connection)?.host ?? null) : null;
     },
+  });
+  const agentPolicy = composeAgentPolicyModule({
+    db,
+    changed: () => toolPolicy.sync.changed(),
+    targetsOf: (agentId) => sentryToolRules.targets(agentId),
   });
   const toolAccessData = createToolAccessData(db, connectionsBoot.templates);
   const toolPolicy = composeToolPolicy({
@@ -2962,6 +2969,7 @@ export async function bootstrap() {
 
   const agentCleanupSources: AgentCleanupSource[] = [
     environments.cleanupSource,
+    agentPolicy.cleanupSource,
     agentKeys.cleanupSource,
     {
       name: "egress-rules",
@@ -3484,6 +3492,7 @@ export async function bootstrap() {
     spendHold,
     loginTestimonials,
     companyPolicy,
+    agentPolicy,
     toolPolicyChanged: () => void toolPolicy.sync.changed(),
     userBudgetsForOperator: composeUserBudgetsAdmin({
       k8s: k8sClient,
@@ -3705,28 +3714,42 @@ export async function bootstrap() {
         onboardingChecklistFor(owner).complete(agentId, id),
     },
   };
+  const sentryToolRules = sentryToolRulesOf({
+    agentOf: async (agentId) => {
+      const agent = await agentsRepo.get(agentId).catch(() => null);
+      return agent?.owner
+        ? { owner: agent.owner, sentry: agent.spec.sentry === true }
+        : null;
+    },
+    connectionOwnerOf: async (connectionId) =>
+      (await createConnectionsRepository(db).getById(connectionId))?.ownerId ??
+      null,
+    serviceFor: connectionsServiceFor,
+  });
   const sentryDeps =
     config.sentryServiceToken === undefined
       ? null
       : {
           port: config.sentryPort,
           token: config.sentryServiceToken,
-          toolRules: sentryToolRulesOf({
-            agentOf: async (agentId) => {
-              const agent = await agentsRepo.get(agentId).catch(() => null);
-              return agent?.owner
-                ? { owner: agent.owner, sentry: agent.spec.sentry === true }
-                : null;
-            },
-            connectionOwnerOf: async (connectionId) =>
-              (await createConnectionsRepository(db).getById(connectionId))
-                ?.ownerId ?? null,
-            serviceFor: connectionsServiceFor,
-          }),
+          toolRules: sentryToolRules,
           companyPolicy: {
             read: companyPolicy.read,
             write: (version: number, rules: readonly CompanyRuleInput[]) =>
               companyPolicy.rules.write(version, rules),
+          },
+          agentPolicy: {
+            read: async (agentId: string) => {
+              const agent = await agentsRepo.get(agentId).catch(() => null);
+              if (!agent?.owner) return "not-found" as const;
+              if (agent.spec.sentry !== true) return "sentry-off" as const;
+              return agentPolicy.read(agentId);
+            },
+            write: (
+              agentId: string,
+              version: number,
+              rules: readonly AgentPolicyRuleInput[],
+            ) => agentPolicy.rules.write(agentId, version, rules),
           },
         };
   const extAuthzDeps = {
