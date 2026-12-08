@@ -1,8 +1,8 @@
-import { Locked } from "@carbon/icons-react";
+import { Information, Locked } from "@carbon/icons-react";
 import type { ToolRule } from "api-server-api";
 import { match } from "ts-pattern";
 
-import { HintTooltip } from "@/components/ui/tooltip";
+import { HintTooltip, Tooltip } from "@/components/ui/tooltip";
 
 /* UNIT_BOUNDARY_DESCRIPTION: a company rule as one tool access row shows it: the policy's sentence and the roles any one of which a person must hold. */
 export interface ShownCompanyRule {
@@ -79,10 +79,10 @@ export type RuleSource =
   | { readonly kind: "default"; readonly group: string }
   | { readonly kind: "tool"; readonly tool: string };
 
-function sourceText(source: RuleSource, rule: ToolRule): string {
+function sourceText(source: RuleSource): string {
   return match(source)
     .with({ kind: "description" }, ({ reason }) =>
-      rule === "block" && reason
+      reason
         ? `this agent's description: “${reason}”`
         : "this agent's description",
     )
@@ -94,13 +94,13 @@ function sourceText(source: RuleSource, rule: ToolRule): string {
     .exhaustive();
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: what a call of a covered row gets, the company rules and the row's own rule taken together, the strictest winning, and what decides the row's own rule: "In effect: blocked by this agent's description: “<its words>”", "In effect: a developer or tester, allowed by your setting", "… asked every time by <email>'s setting", "… asked the first time by the default for tools that post or change", "… by issue_write's rule". Every covering rule must be met, and rules that need the same roles are named once, so two rules for testers give "a tester". The row's rule never loosens the company rule, so a person the company rule names gets the row's rule and anyone else is refused. */
+/* UNIT_BOUNDARY_DESCRIPTION: what a call of a covered row gets, the company rules and the row's own rule taken together, the strictest winning, and what decides the row's own rule: "In effect: blocked by this agent's description: “<its words>”" (its words quoted on any mode), "In effect: a developer or tester, allowed by your setting", with no person where no company rule is given, "In effect: asked the first time by your setting", "… asked every time by <email>'s setting", "… asked the first time by the default for tools that post or change", "… by issue_write's rule". Every covering rule must be met, and rules that need the same roles are named once, so two rules for testers give "a tester". The row's rule never loosens the company rule, so a person the company rule names gets the row's rule and anyone else is refused. */
 export function inEffectLine(
   rules: readonly Pick<ShownCompanyRule, "roles">[],
   rule: ToolRule,
   source: RuleSource,
 ): string {
-  const by = sourceText(source, rule);
+  const by = sourceText(source);
   if (rule === "block") return `In effect: blocked by ${by}`;
   const who = distinctRoleSets(rules).map(personOf).join(" and ");
   const then = match(rule)
@@ -108,7 +108,9 @@ export function inEffectLine(
     .with("ask", () => "asked every time")
     .with("ask_once", () => "asked the first time")
     .exhaustive();
-  return `In effect: ${who}, ${then} by ${by}`;
+  return who
+    ? `In effect: ${who}, ${then} by ${by}`
+    : `In effect: ${then} by ${by}`;
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: the company security policy's rules on one row of an Agent's tool access, read-only, each distinct sentence once: a lock, who the rule leaves the call to, the policy's sentence, quoted, and that it can't be changed here, with no control. The Agent's own rule beside it stays the owner's to change; the company rule still limits the call to the people it names, and only the policy's text changes it.
@@ -178,5 +180,35 @@ export function CompanyRuleIcon({
     >
       <Locked size={12} aria-hidden />
     </HintTooltip>
+  );
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: on a tool or an operation with a rule of its own and no company rule that matters, a small info button named "Why this rule", whose tooltip, on hover and on focus, is what is in effect and what decides it, such as "In effect: blocked by this agent's description: “<its words>”" or "In effect: asked the first time by your setting". `testId` is the button's; the tooltip's text takes `<testId>-tooltip`.
+export function WhyRuleIcon({
+  rule,
+  source,
+  testId,
+}: {
+  rule: ToolRule;
+  source: RuleSource;
+  testId: string;
+}) {
+  return (
+    <Tooltip
+      content={
+        <span data-testid={`${testId}-tooltip`}>
+          {inEffectLine([], rule, source)}
+        </span>
+      }
+    >
+      <button
+        type="button"
+        aria-label="Why this rule"
+        className="inline-flex cursor-help items-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+        data-testid={testId}
+      >
+        <Information size={12} aria-hidden />
+      </button>
+    </Tooltip>
   );
 }

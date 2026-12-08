@@ -8,6 +8,7 @@ import {
   ownRuleLabel,
   type RuleSource,
   type ShownCompanyRule,
+  WhyRuleIcon,
 } from "../../company-policy/components/company-rule-note.js";
 import { ToolRuleControl } from "../forms/tool-rule-control.js";
 import type { ToolOperation } from "../lib/grant-tool-access.js";
@@ -89,6 +90,13 @@ export function ToolOperationRows({
                     <UnaskedMark
                       label={UNASKED_ROW}
                       testId={`tool-operation-${tool}-${name}-unasked`}
+                    />
+                  )}
+                  {exception && !covered && (
+                    <WhyRuleIcon
+                      rule={rule}
+                      source={sourceOf(name)}
+                      testId={`tool-operation-${tool}-${name}-why`}
                     />
                   )}
                   {covered && (
