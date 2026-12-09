@@ -1,6 +1,6 @@
 # Tool access
 
-Last verified: 2026-12-08
+Last verified: 2026-12-09
 
 **Tool access** is what one Agent may do with the tools of one MCP Connection, and it belongs to the grant.
 Each tool has a **tool rule**: allow sends the call, ask always holds every call for the owner, ask once holds the first call and remembers its answer, and block refuses it.
@@ -83,7 +83,7 @@ The tool access screen expands such a tool into its operations, each with the sa
 
 ### Rules from the description
 
-An Agent can have **Sentry** on, a switch in its General settings that an install with Sentry shows (Helm `apiServer.sentry`), under the name the install gives it.
+An Agent can have **Sentry** on, a switch in its General settings that an install with Sentry shows (Helm `sentry.enabled`, or `apiServer.sentry` for a Sentry installed apart), under the name the install gives it.
 With it on, Sentry's onboarding watches the Agent and, whenever its description is set or changes, decides each tool and each operation of its MCP Connections from the description.
 It writes the result as tool rules whose origin is the description, one per tool or operation, each with the description's own words as its reason.
 The owner sees them in the same tool access dialog and can change any of them.
@@ -239,7 +239,7 @@ The rules go to the policy's data with the tool rules: the company's under `comp
 
 The company security policy can also say which data may leave, such as "Personal data may not leave the company.".
 Such data rules are Sentry's own: they are not stored in the database, not shown in any screen and not sent to the policy.
-The gate asks **Sentry's data check** about them instead, for an Agent with Sentry on, on an install whose Helm `apiServer.sentry.dataCheck.url` names it.
+The gate asks **Sentry's data check** about them instead, for an Agent with Sentry on, on an install with Sentry ([sentry](sentry.md)), or whose Helm `apiServer.sentry.dataCheck.url` names a check installed apart.
 
 Once the policy allows a call, or before it asks for an approval, the gate sends each tool call of the body to the check, `POST /v1/data-check` with the install's data check token as a bearer (Helm `apiServer.sentry.dataCheck.tokenSecret`).
 The question names the Agent by id and name, the Connection whose grant decided the call by id and name, the host, the tool, its operations, the people the Agent acts for, or null, and the call's arguments as the body the gateway sent carries them.
@@ -248,7 +248,7 @@ A deny refuses the call, quoting the policy's sentence and what the call carries
 A company policy with no data rule refuses nothing here.
 The check runs before the approval, so nobody is asked about a call it refuses, and an approval never releases data it would refuse; the approved call then still passes the egress rules.
 A call the policy refuses never reaches the check, and an Agent with Sentry off is not checked.
-The check fails closed: an answer that is undecided, an error status, an answer that is not a verdict, no answer within the timeout (Helm `apiServer.sentry.dataCheck.timeoutSeconds`, 6 seconds, which covers the check's own wait for its verdict), a check that cannot be reached or an install with no token refuses the call with a retry.
+The check fails closed: an answer that is undecided, an error status, an answer that is not a verdict, no answer within the timeout (Helm `apiServer.sentry.dataCheck.timeoutSeconds`, 6 seconds), a check that cannot be reached or an install with no token refuses the call with a retry.
 
 ### The people the Agent acts for
 
@@ -303,3 +303,4 @@ The rules of the company security policy and of the agent policy read the people
 - [connections](connections.md): Connections, grants and their MCP servers.
 - [security-and-credentials](security-and-credentials.md): the egress gate that runs the tool-access step.
 - [slack-owner-requests](slack-owner-requests.md): how a tool-call approval reaches the owner in Slack.
+- [sentry](sentry.md): the extension that writes the rules from the description and the policies, and answers the data check.
