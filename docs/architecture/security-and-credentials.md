@@ -1,6 +1,6 @@
 # Security and credentials
 
-Last verified: 2026-12-05
+Last verified: 2026-12-09
 
 Three rules carry DAM's security model.
 An agent never holds an upstream credential: the gateway adds it on the wire.
@@ -108,8 +108,9 @@ The rules work like this:
 
 The same check passes a granted model provider's own hosts, enforces [spend limits](spend-limits.md) and [web search control](web-search-control.md), and holds MCP tool calls set to ask.
 
-Its tool-access step asks a policy in an OPA sidecar about each MCP tool call, and fails closed ([tool-access](tool-access.md)).
-For an Agent with Sentry on, it then asks Sentry's data check about the data the call carries, before any approval, and fails closed there too ([tool-access](tool-access.md#the-data-check)).
+Its tool-access step asks an OPA sidecar's policy about each MCP tool call ([tool-access](tool-access.md)).
+With Sentry on, Sentry's data check then judges its data before any approval ([data-check](data-check.md)).
+Both fail closed.
 
 The check decides on the name, and Envoy then dials whatever the name resolves to.
 So the gateway's egress NetworkPolicy admits only public addresses, the DNS pods and the platform pods the gateway needs.

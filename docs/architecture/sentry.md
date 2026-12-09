@@ -17,7 +17,7 @@ Both of Sentry's services run on sentry's core, each from its own image: the onb
 
 The onboarder watches the Agent resources and works in a loop.
 For each Agent with Sentry on, it reads the Agent's MCP Connections through the api-server's internal Sentry API.
-It decides each tool from the Agent's description with an LLM, and writes the result as tool rules ([tool-access](tool-access.md#rules-from-the-description)).
+It decides each tool from the Agent's description with an LLM, and writes the result as tool rules ([tool-rules-from-description](tool-rules-from-description.md)).
 
 It splits the company security policy, and each Agent's own policy, into two kinds of rules with one LLM pass per version.
 Rules about who may do what go to the api-server, which decides every call from them.
@@ -34,7 +34,7 @@ The onboarder keeps what it decided and split in a ConfigMap, so a restart decid
 
 ### The data check
 
-Once the platform's policy allows a call of an Agent with Sentry on, or before it asks for an approval, the gate asks the data check about the call ([tool-access](tool-access.md#the-data-check)).
+Once the platform's policy allows a call of an Agent with Sentry on, or before it asks for an approval, the gate asks the data check about the call ([data-check](data-check.md)).
 The data check decides in its own process, with no other service to wait for:
 
 1. It classifies the call's arguments with the model, which finds personal data such as names, email addresses and phone numbers.
@@ -66,6 +66,8 @@ No data governance service is needed; the data check can send a span of each dec
 
 ## Related
 
-- [tool-access](tool-access.md): the tool rules, the company rules and the data check, as the platform enforces them.
+- [tool-access](tool-access.md): the tool rules, as the platform enforces them.
+- [company-security-policy](company-security-policy.md) and [agent-policy](agent-policy.md): the policies the onboarder splits.
+- [data-check](data-check.md): the data check, as the gate asks it.
 - [agent-editors](agent-editors.md): who sets an Agent's description and policy, and the people a call is made for.
 - [security-and-credentials](security-and-credentials.md): the install's secrets and how they reach a pod.

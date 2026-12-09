@@ -1,6 +1,6 @@
 # Agent editors
 
-Last verified: 2026-12-08
+Last verified: 2026-12-09
 
 An Agent has exactly one owner, who can name **Agent Editors**: other people who work on the Agent with them.
 The Agent's **Editor List** holds them, and an Agent with at least one editor is a **Shared Agent**, shown as **Shared**.
@@ -47,7 +47,7 @@ An editor without the permission is refused as forbidden, never as not found.
 The owner, an API key and a stranger keep their own context, so nothing changes for them.
 
 Reading the Agent's set-up needs `view`.
-Changing the Agent's own policy ([tool-access](tool-access.md#the-agent-policy)) needs `policy`, which only the owner holds.
+Changing the Agent's own policy ([agent-policy](agent-policy.md)) needs `policy`, which only the owner holds.
 Reading its connections gives an editor each granted connection's display fields, never a secret.
 An approval adds the permission of what it lets through: `sessions` for a tool call, and `egressRules` for network access, a proposed rule or a web search ([web-search-control](web-search-control.md)).
 A spend limit question stays with the owner, because continuing it raises the owner's own spending.
@@ -71,11 +71,13 @@ The runtime keeps each Sender, and the person who started the Session, in the Se
 A Sender keeps the email they had at the time, so a person removed later is still named.
 Only a person is a Sender: a prompt the platform makes has none.
 
-The relay also records whom each Agent acts for right now in each of its Sessions, for the tool-access policy ([tool-access](tool-access.md#the-people-the-agent-acts-for)).
-A prompt the relay stamps opens a turn for its Sender, a steer, queue edit or rewrite adds its Sender to the open turns of its Session, and the prompt's response closes the turn.
+The relay also records whom each Agent acts for right now in each of its Sessions, for the tool-access policy ([call-attribution](call-attribution.md)).
+A prompt the relay stamps opens a turn for its Sender.
+A steer, queue edit or rewrite adds its Sender to the open turns of its Session, and the prompt's response closes the turn.
 A turn whose end the relay never sees expires after 15 minutes.
 Each person is recorded with their Keycloak username and the realm roles of the sign-in that opened the socket.
-The record is kept per Session, so a tool call is decided for the people of the Session that made it, which the call names by the Session token the api-server signed for it, and per api-server replica, in memory.
+The record is kept per Session, and per api-server replica, in memory.
+So a tool call is decided for the people of the Session that made it, which the call names by the Session token the api-server signed for it.
 
 The chat marks a change of Sender with a divider that names the person, or "You".
 A running turn, a queued prompt and a tool call's verdict name their person when it is not the viewer.
