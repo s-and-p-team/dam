@@ -3737,6 +3737,7 @@ export async function bootstrap() {
           port: config.sentryPort,
           token: config.sentryServiceToken,
           toolRules: sentryToolRules,
+          agents: { list: sentryAgentsNow },
           companyPolicy: {
             read: companyPolicy.read,
             write: (version: number, rules: readonly CompanyRuleInput[]) =>
