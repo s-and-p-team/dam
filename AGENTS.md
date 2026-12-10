@@ -12,7 +12,7 @@ Platform — a Kubernetes platform for running AI agent harnesses (Claude Code, 
 
 ### Monorepo layout
 
-pnpm workspaces for TypeScript, plus a Go module (`packages/controller`), Rust crates (`packages/vm-runner`) and a Python package (`packages/driver-sdk-py`).
+pnpm workspaces for TypeScript, plus a Go module (`packages/controller`), Rust crates (`packages/vm-runner`) and Python packages (`packages/driver-sdk-py`, and `packages/sentry`, the optional Sentry extension).
 Concept depth lives in [`docs/architecture/`](docs/architecture/).
 
 ## Workflow

@@ -1,0 +1,122 @@
+"""One data check: the gate's question, decided by ``sentry.decide``, as the gate's answer.
+
+- ``valid_question``: the question, or None when it lacks what the check needs.
+- ``people_of``: the people the call is made for, each ``{username, roles}``.
+- ``answer_of``: the gate's answer for a ``Decision``:
+
+  - ``allow``: ``{"verdict": "allow"}``;
+  - ``block`` with sentences: ``{"verdict": "deny", "policy": [sentence, ...], "carries": ...}``,
+    each sentence once, in the order the rules fired;
+  - ``block`` with no sentence: ``undecided``, because no policy sentence states the refusal. The
+    sentences are OPA's answer's, from the policy it serves: the shipped rules, in force before
+    the onboarder first wrote the company policy's, state none;
+  - ``undecided``: ``undecided``, with the reason ``decide()`` gave, such as OPA's failure, "no
+    classifier configured", "the arguments are too large to classify (...)" or "the arguments
+    are not well-formed Unicode (surrogate code units)".
+
+  The reason is for the log; the gate refuses an undecided call with a retry.
+- ``Checker``: the catalogue, the detector, OPA and the audit, and ``check(question)``. The data
+  rules are the ones OPA serves, as the onboarder publishes them: the check reads no rule store,
+  and a write of the onboarder reaches it once OPA serves it.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass
+from typing import Any
+
+from sentry.audit import AuditSender
+from sentry.classification import Detector
+from sentry.data_rules.opa import OpaClient
+from sentry.decide import ALLOW, BLOCK, Decision, decide
+from sentry.store import CachedCatalogue
+
+NO_SENTENCE = "refused by rules no policy sentence states: the policy's data rules are not in force yet"
+
+
+def valid_question(doc: Any) -> dict[str, Any] | None:
+    """The gate's question, or None when it lacks what the check needs."""
+    if not isinstance(doc, dict):
+        return None
+    agent, connection = doc.get("agent"), doc.get("connection")
+    if not isinstance(agent, dict) or not isinstance(agent.get("id"), str) or not isinstance(agent.get("name"), str):
+        return None
+    if not isinstance(connection, dict) or not isinstance(connection.get("name"), str):
+        return None
+    if not isinstance(doc.get("host"), str) or not isinstance(doc.get("tool"), str) or not doc["tool"]:
+        return None
+    if not isinstance(doc.get("operations", []), list):
+        return None
+    people = doc.get("people")
+    if people is not None and not isinstance(people, list):
+        return None
+    return doc
+
+
+def people_of(question: dict[str, Any]) -> list[dict[str, Any]]:
+    """The people the call is made for, each {username, roles}; none for a call nobody is behind."""
+    out = []
+    for person in question.get("people") or []:
+        if not isinstance(person, dict) or not isinstance(person.get("username"), str) or not person["username"]:
+            continue
+        roles = person.get("roles")
+        out.append(
+            {
+                "username": person["username"],
+                "roles": [r for r in roles if isinstance(r, str) and r] if isinstance(roles, list) else [],
+            }
+        )
+    return out
+
+
+def answer_of(decision: Decision) -> dict[str, Any]:
+    """The gate's answer for ``decision`` (the module docstring)."""
+    if decision.outcome == ALLOW:
+        return {"verdict": "allow"}
+    if decision.outcome == BLOCK and decision.sentences:
+        return {"verdict": "deny", "policy": list(dict.fromkeys(decision.sentences)), "carries": decision.carries}
+    if decision.outcome == BLOCK:
+        return {"verdict": "undecided", "reason": NO_SENTENCE}
+    return {"verdict": "undecided", "reason": decision.reason or "no decision"}
+
+
+class LockedDetector:
+    """A detector one call at a time: the model is shared by every request thread."""
+
+    def __init__(self, detector: Detector) -> None:
+        self._detector = detector
+        self._lock = threading.Lock()
+
+    def detect(self, text: str) -> list[tuple[int, int, str]]:
+        with self._lock:
+            return self._detector.detect(text)
+
+
+@dataclass
+class Checker:
+    """What a check needs: the catalogue, the detector, OPA and the audit. With no detector
+    (``None``) every call is undecided ("no classifier configured"); a check that means to find
+    nothing is given ``sentry.classification.NullDetector``."""
+
+    catalogue: CachedCatalogue
+    detector: Detector | None
+    opa: OpaClient
+    audit: AuditSender | None = None
+
+    def check(self, question: dict[str, Any]) -> tuple[dict[str, Any], Decision]:
+        """The answer to a valid question, and the decision it comes from. The processing agent is
+        the Agent's id, as the onboarder names it in the data rules."""
+        arguments = question.get("arguments")
+        decision = decide(
+            arguments if arguments is not None else {},
+            host=question["host"],
+            agent=question["agent"]["id"],
+            people=people_of(question),
+            catalogue=self.catalogue,
+            detector=self.detector,
+            opa=self.opa,
+            audit=self.audit,
+            tool=question["tool"],
+        )
+        return answer_of(decision), decision
