@@ -6,6 +6,16 @@ export const AGENT_NS = process.env.E2E_AGENT_NS ?? "platform-agents";
 export const RELEASE_NS = process.env.E2E_RELEASE_NS ?? "default";
 export const RELEASE = process.env.E2E_RELEASE_NAME ?? "platform";
 
+const CHART_NAME = "platform";
+
+const helmName = (name: string) => name.slice(0, 63).replace(/-$/, "");
+
+/* UNIT_BOUNDARY_DESCRIPTION: the chart's `platform.fullname` for the release (helm/templates/_helpers.tpl): a release name that contains the chart's name is used as it is, any other is `<release>-platform`, cut to 63 characters with one trailing "-" trimmed. The default release `platform` gives `platform`, so its Postgres pod is `platform-postgres-0`. */
+const releaseFullname = (release: string = RELEASE): string =>
+  helmName(release.includes(CHART_NAME) ? release : `${release}-${CHART_NAME}`);
+
+const POSTGRES_POD = `${helmName(`${releaseFullname()}-postgres`)}-0`;
+
 function kubeconfig(): string {
   if (process.env.KUBECONFIG) return process.env.KUBECONFIG;
   if (process.env.IS_SANDBOX) return "/etc/rancher/k3s/k3s.yaml";
@@ -84,7 +94,7 @@ export function psql(query: string): string {
     "-n",
     RELEASE_NS,
     "exec",
-    `${RELEASE}-postgres-0`,
+    POSTGRES_POD,
     "--",
     "psql",
     "-U",
@@ -129,7 +139,7 @@ export function deleteAgentRow(name: string): void {
     "-n",
     RELEASE_NS,
     "exec",
-    `${RELEASE}-postgres-0`,
+    POSTGRES_POD,
     "--",
     "psql",
     "-U",
