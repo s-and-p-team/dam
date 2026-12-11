@@ -89,7 +89,10 @@ export function createControlAgentStateCache(deps: {
    * installed since the last whole-fleet read stored neither stores nor
    * announces its view: it keeps the direct read's, and records the dispute as
    * an invalidation of that id, so only a read started after the dispute can
-   * settle it and a list does not join an older one. A whole-fleet read also
+   * settle it and a list does not join an older one. There is no dispute when a
+   * change to the Agent was announced after the direct read and before the
+   * whole-fleet read started: the notification follows the commit, so that
+   * read's snapshot is the newer one. A whole-fleet read also
    * keeps an Agent it finds absent when a change to that Agent was announced
    * after the read started; that invalidation already leaves it stale.
    */
@@ -133,7 +136,12 @@ export function createControlAgentStateCache(deps: {
     for (const row of rows) next.set(row.agent.id, resourceFromRows(row));
     const installed = new Map<string, KubeObject>();
     const disputed: string[] = [];
-    const directSinceFleet = (id: string) => installedAt.has(id);
+    const directSinceFleet = (id: string) => {
+      const at = installedAt.get(id);
+      if (at === undefined) return false;
+      const announced = invalidatedAt.get(id) ?? 0;
+      return !(announced > at && announced < startedAt);
+    };
     for (const [id, obj] of cached) {
       if (installedSeq(id) > startedAt) installed.set(id, obj);
       else if (next.has(id)) continue;
@@ -186,8 +194,14 @@ export function createControlAgentStateCache(deps: {
     const startedAt = ++sequence;
     const row = await readOneAgent(deps.db, id);
     const resource = row === null ? null : resourceFromRows(row);
-    if (!stopped && installedSeq(id) < startedAt) {
-      const before = cached.get(id);
+    const before = cached.get(id);
+    /* UNIT_BOUNDARY_DESCRIPTION: a direct read that finds no row records it only for an Agent the cache holds or a notification named, the deletions a whole-fleet read with an older snapshot could undo. An id no Agent ever had, as a request may name, records nothing, so such gets do not grow the cache. */
+    const tracked =
+      resource !== null ||
+      before !== undefined ||
+      installedAt.has(id) ||
+      invalidatedAt.has(id);
+    if (!stopped && tracked && installedSeq(id) < startedAt) {
       if (resource === null) cached.delete(id);
       else cached.set(id, resource);
       installedAt.set(id, startedAt);

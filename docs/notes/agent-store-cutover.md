@@ -33,6 +33,7 @@ The cache now orders every read and every invalidation on one sequence (s-and-p-
   Each id remembers the start of the read that installed it, and an older read never replaces it, whether it is present or deleted.
   A read's order is when the code starts it, and its database snapshot comes at its first query, so the two can invert.
   A whole-fleet read whose view of an Agent differs from what a direct read installed since the last whole-fleet read therefore keeps the direct read's, and records the dispute as an invalidation of that id, so only a read started after it settles it.
+  There is no dispute when a change to the Agent was announced after the direct read and before the whole-fleet read started, since that read's snapshot is then the newer one.
   It also keeps an Agent it finds absent when a change to that Agent was announced during the read.
 - Handled: a list whose fresh read was discarded answers from the old map, so it can return an Agent already deleted.
   No read is discarded, so a list answers from a read that started after every change it must see.

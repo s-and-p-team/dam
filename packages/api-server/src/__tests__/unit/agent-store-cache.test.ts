@@ -690,4 +690,129 @@ describe("the row-backed Agent cache", () => {
     expect(directReads()).toBe(direct);
     expect(reads()).toBe(fleet);
   });
+
+  // TEST_SCENARIO: A change announced after a direct read installed an Agent, and before a whole-fleet read started, proves that read's snapshot is the newer one: the notification follows the commit. Its view is stored, not disputed. Before the fix a list answered the direct read's older version.
+  it("stores a newer version a whole-fleet read found after an announced change", async () => {
+    const { cache, setFleet } = await world();
+    setFleet([agentRows("agent-x", "sub-1", { image: "agent:1" })]);
+    await cache.snapshot();
+    cache.invalidate("agent-x");
+    setFleet([agentRows("agent-x", "sub-1", { image: "agent:2" })]);
+    expect((await cache.get("agent-x"))?.spec).toMatchObject({
+      image: "agent:2",
+    });
+    setFleet([agentRows("agent-x", "sub-1", { image: "agent:3" })]);
+    cache.invalidate("agent-x");
+    const listed = await cache.list();
+    expect(listed.map((obj) => obj.spec)).toMatchObject([{ image: "agent:3" }]);
+  });
+
+  // TEST_SCENARIO: The same for an Agent created after a direct read found none. Before the fix a list answered without it.
+  it("stores an Agent a whole-fleet read found created after an announced change", async () => {
+    const { cache, setFleet } = await world();
+    setFleet([]);
+    await cache.snapshot();
+    expect(await cache.get("agent-x")).toBeNull();
+    setFleet([agentRows("agent-x", "sub-1")]);
+    cache.invalidate("agent-x");
+    expect((await cache.list()).map((obj) => obj.metadata?.name)).toEqual([
+      "agent-x",
+    ]);
+  });
+
+  // TEST_SCENARIO: The same for an Agent the cache held, that a direct read found deleted and that was then created again. Before the fix a list answered without it.
+  it("stores an Agent created again after a direct read found it deleted", async () => {
+    const { cache, setFleet } = await world();
+    setFleet([agentRows("agent-x", "sub-1")]);
+    await cache.snapshot();
+    cache.invalidate("agent-x");
+    setFleet([]);
+    expect(await cache.get("agent-x")).toBeNull();
+    setFleet([agentRows("agent-x", "sub-1")]);
+    cache.invalidate("agent-x");
+    expect((await cache.list()).map((obj) => obj.metadata?.name)).toEqual([
+      "agent-x",
+    ]);
+  });
+
+  // TEST_SCENARIO: The same for an Agent deleted after a direct read installed it. Before the fix a list answered the deleted Agent.
+  it("stores a deletion a whole-fleet read found after an announced change", async () => {
+    const { cache, setFleet, observed } = await world();
+    await cache.snapshot();
+    setFleet([rowsOf({}), agentRows("agent-x", "sub-1")]);
+    expect((await cache.get("agent-x"))?.metadata?.name).toBe("agent-x");
+    setFleet([rowsOf({})]);
+    cache.invalidate("agent-x");
+    expect((await cache.list()).map((obj) => obj.metadata?.name)).toEqual([
+      "agent-abc",
+    ]);
+    expect(observed).toEqual([
+      { kind: "add", id: "agent-abc" },
+      { kind: "add", id: "agent-x" },
+      { kind: "delete", id: "agent-x" },
+    ]);
+  });
+
+  // TEST_SCENARIO: A request can name an id no Agent has. A direct read that finds no row for it records nothing, so such gets do not grow the cache, and nothing about that id can make a later whole-fleet read dispute the Agent once it is created. Before the fix the record held the Agent out of a list until its notification arrived.
+  it("records nothing for an id no Agent had", async () => {
+    const { cache, setFleet } = await world();
+    await cache.snapshot();
+    expect(await cache.get("agent-x")).toBeNull();
+    setFleet([rowsOf({}), agentRows("agent-x", "sub-1")]);
+    cache.invalidate("agent-other");
+    expect(
+      (await cache.list()).map((obj) => obj.metadata?.name).sort(),
+    ).toEqual(["agent-abc", "agent-x"]);
+  });
+
+  // TEST_SCENARIO: An Agent created and deleted before the cache held it was still named by a notification, so a direct read that finds it gone records the deletion. A whole-fleet read with a later ticket but an older snapshot that still has the Agent must not list it.
+  it("does not list an Agent a notification named and a direct read found gone", async () => {
+    const { cache, setFleet, setOnRead, setOnReadOne } = await world();
+    await cache.snapshot();
+    cache.invalidate("agent-x");
+    const direct = deferred();
+    setOnReadOne(() => direct.promise);
+    const got = cache.get("agent-x");
+    setOnReadOne(() => {});
+    setFleet([rowsOf({}), agentRows("agent-x", "sub-1")]);
+    const fleetRead = deferred();
+    setOnRead(() => fleetRead.promise);
+    const landing = cache.snapshot();
+    setOnRead(() => {});
+    direct.resolve();
+    expect(await got).toBeNull();
+    fleetRead.resolve();
+    await landing;
+    expect(cache.peekCached("agent-x")).toBeNull();
+  });
+
+  // TEST_SCENARIO: A notification that lands while a whole-fleet read runs proves nothing about that read's snapshot, which may predate the commit. So a direct read's deletion still disputes the whole-fleet read's older view, and the Agent is not put back.
+  it("keeps a direct read's deletion when its notification lands during the whole-fleet read", async () => {
+    const { cache, setFleet, setOnRead, setOnReadOne, observed } =
+      await world();
+    setFleet([rowsOf({}), agentRows("agent-x", "sub-1")]);
+    await cache.snapshot();
+    cache.invalidate("agent-x");
+    setFleet([rowsOf({})]);
+    const direct = deferred();
+    setOnReadOne(() => direct.promise);
+    const got = cache.get("agent-x");
+    setOnReadOne(() => {});
+    setFleet([rowsOf({}), agentRows("agent-x", "sub-1")]);
+    const fleetRead = deferred();
+    setOnRead(() => fleetRead.promise);
+    const landing = cache.snapshot();
+    setOnRead(() => {});
+    direct.resolve();
+    expect(await got).toBeNull();
+    cache.invalidate("agent-x");
+    fleetRead.resolve();
+    await landing;
+    expect(cache.peekCached("agent-x")).toBeNull();
+    expect(observed).toEqual([
+      { kind: "add", id: "agent-abc" },
+      { kind: "add", id: "agent-x" },
+      { kind: "delete", id: "agent-x" },
+    ]);
+  });
 });
