@@ -85,16 +85,18 @@ export function createControlAgentStateCache(deps: {
    * A read's ticket is taken in the order the code starts it, but its database
    * snapshot is taken at its first query, so a direct read with an earlier
    * ticket can see a newer database than a whole-fleet read with a later one.
-   * A whole-fleet read that finds an Agent absent does not remove it when a
-   * direct read installed it since the last whole-fleet read, or a change to it
-   * was announced after the read started: the Agent stays, `disputed`, and is
-   * not current, so the next read settles it.
+   * So a whole-fleet read whose view of an Agent differs from what a direct read
+   * installed since the last whole-fleet read stored neither stores nor
+   * announces its view: it keeps the direct read's, and records the dispute as
+   * an invalidation of that id, so only a read started after the dispute can
+   * settle it and a list does not join an older one. A whole-fleet read also
+   * keeps an Agent it finds absent when a change to that Agent was announced
+   * after the read started; that invalidation already leaves it stale.
    */
   let sequence = 0;
   let fleetAt = 0;
   const installedAt = new Map<string, number>();
   const invalidatedAt = new Map<string, number>();
-  const disputed = new Set<string>();
   let fleetInvalidatedAt = 0;
   let lastInvalidation = 0;
   let newestRead: { startedAt: number; done: Promise<void> } | undefined;
@@ -104,7 +106,6 @@ export function createControlAgentStateCache(deps: {
     const at = installedSeq(id);
     return (
       fleetAt > 0 &&
-      !disputed.has(id) &&
       at > fleetInvalidatedAt &&
       at > (invalidatedAt.get(id) ?? 0)
     );
@@ -112,7 +113,6 @@ export function createControlAgentStateCache(deps: {
   const nothingStale = () =>
     fleetAt > 0 &&
     fleetAt > fleetInvalidatedAt &&
-    disputed.size === 0 &&
     [...invalidatedAt.keys()].every(isCurrent);
 
   const observeChange = (before: KubeObject | undefined, after: KubeObject) => {
@@ -132,32 +132,36 @@ export function createControlAgentStateCache(deps: {
     const next = new Map<string, KubeObject>();
     for (const row of rows) next.set(row.agent.id, resourceFromRows(row));
     const installed = new Map<string, KubeObject>();
-    const nowDisputed = new Set<string>();
+    const disputed: string[] = [];
+    const directSinceFleet = (id: string) => installedAt.has(id);
     for (const [id, obj] of cached) {
       if (installedSeq(id) > startedAt) installed.set(id, obj);
       else if (next.has(id)) continue;
-      else if (
-        installedAt.has(id) ||
-        (invalidatedAt.get(id) ?? 0) > startedAt
-      ) {
+      else if (directSinceFleet(id)) {
         installed.set(id, obj);
-        nowDisputed.add(id);
-      } else deps.observe?.("delete", obj);
+        disputed.push(id);
+      } else if ((invalidatedAt.get(id) ?? 0) > startedAt)
+        installed.set(id, obj);
+      else deps.observe?.("delete", obj);
     }
     for (const [id, obj] of next) {
       if (installedSeq(id) > startedAt) continue;
-      observeChange(cached.get(id), obj);
+      const before = cached.get(id);
+      if (directSinceFleet(id) && !isDeepStrictEqual(before, obj)) {
+        if (before) installed.set(id, before);
+        disputed.push(id);
+        continue;
+      }
+      observeChange(before, obj);
       installed.set(id, obj);
     }
-    for (const id of [...disputed])
-      if (installedSeq(id) <= startedAt) disputed.delete(id);
-    for (const id of nowDisputed) disputed.add(id);
     cached = installed;
     fleetAt = startedAt;
     for (const [id, at] of installedAt)
       if (at <= startedAt) installedAt.delete(id);
     for (const id of [...invalidatedAt.keys()])
       if (isCurrent(id)) invalidatedAt.delete(id);
+    for (const id of disputed) invalidate(id);
   };
 
   /**
@@ -187,7 +191,6 @@ export function createControlAgentStateCache(deps: {
       if (resource === null) cached.delete(id);
       else cached.set(id, resource);
       installedAt.set(id, startedAt);
-      disputed.delete(id);
       if (isCurrent(id)) invalidatedAt.delete(id);
       if (resource !== null) observeChange(before, resource);
       else if (before) deps.observe?.("delete", before);
@@ -275,7 +278,6 @@ export function createControlAgentStateCache(deps: {
       cached = new Map();
       fleetAt = 0;
       installedAt.clear();
-      disputed.clear();
       await stopFeed();
     },
   };

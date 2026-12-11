@@ -92,6 +92,7 @@ const world = async () => {
   let onRead: () => void | Promise<void> = () => {};
   let onReadOne: () => void | Promise<void> = () => {};
   let reads = 0;
+  let directReads = 0;
   const observed: Array<{ kind: string; id: string | undefined }> = [];
   vi.resetModules();
   vi.doMock("../../modules/agent-store/control-read.js", () => ({
@@ -103,6 +104,7 @@ const world = async () => {
     },
     readOneAgent: async (_db: unknown, id: string) => {
       const seen = fleet.find((row) => row.agent.id === id) ?? null;
+      directReads += 1;
       await onReadOne();
       return seen;
     },
@@ -138,6 +140,7 @@ const world = async () => {
       onReadOne = hook;
     },
     reads: () => reads,
+    directReads: () => directReads,
   };
 };
 
@@ -571,5 +574,120 @@ describe("the row-backed Agent cache", () => {
     await cache.stop();
     reading.resolve();
     await expect(listing).rejects.toThrow(/the agent store is stopping/);
+  });
+
+  // TEST_SCENARIO: Two whole-fleet reads are in flight, both with snapshots older than an Agent a slower direct read then installs. The first lands without it and disputes it. The second started before that dispute, so it must not settle it: it must not drop the Agent or announce a delete, and a list must not join it but read again. Before the fix the second read dropped the Agent, announced its deletion, and the list that joined it answered without it.
+  it("does not settle a dispute with a read that started before it", async () => {
+    const { cache, setFleet, setOnRead, setOnReadOne, observed } =
+      await world();
+    await cache.snapshot();
+    setFleet([rowsOf({}), agentRows("agent-x", "sub-1")]);
+    const direct = deferred();
+    setOnReadOne(() => direct.promise);
+    const got = cache.get("agent-x");
+    setOnReadOne(() => {});
+    setFleet([rowsOf({})]);
+    const first = deferred();
+    setOnRead(() => first.promise);
+    const firstLanding = cache.snapshot();
+    const second = deferred();
+    setOnRead(() => second.promise);
+    const secondLanding = cache.snapshot();
+    setOnRead(() => {});
+    direct.resolve();
+    await got;
+    first.resolve();
+    await firstLanding;
+    setFleet([rowsOf({}), agentRows("agent-x", "sub-1")]);
+    const listing = cache.list();
+    second.resolve();
+    await secondLanding;
+    expect(cache.peekCached("agent-x")?.metadata?.name).toBe("agent-x");
+    expect((await listing).map((obj) => obj.metadata?.name)).toEqual([
+      "agent-abc",
+      "agent-x",
+    ]);
+    expect(observed).toEqual([
+      { kind: "add", id: "agent-abc" },
+      { kind: "add", id: "agent-x" },
+    ]);
+  });
+
+  // TEST_SCENARIO: The mirror case. A direct read with the earlier ticket and the newer snapshot finds an Agent deleted, and a whole-fleet read with a later ticket, whose snapshot came first, still holds it. The whole-fleet read must not put the Agent back or announce it again; the next read settles it. Before the fix it announced the Agent's deletion, its return and its deletion again.
+  it("does not put back an Agent a direct read found deleted", async () => {
+    const { cache, setFleet, setOnRead, setOnReadOne, observed } =
+      await world();
+    setFleet([rowsOf({}), agentRows("agent-x", "sub-1")]);
+    await cache.snapshot();
+    cache.invalidate("agent-x");
+    setFleet([rowsOf({})]);
+    const direct = deferred();
+    setOnReadOne(() => direct.promise);
+    const got = cache.get("agent-x");
+    setOnReadOne(() => {});
+    setFleet([rowsOf({}), agentRows("agent-x", "sub-1")]);
+    const fleetRead = deferred();
+    setOnRead(() => fleetRead.promise);
+    const landing = cache.snapshot();
+    setOnRead(() => {});
+    direct.resolve();
+    expect(await got).toBeNull();
+    fleetRead.resolve();
+    await landing;
+    expect(cache.peekCached("agent-x")).toBeNull();
+    setFleet([rowsOf({})]);
+    expect((await cache.list()).map((obj) => obj.metadata?.name)).toEqual([
+      "agent-abc",
+    ]);
+    expect(observed).toEqual([
+      { kind: "add", id: "agent-abc" },
+      { kind: "add", id: "agent-x" },
+      { kind: "delete", id: "agent-x" },
+    ]);
+  });
+
+  // TEST_SCENARIO: The same for a newer version: a whole-fleet read with an older snapshot must not roll back, or announce, a version a direct read installed since the last whole-fleet read.
+  it("does not roll back a version a direct read installed", async () => {
+    const { cache, setFleet, setOnRead, setOnReadOne, observed } =
+      await world();
+    setFleet([agentRows("agent-abc", "sub-1", { image: "agent:1" })]);
+    await cache.snapshot();
+    cache.invalidate("agent-abc");
+    setFleet([agentRows("agent-abc", "sub-1", { image: "agent:2" })]);
+    const direct = deferred();
+    setOnReadOne(() => direct.promise);
+    const got = cache.get("agent-abc");
+    setOnReadOne(() => {});
+    setFleet([agentRows("agent-abc", "sub-1", { image: "agent:1" })]);
+    const fleetRead = deferred();
+    setOnRead(() => fleetRead.promise);
+    const landing = cache.snapshot();
+    setOnRead(() => {});
+    direct.resolve();
+    await got;
+    fleetRead.resolve();
+    await landing;
+    expect(cache.peekCached("agent-abc")?.spec).toMatchObject({
+      image: "agent:2",
+    });
+    expect(observed).toEqual([
+      { kind: "add", id: "agent-abc" },
+      { kind: "update", id: "agent-abc" },
+    ]);
+  });
+
+  // TEST_SCENARIO: A direct read that starts after a dispute settles it: the Agent is current again, so the next get answers from the cache and a list needs no whole-fleet read.
+  it("settles a dispute with a direct read started after it", async () => {
+    const { cache, setFleet, reads, directReads } = await disputedAgent();
+    setFleet([rowsOf({}), agentRows("agent-x", "sub-1")]);
+    expect((await cache.get("agent-x"))?.metadata?.name).toBe("agent-x");
+    const direct = directReads();
+    const fleet = reads();
+    expect((await cache.get("agent-x"))?.metadata?.name).toBe("agent-x");
+    expect(
+      (await cache.list()).map((obj) => obj.metadata?.name).sort(),
+    ).toEqual(["agent-abc", "agent-x"]);
+    expect(directReads()).toBe(direct);
+    expect(reads()).toBe(fleet);
   });
 });
