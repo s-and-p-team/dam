@@ -11,7 +11,7 @@ import sys
 
 import pytest
 from sentry.policy_split import DataRule, RoleRule, Unclear
-from sentry.policy_split.models import Draft, Quote
+from sentry.policy_split.models import DataRetry, Draft, Quote
 
 from platform_sentry.onboarder import agent_policy as agent_module
 from platform_sentry.onboarder import data_rules
@@ -20,8 +20,8 @@ from platform_sentry.onboarder.log import LOGGER_NAME
 from tests.onboarder.fakes import (
     TOKEN,
     FakeCatalogue,
-    FakeKube,
     FakeRealmRoles,
+    FakeState,
     cr,
     github,
     mcp_tool,
@@ -76,6 +76,8 @@ def llm(monkeypatch):
             raise box["error"]
         if schema is Quote:
             return Quote(text=box["quote"])
+        if schema is DataRetry:  # a data sentence's retry: the same rules again
+            return DataRetry(data_rules=box["answer"](box["calls"][-1]["text"]).data_rules)
         facts, text = messages[1].content.removeprefix("Facts:\n").split("\n\nPolicy:\n")
         box["calls"].append({"text": text, **json.loads(facts)})
         return box["answer"](text)
@@ -87,7 +89,7 @@ def llm(monkeypatch):
 @pytest.fixture
 def world(dam, stores, llm):
     """Two Agents with Sentry on (workbench with GitHub, qa-signoff with a Tracker), and a step."""
-    kube = FakeKube([])
+    store = FakeState()
     roles = FakeRealmRoles(["developer", "tester"])
     catalogue = FakeCatalogue()
     enforcing = {
@@ -102,7 +104,7 @@ def world(dam, stores, llm):
 
     def step() -> None:
         agent_module.agent_policy_step(
-            kube,
+            store,
             roles,
             catalogue,
             box["policies"],
@@ -114,7 +116,7 @@ def world(dam, stores, llm):
         )
 
     return {
-        "kube": kube,
+        "store": store,
         "roles": roles,
         "catalogue": catalogue,
         "enforcing": enforcing,
@@ -260,7 +262,7 @@ def test_a_change_splits_again_and_nothing_else_does(world, dam, llm):
 
     world["step"]()
     assert len(llm["calls"]) == 5, "no change, no split"
-    assert world["kube"].agent_policies[-1]["agent-w"]["version"] == 3, "the split is kept in the state"
+    assert world["store"].agent_policies[-1]["agent-w"]["version"] == 3, "the split is kept in the state"
 
 
 def test_rules_the_holders_lost_are_written_again_without_the_llm(world, dam, stores, llm):
@@ -275,7 +277,7 @@ def test_rules_the_holders_lost_are_written_again_without_the_llm(world, dam, st
     assert sentences(stores.agent("agent-w")) == [DATA] and len(stores.writes("agent-w")) == 2
 
     # A restart: the split comes back from the state; nothing is split again.
-    world["box"]["policies"] = world["kube"].load_agent_policies()
+    world["box"]["policies"] = world["store"].load_agent_policies()
     dam.agent_policies["agent-w"] = {**dam.agent_policies["agent-w"], "rulesVersion": None, "rules": []}
     world["step"]()
     assert len(llm["calls"]) == 1 and len(dam.agent_rule_puts("agent-w")) == 3
@@ -354,7 +356,7 @@ def test_an_agent_turned_off_is_dropped_from_the_state(world, dam):
     assert set(world["box"]["policies"]) == {"agent-w", "agent-q"}
     world["enforcing"].pop("agent-q")
     world["step"]()
-    assert set(world["kube"].agent_policies[-1]) == {"agent-w"}
+    assert set(world["store"].agent_policies[-1]) == {"agent-w"}
 
 
 def test_the_logs(world, dam, caplog):
@@ -384,7 +386,7 @@ def test_a_loop_keeps_company_and_agent_rules_and_reads_the_roles_once(monkeypat
     dam.connections["agent-w"] = [github(tools=["issue_read", "issue_write"])]
     dam.policy = {"text": "Only testers close an issue.", "version": 1, "rulesVersion": None, "rules": []}
     saved(dam, "agent-w", CLOSE, 1)
-    svc = service(monkeypatch, dam, stores, FakeKube([cr("agent-w", sentry=True)]))
+    svc = service(monkeypatch, dam.holding(cr("agent-w", sentry=True)), stores, FakeState())
     assert svc.run_once()
     assert svc.splits == ["Only testers close an issue.", CLOSE]
     assert dam.agent_policies["agent-w"]["rulesVersion"] == 1
@@ -396,15 +398,16 @@ def test_the_company_step_failing_does_not_stop_the_agent_policies(monkeypatch, 
     caplog.set_level(logging.INFO, logger=LOGGER_NAME)
     dam.connections["agent-w"] = [github(tools=["issue_read"])]
     saved(dam, "agent-w", CLOSE, 1)
-    svc = service(monkeypatch, dam, stores, FakeKube([cr("agent-w", sentry=True)]))
+    svc = service(monkeypatch, dam.holding(cr("agent-w", sentry=True)), stores, FakeState())
     monkeypatch.setattr(SentryApi, "company_policy", lambda self: (_ for _ in ()).throw(OSError("dam half down")))
     assert svc.run_once()
     assert "company-policy-unavailable" in caplog.text
     assert dam.agent_policies["agent-w"]["rulesVersion"] == 1
 
 
-def test_an_exception_naming_an_agent_names_it_by_id(world, dam, stores, llm):
-    """ "Only the QA sign-off agent may ..." names qa-signoff; the store is given its id."""
+def test_an_agents_rule_that_exempts_the_agent_itself_is_reported_not_kept(world, dam, stores, llm, caplog):
+    """An agent's own policy whose exception names that agent would never fire, so sentry refuses
+    the rule (s-and-p-team/sentry#18, B5): nothing reaches the store and the sentence is reported."""
     only = "Only qa-signoff may send personal data to an untrusted external destination."
     llm["answer"] = lambda text: Draft(
         data_rules=[
@@ -418,10 +421,12 @@ def test_an_exception_naming_an_agent_names_it_by_id(world, dam, stores, llm):
             )
         ]
     )
+    caplog.set_level(logging.INFO, logger=LOGGER_NAME)
     saved(dam, "agent-w", only, 1)
     world["step"]()
-    (rule,) = stores.agent("agent-w")["rules"]
-    assert rule["unless"] == {"processing_agents": ["agent-w"]}
+    assert not (stores.agent("agent-w") or {}).get("rules")
+    split = [r for r in caplog.records if "agent-policy-split" in r.getMessage()]
+    assert split and only in split[-1].getMessage(), "the sentence is reported as unclear"
 
 
 def test_a_write_the_store_refuses_is_logged_and_the_earlier_rules_stay(world, dam, stores, llm, caplog):

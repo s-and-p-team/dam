@@ -404,6 +404,7 @@ describe("the owner's tool access and the Connection's view", () => {
     const { h, id } = await world("tickets");
     const app = createSentryApi({
       token: "sentry-service-token-of-the-install",
+      agents: { list: () => Promise.reject(new Error("not in this test")) },
       toolRules: sentryToolRulesOf({
         agentOf: async (agentId) =>
           agentId === "agent-1" ? { owner: "owner", sentry: true } : null,

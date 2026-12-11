@@ -135,13 +135,16 @@ async function describeAgent(
   description: string,
 ): Promise<void> {
   await openSettings(page, name, "General");
-  const box = page.getByRole("textbox").first();
+  const settings = page.getByRole("dialog");
+  const box = settings.getByRole("textbox").first();
   if ((await box.inputValue()) === description) return;
-  await box.fill(description);
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "Save", exact: true }),
-  ).toBeHidden({ timeout: 30_000 });
+  const save = settings.getByRole("button", { name: "Save", exact: true });
+  await expect(async () => {
+    await box.fill(description);
+    await expect(save).toBeVisible({ timeout: 5_000 });
+  }).toPass({ timeout: 2 * 60_000 });
+  await save.click();
+  await expect(save).toBeHidden({ timeout: 30_000 });
 }
 
 async function addBob(page: Page, name: string): Promise<void> {
@@ -201,7 +204,14 @@ async function addConnection(page: Page, name: string): Promise<void> {
     .last()
     .getByRole("button")
     .filter({ hasText: /restart|add|apply|confirm/i });
-  if (await restart.count()) await restart.first().click();
+  if (
+    (await restart.count()) &&
+    (await restart
+      .first()
+      .isEnabled({ timeout: 5_000 })
+      .catch(() => false))
+  )
+    await restart.first().click();
   await page.keyboard.press("Escape");
   await expect(
     page

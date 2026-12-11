@@ -12,7 +12,7 @@ The owner sees them in the tool access dialog and can change any of them, and a 
 
 An Agent can have **Sentry** on, a switch in its General settings that an install with Sentry shows, under the name the install gives it.
 Such an install sets Helm `sentry.enabled`, or `apiServer.sentry` for a Sentry installed apart.
-With it on, Sentry's onboarding watches the Agent.
+With it on, the api-server lists the Agent to Sentry's onboarding.
 Whenever its description is set or changes, the onboarding decides each tool and each operation of its MCP Connections from the description.
 It writes the result as tool rules whose origin is the description, one per tool or operation, each with the description's own words as its reason.
 
@@ -37,6 +37,8 @@ A group's shows beside its Default, and a rule from the description or copied fr
 The onboarding writes through an API of the api-server's own, `/internal/sentry`.
 It is served on a port the api-server's Service publishes and no ingress routes to, so it is reachable in the cluster only.
 Every request carries the install's service token as a bearer, or is refused.
+`GET /internal/sentry/agents` answers `{ agents }`, exactly the Agents with Sentry on, each `{ id, name, description }`: the name is the id when the Agent has none, and the description is trimmed.
+It reads them from the Agent store in charge, and a store it cannot read fails the request rather than answering an empty list.
 `GET /internal/sentry/agents/{agentId}/tool-rules` answers `{ agentId, connections }`, one entry per MCP Connection the Agent holds: `{ connection, name, host, tools, operations, rules }`.
 `tools` is null until the server's list was read, else one entry per tool, `{ name, readOnly, description? }`, with the description the server gives.
 So Sentry decides from the server's live tools and what each one does.
