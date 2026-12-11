@@ -1414,12 +1414,14 @@ export async function bootstrap() {
     config.sentryEnabled &&
     (await agentsRepo.get(agentId).catch(() => null))?.spec.sentry === true;
   let shuttingDown = false;
-  /* UNIT_BOUNDARY_DESCRIPTION: the Agents with Sentry on. Once shutdown has begun the store may answer an empty list, which the onboarder would take as every Agent gone, so it refuses instead; the check follows the read, so a shutdown that begins during it is caught too. */
-  const sentryAgentsNow = async () => {
+  /* UNIT_BOUNDARY_DESCRIPTION: every Agent, for the Sentry API's list. Once shutdown has begun the store may answer an empty list, which the onboarder would take as every Agent gone, so it refuses instead; the check follows the read, so a shutdown that begins during it is caught too. */
+  const agentsNowForSentry = async () => {
     const agents = await agentsRepo.list();
     if (shuttingDown) throw new Error("the api-server is shutting down");
-    return agents.filter((agent) => agent.spec.sentry === true);
+    return agents;
   };
+  const sentryAgentsNow = async () =>
+    (await agentsNowForSentry()).filter((agent) => agent.spec.sentry === true);
   const mcpHostOfGrant = async (agentId: string, connectionId: string) => {
     const granted =
       await createConnectionsRepository(db).listGrantedConnections(agentId);
@@ -3742,7 +3744,7 @@ export async function bootstrap() {
           port: config.sentryPort,
           token: config.sentryServiceToken,
           toolRules: sentryToolRules,
-          agents: { list: sentryAgentsNow },
+          agents: { list: agentsNowForSentry },
           companyPolicy: {
             read: companyPolicy.read,
             write: (version: number, rules: readonly CompanyRuleInput[]) =>

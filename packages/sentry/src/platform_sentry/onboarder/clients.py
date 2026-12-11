@@ -83,27 +83,41 @@ class JsonApi:
 
 
 class SentryApi(JsonApi):
-    """The internal Sentry API: the Agents with Sentry on, an agent's MCP Connections and their tool
+    """The internal Sentry API: the Agents, an agent's MCP Connections and their tool
     rules, the company security policy and the company rules, and each Agent's policy and its rules."""
 
     def agents(self) -> list[dict]:
-        """The Agents with Sentry on, as the platform's Agent store holds them, whichever store
-        ``agentStore.authority`` puts in charge: each ``{id, name, description}``. Raises
-        ``MalformedAnswer`` for a body with no ``agents`` list or an item without a string id, and
-        ``ApiError`` or the transport error when it is not answered with a 2xx: never an empty list
-        for an answer it could not read."""
+        """Every Agent, as the platform's Agent store holds it, whichever store
+        ``agentStore.authority`` puts in charge: ``{id, name, description, sentry: true}`` for an
+        Agent with Sentry on, and only ``{id, sentry: false}`` for one with Sentry off, whose
+        details Sentry never sees. It asks with ``include=sentry-off``. An api-server from before
+        that flag ignores it and lists only the Agents with Sentry on, with no ``sentry`` key: when
+        no item has the key, every item is taken as Sentry on, as the onboarder did before.
+        Raises ``MalformedAnswer`` for a body with no ``agents`` list, an item without a string
+        id, a ``sentry`` that is not a boolean, an answer where some items have ``sentry`` and
+        some do not, or an Agent with Sentry on whose name or description is not a string, and
+        ``ApiError`` or the transport error when it is not answered with a 2xx: never an empty
+        list for an answer it could not read."""
         path = "/internal/sentry/agents"
-        answer = self._call("GET", path)
+        answer = self._call("GET", f"{path}?include=sentry-off")
         items = answer.get("agents") if isinstance(answer, dict) else None
         if not isinstance(items, list):
             raise MalformedAnswer("GET", path, "the answer has no agents list")
         for i, item in enumerate(items):
             if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
                 raise MalformedAnswer("GET", path, f"agent {i} has no string id")
-            for key in ("name", "description"):
-                if item.get(key) is not None and not isinstance(item[key], str):
-                    raise MalformedAnswer("GET", path, f"agent {item['id']}'s {key} is not a string")
-        return items
+        flagged = [("sentry" in item) for item in items]
+        if any(flagged) and not all(flagged):
+            raise MalformedAnswer("GET", path, "some agents have a sentry flag and some do not")
+        listed = [item if "sentry" in item else {**item, "sentry": True} for item in items]
+        for item in listed:
+            if not isinstance(item["sentry"], bool):
+                raise MalformedAnswer("GET", path, f"agent {item['id']}'s sentry is not a boolean")
+            if item["sentry"]:
+                for key in ("name", "description"):
+                    if not isinstance(item.get(key), str):
+                        raise MalformedAnswer("GET", path, f"agent {item['id']}'s {key} is not a string")
+        return listed
 
     def connections(self, agent_id: str) -> list[dict]:
         """The agent's MCP Connections, each with its host, the tools the platform read from the
@@ -144,12 +158,14 @@ class SentryApi(JsonApi):
 
 
 class SentryAgents:
-    """The Agents with Sentry on, through the internal Sentry API, in the shape ``onboarding.step``
-    reads: one Agent resource each, ``{metadata: {name: id}, spec: {name, description, sentry: true}}``.
-    ``onboarding.load_agent_cr`` then gives the same facts it gave for the Agent's own resource (the
-    name falls back to the id, the description is trimmed), so the fingerprint is the same, and the
-    text of ``onboarding.py``, which is part of every fingerprint, does not change. ``agents()``
-    raises whatever ``SentryApi.agents`` raises: a list it could not read is never empty."""
+    """The Agents, through the internal Sentry API, in the shape ``onboarding.step`` reads: one
+    Agent resource each, ``{metadata: {name: id}, spec: {name, description, sentry: true}}`` for an
+    Agent with Sentry on and ``{metadata: {name: id}, spec: {sentry: false}}`` for one with Sentry
+    off, so the step tells an Agent turned off from one deleted. ``onboarding.load_agent_cr`` then
+    gives the same facts it gave for the Agent's own resource (the name falls back to the id, the
+    description is trimmed), so the fingerprint is the same, and the text of ``onboarding.py``,
+    which is part of every fingerprint, does not change. ``agents()`` raises whatever
+    ``SentryApi.agents`` raises: a list it could not read is never empty."""
 
     def __init__(self, api: SentryApi) -> None:
         self.api = api
@@ -158,7 +174,9 @@ class SentryAgents:
         return [
             {
                 "metadata": {"name": item["id"]},
-                "spec": {"name": item.get("name"), "description": item.get("description"), "sentry": True},
+                "spec": {"name": item["name"], "description": item["description"], "sentry": True}
+                if item["sentry"]
+                else {"sentry": False},
             }
             for item in self.api.agents()
         ]
