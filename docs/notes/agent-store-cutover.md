@@ -31,6 +31,8 @@ The cache now orders every read and every invalidation on one sequence (s-and-p-
   Lists now join the newest whole-fleet read in flight, and an overtaken read is stored with only the changed Agent left stale.
 - Handled: an older whole-fleet read that lands after a direct read installed a newer Agent can remove that Agent and record its removal, which the next relist does not undo.
   Each id remembers the start of the read that installed it, and an older read never replaces it, whether it is present or deleted.
+  A read's order is when the code starts it, and its database snapshot comes at its first query, so the two can invert.
+  A whole-fleet read that finds an Agent absent therefore keeps it, not current, when a direct read installed it since the last whole-fleet read or its change was announced during the read; the next read settles it.
 - Handled: a list whose fresh read was discarded answers from the old map, so it can return an Agent already deleted.
   No read is discarded, so a list answers from a read that started after every change it must see.
 - Open: after the feed reconnects, a refresh started before the resubscription can stand in for a new one, so a change made while disconnected stays unseen until the periodic relist; a reconnect snapshot must start after the subscription is live.

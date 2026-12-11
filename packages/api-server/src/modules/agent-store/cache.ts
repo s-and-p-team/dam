@@ -78,12 +78,23 @@ export function createControlAgentStateCache(deps: {
    * that finishes last never removes or rolls back what a newer read installed.
    * `fleetAt` is the start of the newest whole-fleet read stored, which installed
    * every id, present or absent; `installedAt` holds only the ids a newer direct
-   * read installed after it. Zero means no whole-fleet read was stored yet.
+   * read installed after it. Zero means no whole-fleet read was stored yet, and
+   * until one is, no entry is current: a change committed before the feed
+   * listened is never announced, so only a whole-fleet read settles it.
+   *
+   * A read's ticket is taken in the order the code starts it, but its database
+   * snapshot is taken at its first query, so a direct read with an earlier
+   * ticket can see a newer database than a whole-fleet read with a later one.
+   * A whole-fleet read that finds an Agent absent does not remove it when a
+   * direct read installed it since the last whole-fleet read, or a change to it
+   * was announced after the read started: the Agent stays, `disputed`, and is
+   * not current, so the next read settles it.
    */
   let sequence = 0;
   let fleetAt = 0;
   const installedAt = new Map<string, number>();
   const invalidatedAt = new Map<string, number>();
+  const disputed = new Set<string>();
   let fleetInvalidatedAt = 0;
   let lastInvalidation = 0;
   let newestRead: { startedAt: number; done: Promise<void> } | undefined;
@@ -92,12 +103,16 @@ export function createControlAgentStateCache(deps: {
   const isCurrent = (id: string) => {
     const at = installedSeq(id);
     return (
-      at > 0 && at > fleetInvalidatedAt && at > (invalidatedAt.get(id) ?? 0)
+      fleetAt > 0 &&
+      !disputed.has(id) &&
+      at > fleetInvalidatedAt &&
+      at > (invalidatedAt.get(id) ?? 0)
     );
   };
   const nothingStale = () =>
     fleetAt > 0 &&
     fleetAt > fleetInvalidatedAt &&
+    disputed.size === 0 &&
     [...invalidatedAt.keys()].every(isCurrent);
 
   const observeChange = (before: KubeObject | undefined, after: KubeObject) => {
@@ -117,15 +132,26 @@ export function createControlAgentStateCache(deps: {
     const next = new Map<string, KubeObject>();
     for (const row of rows) next.set(row.agent.id, resourceFromRows(row));
     const installed = new Map<string, KubeObject>();
+    const nowDisputed = new Set<string>();
     for (const [id, obj] of cached) {
       if (installedSeq(id) > startedAt) installed.set(id, obj);
-      else if (!next.has(id)) deps.observe?.("delete", obj);
+      else if (next.has(id)) continue;
+      else if (
+        installedAt.has(id) ||
+        (invalidatedAt.get(id) ?? 0) > startedAt
+      ) {
+        installed.set(id, obj);
+        nowDisputed.add(id);
+      } else deps.observe?.("delete", obj);
     }
     for (const [id, obj] of next) {
       if (installedSeq(id) > startedAt) continue;
       observeChange(cached.get(id), obj);
       installed.set(id, obj);
     }
+    for (const id of [...disputed])
+      if (installedSeq(id) <= startedAt) disputed.delete(id);
+    for (const id of nowDisputed) disputed.add(id);
     cached = installed;
     fleetAt = startedAt;
     for (const [id, at] of installedAt)
@@ -161,6 +187,7 @@ export function createControlAgentStateCache(deps: {
       if (resource === null) cached.delete(id);
       else cached.set(id, resource);
       installedAt.set(id, startedAt);
+      disputed.delete(id);
       if (isCurrent(id)) invalidatedAt.delete(id);
       if (resource !== null) observeChange(before, resource);
       else if (before) deps.observe?.("delete", before);
@@ -203,6 +230,10 @@ export function createControlAgentStateCache(deps: {
             : startRead()
         ).done;
       }
+      if (stopped)
+        throw new Error(
+          "agent store: the agent store is stopping, so there is no list to answer",
+        );
       if (fleetAt === 0)
         throw new Error(
           "agent store: no read of the Agents has completed yet, so there is no list to answer",
@@ -244,6 +275,7 @@ export function createControlAgentStateCache(deps: {
       cached = new Map();
       fleetAt = 0;
       installedAt.clear();
+      disputed.clear();
       await stopFeed();
     },
   };

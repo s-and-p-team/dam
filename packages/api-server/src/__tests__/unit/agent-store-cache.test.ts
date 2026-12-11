@@ -141,6 +141,28 @@ const world = async () => {
   };
 };
 
+/* UNIT_BOUNDARY_DESCRIPTION: a cache where a direct read with the earlier ticket installed agent-x and a whole-fleet read with a later ticket, whose snapshot came first, then landed without it, with no notification of agent-x in between. The database no longer holds agent-x. */
+const disputedAgent = async () => {
+  const w = await world();
+  const { cache, setFleet, setOnRead, setOnReadOne } = w;
+  await cache.snapshot();
+  setFleet([rowsOf({}), agentRows("agent-x", "sub-1")]);
+  const direct = deferred();
+  setOnReadOne(() => direct.promise);
+  const got = cache.get("agent-x");
+  setOnReadOne(() => {});
+  setFleet([rowsOf({})]);
+  const fleetRead = deferred();
+  setOnRead(() => fleetRead.promise);
+  const landing = cache.snapshot();
+  setOnRead(() => {});
+  direct.resolve();
+  await got;
+  fleetRead.resolve();
+  await landing;
+  return w;
+};
+
 describe("the row-backed Agent cache", () => {
   // TEST_SCENARIO: The relist exists as a drift backstop, and an idle fleet is what it almost always sees. A relist that finds every row exactly as it left it must announce nothing, or every owner's browser refetches its Agents every thirty seconds for no change at all. Before the fix this observed one `update` per Agent per relist.
   it("announces nothing when a relist finds an unchanged fleet", async () => {
@@ -415,10 +437,10 @@ describe("the row-backed Agent cache", () => {
     await cache.snapshot();
     const older = deferred();
     setOnRead(() => older.promise);
+    cache.invalidate("agent-abc");
     const landing = cache.snapshot();
     setOnRead(() => {});
     setFleet([]);
-    cache.invalidate("agent-abc");
     expect(await cache.get("agent-abc")).toBeNull();
     older.resolve();
     await landing;
@@ -446,5 +468,108 @@ describe("the row-backed Agent cache", () => {
     expect(cache.peekCached("agent-abc")?.spec).toMatchObject({
       image: "agent:2",
     });
+  });
+
+  // TEST_SCENARIO: A read's ticket is taken when the code starts it, but its database snapshot at its first query. So a direct read with the earlier ticket can see an Agent just created while a whole-fleet read with a later ticket, whose snapshot came first, does not, and the Agent's notification lands while that read runs. The whole-fleet read must not remove the Agent or announce its deletion: it leaves it stale, and the next read settles it. Before the fix it announced a delete and dropped the Agent.
+  it("does not delete an Agent a direct read installed when a whole-fleet read with an older snapshot lands", async () => {
+    const { cache, setFleet, setOnRead, setOnReadOne, observed, reads } =
+      await world();
+    await cache.snapshot();
+    setFleet([rowsOf({}), agentRows("agent-x", "sub-1")]);
+    const direct = deferred();
+    setOnReadOne(() => direct.promise);
+    const got = cache.get("agent-x");
+    setOnReadOne(() => {});
+    setFleet([rowsOf({})]);
+    const fleetRead = deferred();
+    setOnRead(() => fleetRead.promise);
+    const landing = cache.snapshot();
+    setOnRead(() => {});
+    direct.resolve();
+    expect((await got)?.metadata?.name).toBe("agent-x");
+    cache.invalidate("agent-x");
+    fleetRead.resolve();
+    await landing;
+    expect(observed).toEqual([
+      { kind: "add", id: "agent-abc" },
+      { kind: "add", id: "agent-x" },
+    ]);
+    expect(cache.peekCached("agent-x")?.metadata?.name).toBe("agent-x");
+    setFleet([rowsOf({}), agentRows("agent-x", "sub-1")]);
+    const before = reads();
+    expect((await cache.list()).map((obj) => obj.metadata?.name)).toEqual([
+      "agent-abc",
+      "agent-x",
+    ]);
+    expect(reads()).toBe(before + 1);
+  });
+
+  // TEST_SCENARIO: The same inversion with no notification yet. The Agent stays until a read settles it, and when the next whole-fleet read, started after nothing else touched it, still finds it absent, it is removed and its deletion announced.
+  it("settles an Agent a whole-fleet read disputed at the next whole-fleet read", async () => {
+    const { cache, observed } = await disputedAgent();
+    expect(cache.peekCached("agent-x")?.metadata?.name).toBe("agent-x");
+    expect((await cache.list()).map((obj) => obj.metadata?.name)).toEqual([
+      "agent-abc",
+    ]);
+    expect(observed).toEqual([
+      { kind: "add", id: "agent-abc" },
+      { kind: "add", id: "agent-x" },
+      { kind: "delete", id: "agent-x" },
+    ]);
+  });
+
+  // TEST_SCENARIO: A disputed Agent is not current, so a get reads it from the database rather than answer the entry the whole-fleet read could not confirm.
+  it("reads a disputed Agent directly on a get", async () => {
+    const { cache } = await disputedAgent();
+    expect(await cache.get("agent-x")).toBeNull();
+  });
+
+  // TEST_SCENARIO: Two whole-fleet reads can invert the same way: the one with the earlier ticket takes the later snapshot and stores an Agent just created, then the one with the later ticket, whose snapshot came first, lands without it after the Agent's notification arrived. It must not remove the Agent or announce its deletion either.
+  it("does not delete an Agent announced during a whole-fleet read with an older snapshot", async () => {
+    const { cache, setFleet, setOnRead, observed } = await world();
+    await cache.snapshot();
+    setFleet([rowsOf({}), agentRows("agent-x", "sub-1")]);
+    const earlier = deferred();
+    setOnRead(() => earlier.promise);
+    const earlierLanding = cache.snapshot();
+    setFleet([rowsOf({})]);
+    const later = deferred();
+    setOnRead(() => later.promise);
+    const laterLanding = cache.snapshot();
+    setOnRead(() => {});
+    earlier.resolve();
+    await earlierLanding;
+    cache.invalidate("agent-x");
+    later.resolve();
+    await laterLanding;
+    expect(cache.peekCached("agent-x")?.metadata?.name).toBe("agent-x");
+    expect(observed).toEqual([
+      { kind: "add", id: "agent-abc" },
+      { kind: "add", id: "agent-x" },
+    ]);
+  });
+
+  // TEST_SCENARIO: Before the first whole-fleet read is stored, the feed may not have been listening, so a change committed then is never announced. Until a whole-fleet read is stored, a get must read the Agent from the database every time rather than answer what an earlier direct read installed.
+  it("reads an Agent directly on every get before a whole-fleet read was stored", async () => {
+    const { cache, setFleet } = await world();
+    setFleet([agentRows("agent-abc", "sub-1", { image: "agent:1" })]);
+    expect((await cache.get("agent-abc"))?.spec).toMatchObject({
+      image: "agent:1",
+    });
+    setFleet([agentRows("agent-abc", "sub-1", { image: "agent:2" })]);
+    expect((await cache.get("agent-abc"))?.spec).toMatchObject({
+      image: "agent:2",
+    });
+  });
+
+  // TEST_SCENARIO: A list whose read is in flight when the api-server stops must fail with a reason that says so, and never answer an empty fleet.
+  it("refuses a list that was reading when the cache stopped", async () => {
+    const { cache, setOnRead } = await world();
+    const reading = deferred();
+    setOnRead(() => reading.promise);
+    const listing = cache.list();
+    await cache.stop();
+    reading.resolve();
+    await expect(listing).rejects.toThrow(/the agent store is stopping/);
   });
 });
