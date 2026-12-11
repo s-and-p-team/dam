@@ -23,15 +23,20 @@ Nothing reads the rows yet and the custom resources stay authoritative.
 
 ## Known limits before a production switch
 
-The api-server's cache of the rows has known limits at fleet size; read them before a production install takes the switch.
+The api-server's cache of the rows had known limits at fleet size; read them before a production install takes the switch.
 Its redesign must meet each line below, and a test for each must fail without it.
+The cache now orders every read and every invalidation on one sequence (s-and-p-team/dam#35), and the lines marked handled are met by it, each with a test in `agent-store-cache.test.ts`.
 
-- Concurrent lists of a stale cache each read the whole fleet, and an invalidation during a read discards it: the read cost grows with readers and with change rate.
-- An older whole-fleet read that lands after a direct read installed a newer Agent can remove that Agent and record its removal, which the next relist does not undo.
-- A list whose fresh read was discarded answers from the old map, so it can return an Agent already deleted.
-- After the feed reconnects, a refresh started before the resubscription can stand in for a new one, so a change made while disconnected stays unseen until the periodic relist; a reconnect snapshot must start after the subscription is live.
-- A read shared between callers answers a caller only if it started after the change that caller needs to see.
-- If reads are shared or queued, a failed read fails only the callers that joined it, never the ones waiting behind it.
+- Handled: concurrent lists of a stale cache each read the whole fleet, and an invalidation during a read discards it: the read cost grows with readers and with change rate.
+  Lists now join the newest whole-fleet read in flight, and an overtaken read is stored with only the changed Agent left stale.
+- Handled: an older whole-fleet read that lands after a direct read installed a newer Agent can remove that Agent and record its removal, which the next relist does not undo.
+  Each id remembers the start of the read that installed it, and an older read never replaces it, whether it is present or deleted.
+- Handled: a list whose fresh read was discarded answers from the old map, so it can return an Agent already deleted.
+  No read is discarded, so a list answers from a read that started after every change it must see.
+- Open: after the feed reconnects, a refresh started before the resubscription can stand in for a new one, so a change made while disconnected stays unseen until the periodic relist; a reconnect snapshot must start after the subscription is live.
+  This is in the feed's refresh, not in the cache.
+- Handled: a read shared between callers answers a caller only if it started after the change that caller needs to see.
+- Handled: if reads are shared or queued, a failed read fails only the callers that joined it, never the ones waiting behind it.
 
 ## The switch release
 

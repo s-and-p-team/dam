@@ -77,18 +77,35 @@ const agentRows = (
   };
 };
 
+const deferred = () => {
+  let resolve!: () => void;
+  let reject!: (cause: Error) => void;
+  const promise = new Promise<void>((ok, fail) => {
+    resolve = ok;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+};
+
 const world = async () => {
   let fleet: AgentRows[] = [rowsOf({})];
-  let onRead: () => void = () => {};
+  let onRead: () => void | Promise<void> = () => {};
+  let onReadOne: () => void | Promise<void> = () => {};
+  let reads = 0;
   const observed: Array<{ kind: string; id: string | undefined }> = [];
   vi.resetModules();
   vi.doMock("../../modules/agent-store/control-read.js", () => ({
     readAgentRows: async () => {
-      onRead();
-      return fleet;
+      const seen = fleet;
+      reads += 1;
+      await onRead();
+      return seen;
     },
-    readOneAgent: async (_db: unknown, id: string) =>
-      fleet.find((row) => row.agent.id === id) ?? null,
+    readOneAgent: async (_db: unknown, id: string) => {
+      const seen = fleet.find((row) => row.agent.id === id) ?? null;
+      await onReadOne();
+      return seen;
+    },
   }));
   const { createControlAgentStateCache } =
     await import("../../modules/agent-store/cache.js");
@@ -114,9 +131,13 @@ const world = async () => {
     setFleet: (next: AgentRows[]) => {
       fleet = next;
     },
-    setOnRead: (hook: () => void) => {
+    setOnRead: (hook: () => void | Promise<void>) => {
       onRead = hook;
     },
+    setOnReadOne: (hook: () => void | Promise<void>) => {
+      onReadOne = hook;
+    },
+    reads: () => reads,
   };
 };
 
@@ -250,22 +271,180 @@ describe("the row-backed Agent cache", () => {
     ]);
   });
 
-  // TEST_SCENARIO: A read a change overtook is discarded. Before any read was stored the cache holds no Agents, so a list that answered then would report an empty fleet while Agents exist, and Sentry's onboarding would drop every one of them. Such a list refuses instead.
-  it("refuses a list while every read is overtaken before one was stored", async () => {
-    const { cache, setOnRead } = await world();
+  // TEST_SCENARIO: On a busy fleet a change lands during almost every whole-fleet read. Such a read is still what the fleet was when it started, so it is stored and only the changed Agent is left stale. A list must answer from it with one read rather than discard it, try again and refuse, which cost every caller up to three reads and an error until the next relist. Before the fix this list refused.
+  it("answers the fleet with one read when every read is overtaken", async () => {
+    const { cache, setOnRead, reads } = await world();
     setOnRead(() => cache.invalidate(null));
-    await expect(cache.list()).rejects.toThrow(/no read of the Agents/);
-  });
-
-  // TEST_SCENARIO: An overtaken first read is tried again, so a list answers the fleet once a read is stored, without the caller seeing the race.
-  it("answers the fleet when a read after an overtaken one is stored", async () => {
-    const { cache, setOnRead } = await world();
-    let reads = 0;
-    setOnRead(() => {
-      reads += 1;
-      if (reads === 1) cache.invalidate(null);
-    });
     const listed = await cache.list();
     expect(listed.map((obj) => obj.metadata?.name)).toEqual(["agent-abc"]);
+    expect(reads()).toBe(1);
+  });
+
+  // TEST_SCENARIO: Every open tab and the Sentry onboarder list the fleet, and they arrive together after a change. Callers of a stale cache share the whole-fleet read in flight, so the read cost does not grow with readers. Before the fix each of these lists read the whole fleet.
+  it("shares one whole-fleet read between concurrent lists", async () => {
+    const { cache, reads } = await world();
+    const lists = await Promise.all([
+      cache.list(),
+      cache.list(),
+      cache.list("sub-1"),
+      cache.list(),
+    ]);
+    for (const listed of lists)
+      expect(listed.map((obj) => obj.metadata?.name)).toEqual(["agent-abc"]);
+    expect(reads()).toBe(1);
+  });
+
+  // TEST_SCENARIO: A shared read is a view of the fleet when it started. A caller that comes after a change was announced must see that change, so it must not join a read that started before it, and starts its own.
+  it("does not answer a list from a shared read that started before its change", async () => {
+    const { cache, setFleet, setOnRead } = await world();
+    const first = deferred();
+    setOnRead(() => first.promise);
+    const before = cache.list();
+    setOnRead(() => {});
+    setFleet([rowsOf({}), agentRows("agent-def", "sub-1")]);
+    cache.invalidate("agent-def");
+    const after = await cache.list();
+    expect(after.map((obj) => obj.metadata?.name)).toEqual([
+      "agent-abc",
+      "agent-def",
+    ]);
+    first.resolve();
+    await before;
+    expect((await cache.list()).map((obj) => obj.metadata?.name)).toEqual([
+      "agent-abc",
+      "agent-def",
+    ]);
+  });
+
+  // TEST_SCENARIO: A shared read that fails must fail the callers that joined it, and nobody else: a caller that needed a newer read has its own, and one that comes after the failure reads again rather than inherit the error.
+  it("fails only the lists that joined a failed read", async () => {
+    const { cache, setOnRead } = await world();
+    const failing = deferred();
+    setOnRead(() => failing.promise);
+    const joined = [cache.list(), cache.list()];
+    setOnRead(() => {});
+    cache.invalidate("agent-abc");
+    const newer = cache.list();
+    failing.reject(new Error("the database went away"));
+    for (const list of joined)
+      await expect(list).rejects.toThrow(/the database went away/);
+    expect((await newer).map((obj) => obj.metadata?.name)).toEqual([
+      "agent-abc",
+    ]);
+    setOnRead(() => {});
+    expect((await cache.list()).map((obj) => obj.metadata?.name)).toEqual([
+      "agent-abc",
+    ]);
+  });
+
+  // TEST_SCENARIO: Before any whole-fleet read was stored the cache holds no Agents. A list then must never answer an empty fleet while Agents exist, or Sentry's onboarding would drop every one of them; when the read fails it refuses. The failed read is not joined again: the next list reads again and answers.
+  it("refuses a list when no whole-fleet read was ever stored", async () => {
+    const { cache, setOnRead } = await world();
+    setOnRead(() => {
+      throw new Error("the database went away");
+    });
+    await expect(cache.list()).rejects.toThrow(/the database went away/);
+    await expect(cache.list()).rejects.toThrow(/the database went away/);
+    setOnRead(() => {});
+    expect((await cache.list()).map((obj) => obj.metadata?.name)).toEqual([
+      "agent-abc",
+    ]);
+  });
+
+  // TEST_SCENARIO: A list whose fresh read a change overtook used to answer from the map before it, which can hold an Agent already deleted. The read is stored instead, so the list answers what the fleet was when its read started.
+  it("does not answer a deleted Agent after an overtaken read", async () => {
+    const { cache, setFleet, setOnRead } = await world();
+    await cache.list();
+    setFleet([]);
+    cache.invalidate("agent-abc");
+    setOnRead(() => cache.invalidate("agent-other"));
+    expect(await cache.list()).toEqual([]);
+  });
+
+  // TEST_SCENARIO: A whole-fleet read starts, an Agent is created, and a newer direct read installs it. When the older read finishes it must not store its view, which has no such Agent, over the newer one: the Agent would be missing from every list until its notification arrives. Before the fix it was missing.
+  it("keeps an Agent a newer direct read installed when an older read lands", async () => {
+    const { cache, setFleet, setOnRead, observed } = await world();
+    const older = deferred();
+    setOnRead(() => older.promise);
+    const landing = cache.snapshot();
+    setOnRead(() => {});
+    setFleet([rowsOf({}), agentRows("agent-new", "sub-1")]);
+    expect((await cache.get("agent-new"))?.metadata?.name).toBe("agent-new");
+    older.resolve();
+    await landing;
+    expect((await cache.list()).map((obj) => obj.metadata?.name)).toEqual([
+      "agent-new",
+      "agent-abc",
+    ]);
+    expect(cache.peekCached("agent-new")?.metadata?.name).toBe("agent-new");
+    expect(observed).toEqual([
+      { kind: "add", id: "agent-new" },
+      { kind: "add", id: "agent-abc" },
+    ]);
+  });
+
+  // TEST_SCENARIO: The same race against a newer whole-fleet read: older reads land last, in any order, and must change nothing the newer one stored.
+  it("keeps what a newer whole-fleet read stored when older ones land", async () => {
+    const { cache, setFleet, setOnRead, observed } = await world();
+    const oldest = deferred();
+    setOnRead(() => oldest.promise);
+    const oldestLanding = cache.snapshot();
+    const older = deferred();
+    setOnRead(() => older.promise);
+    const olderLanding = cache.snapshot();
+    setOnRead(() => {});
+    setFleet([rowsOf({}), agentRows("agent-new", "sub-1")]);
+    await cache.snapshot();
+    oldest.resolve();
+    await oldestLanding;
+    older.resolve();
+    await olderLanding;
+    expect((await cache.list()).map((obj) => obj.metadata?.name)).toEqual([
+      "agent-abc",
+      "agent-new",
+    ]);
+    expect(observed).toEqual([
+      { kind: "add", id: "agent-abc" },
+      { kind: "add", id: "agent-new" },
+    ]);
+  });
+
+  // TEST_SCENARIO: A deletion a newer direct read found is newer too. An older whole-fleet read that still holds the Agent must not bring it back, nor announce it again.
+  it("keeps a deletion a newer direct read found when an older read lands", async () => {
+    const { cache, setFleet, setOnRead, observed } = await world();
+    await cache.snapshot();
+    const older = deferred();
+    setOnRead(() => older.promise);
+    const landing = cache.snapshot();
+    setOnRead(() => {});
+    setFleet([]);
+    cache.invalidate("agent-abc");
+    expect(await cache.get("agent-abc")).toBeNull();
+    older.resolve();
+    await landing;
+    expect(await cache.list()).toEqual([]);
+    expect(observed).toEqual([
+      { kind: "add", id: "agent-abc" },
+      { kind: "delete", id: "agent-abc" },
+    ]);
+  });
+
+  // TEST_SCENARIO: A direct read can be slower than a whole-fleet read that started after it. When it lands it must not put back the older version of the Agent over the newer one the whole-fleet read stored.
+  it("keeps what a newer whole-fleet read stored when an older direct read lands", async () => {
+    const { cache, setFleet, setOnReadOne } = await world();
+    setFleet([agentRows("agent-abc", "sub-1", { image: "agent:1" })]);
+    await cache.snapshot();
+    cache.invalidate("agent-abc");
+    const slow = deferred();
+    setOnReadOne(() => slow.promise);
+    const direct = cache.get("agent-abc");
+    setOnReadOne(() => {});
+    setFleet([agentRows("agent-abc", "sub-1", { image: "agent:2" })]);
+    await cache.snapshot();
+    slow.resolve();
+    await direct;
+    expect(cache.peekCached("agent-abc")?.spec).toMatchObject({
+      image: "agent:2",
+    });
   });
 });

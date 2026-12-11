@@ -45,14 +45,19 @@ const withoutActivity = (obj: KubeObject): KubeObject => {
  * refetch, and one that finds a change whose notification was missed still
  * announces it.
  *
+ * A list of a stale cache joins the newest whole-fleet read in flight when that
+ * read started after the last invalidation, so concurrent lists cost one read,
+ * and it starts its own read otherwise. A read that a change overtook is still
+ * stored for every id no newer read installed; the overtaking change leaves its
+ * id stale. So a list answers only from reads that started after every change
+ * it must see, and before any whole-fleet read was stored it refuses rather
+ * than answer an empty fleet.
+ *
  * The version a caller waits to observe is the definition's generation, which is
  * what the custom resource's resourceVersion meant at every call site that
  * compares one: a write that bumps a rendered column bumps it, and one that only
  * moves a signal does not, exactly as before.
  */
-/* UNIT_BOUNDARY_DESCRIPTION: how many reads a list tries before the cache has stored one. A read a change overtook is discarded, and before any read was stored the cache holds no Agents, so a list then answers nothing rather than an empty fleet. */
-const FIRST_LIST_ATTEMPTS = 3;
-
 export function createControlAgentStateCache(deps: {
   db: Db;
   feed: AgentChangeFeed;
@@ -63,65 +68,102 @@ export function createControlAgentStateCache(deps: {
   invalidate(id: string | null): void;
 } {
   let cached = new Map<string, KubeObject>();
-  let listed = false;
-  let stored = false;
   let stopped = false;
   /**
-   * UNIT_BOUNDARY_DESCRIPTION: a read that started before a commit must not
-   * overwrite the invalidation that commit's notification caused.
-   * Every invalidation bumps a counter, and a read captures it and stores only
-   * when it has not moved.
+   * UNIT_BOUNDARY_DESCRIPTION: one counter orders every read start and every
+   * invalidation. A read takes a ticket when it starts. An entry is current when
+   * the read that installed it started after the last invalidation of its id and
+   * after the last invalidation of the whole fleet. An entry is replaced only by
+   * a read that started later than the read that installed it, so an older read
+   * that finishes last never removes or rolls back what a newer read installed.
+   * `fleetAt` is the start of the newest whole-fleet read stored, which installed
+   * every id, present or absent; `installedAt` holds only the ids a newer direct
+   * read installed after it. Zero means no whole-fleet read was stored yet.
    */
-  let generation = 0;
-  const stale = new Set<string>();
-  let staleAll = false;
+  let sequence = 0;
+  let fleetAt = 0;
+  const installedAt = new Map<string, number>();
+  const invalidatedAt = new Map<string, number>();
+  let fleetInvalidatedAt = 0;
+  let lastInvalidation = 0;
+  let newestRead: { startedAt: number; done: Promise<void> } | undefined;
 
-  const snapshot = async () => {
-    const epoch = generation;
+  const installedSeq = (id: string) => installedAt.get(id) ?? fleetAt;
+  const isCurrent = (id: string) => {
+    const at = installedSeq(id);
+    return (
+      at > 0 && at > fleetInvalidatedAt && at > (invalidatedAt.get(id) ?? 0)
+    );
+  };
+  const nothingStale = () =>
+    fleetAt > 0 &&
+    fleetAt > fleetInvalidatedAt &&
+    [...invalidatedAt.keys()].every(isCurrent);
+
+  const observeChange = (before: KubeObject | undefined, after: KubeObject) => {
+    if (!deps.observe) return;
+    if (!before) deps.observe("add", after);
+    else if (
+      !isDeepStrictEqual(withoutActivity(before), withoutActivity(after))
+    )
+      deps.observe("update", after);
+  };
+
+  const readFleet = async (startedAt: number) => {
     const rows = await deps.db.transaction(async (tx) => readAgentRows(tx), {
       isolationLevel: "repeatable read",
     });
-    if (generation !== epoch) {
-      listed = true;
-      return;
-    }
+    if (stopped || startedAt < fleetAt) return;
     const next = new Map<string, KubeObject>();
     for (const row of rows) next.set(row.agent.id, resourceFromRows(row));
-    if (deps.observe) {
-      for (const [id, obj] of cached)
-        if (!next.has(id)) deps.observe("delete", obj);
-      for (const [id, obj] of next) {
-        const before = cached.get(id);
-        if (!before) deps.observe("add", obj);
-        else if (
-          !isDeepStrictEqual(withoutActivity(before), withoutActivity(obj))
-        )
-          deps.observe("update", obj);
-      }
+    const installed = new Map<string, KubeObject>();
+    for (const [id, obj] of cached) {
+      if (installedSeq(id) > startedAt) installed.set(id, obj);
+      else if (!next.has(id)) deps.observe?.("delete", obj);
     }
-    cached = next;
-    listed = true;
-    stored = true;
-    stale.clear();
-    staleAll = false;
+    for (const [id, obj] of next) {
+      if (installedSeq(id) > startedAt) continue;
+      observeChange(cached.get(id), obj);
+      installed.set(id, obj);
+    }
+    cached = installed;
+    fleetAt = startedAt;
+    for (const [id, at] of installedAt)
+      if (at <= startedAt) installedAt.delete(id);
+    for (const id of [...invalidatedAt.keys()])
+      if (isCurrent(id)) invalidatedAt.delete(id);
   };
 
+  /**
+   * UNIT_BOUNDARY_DESCRIPTION: starts a whole-fleet read and makes it the read a
+   * list may join. A failed read rejects only the callers awaiting it, and it
+   * stops being joinable, so the next caller starts its own.
+   */
+  const startRead = () => {
+    const startedAt = ++sequence;
+    const read = { startedAt, done: readFleet(startedAt) };
+    newestRead = read;
+    const forget = () => {
+      if (newestRead === read) newestRead = undefined;
+    };
+    read.done.then(forget, forget);
+    return read;
+  };
+
+  const snapshot = async () => startRead().done;
+
   const live = async (id: string): Promise<KubeObject | null> => {
-    const epoch = generation;
+    const startedAt = ++sequence;
     const row = await readOneAgent(deps.db, id);
     const resource = row === null ? null : resourceFromRows(row);
-    if (generation === epoch) {
+    if (!stopped && installedSeq(id) < startedAt) {
       const before = cached.get(id);
       if (resource === null) cached.delete(id);
       else cached.set(id, resource);
-      stale.delete(id);
-      if (deps.observe && resource !== null) {
-        if (!before) deps.observe("add", resource);
-        else if (
-          !isDeepStrictEqual(withoutActivity(before), withoutActivity(resource))
-        )
-          deps.observe("update", resource);
-      } else if (deps.observe && before) deps.observe("delete", before);
+      installedAt.set(id, startedAt);
+      if (isCurrent(id)) invalidatedAt.delete(id);
+      if (resource !== null) observeChange(before, resource);
+      else if (before) deps.observe?.("delete", before);
     }
     return resource;
   };
@@ -129,12 +171,9 @@ export function createControlAgentStateCache(deps: {
   const stopFeed = () => deps.feed.stop();
 
   const invalidate = (id: string | null) => {
-    generation += 1;
-    if (id === null) {
-      staleAll = true;
-      return;
-    }
-    stale.add(id);
+    lastInvalidation = ++sequence;
+    if (id === null) fleetInvalidatedAt = lastInvalidation;
+    else invalidatedAt.set(id, lastInvalidation);
   };
 
   void deps.feed.start().catch((cause) => {
@@ -146,22 +185,25 @@ export function createControlAgentStateCache(deps: {
   return {
     async get(id) {
       if (stopped) return null;
-      if (listed && !staleAll && !stale.has(id)) {
-        const hit = cached.get(id);
-        if (hit) return hit;
-      }
+      const hit = cached.get(id);
+      if (hit && isCurrent(id)) return hit;
       return live(id);
     },
     peekCached(id) {
-      if (!listed) return null;
+      if (fleetAt === 0) return null;
       return cached.get(id) ?? null;
     },
     async list(owner) {
       if (stopped) return [];
-      if (!listed || staleAll || stale.size > 0) await snapshot();
-      for (let attempt = 1; !stored && attempt < FIRST_LIST_ATTEMPTS; attempt++)
-        await snapshot();
-      if (!stored)
+      if (!nothingStale()) {
+        const joinable = newestRead;
+        await (
+          joinable && joinable.startedAt > lastInvalidation
+            ? joinable
+            : startRead()
+        ).done;
+      }
+      if (fleetAt === 0)
         throw new Error(
           "agent store: no read of the Agents has completed yet, so there is no list to answer",
         );
@@ -200,7 +242,8 @@ export function createControlAgentStateCache(deps: {
     async stop() {
       stopped = true;
       cached = new Map();
-      listed = false;
+      fleetAt = 0;
+      installedAt.clear();
       await stopFeed();
     },
   };
