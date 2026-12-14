@@ -279,13 +279,15 @@ class RuleStore(MemoryRuleStore):
             raise ConnectionError("the database is down")
         return super()._load()
 
-    def replace(self, body, *, scope_kind, agent_name="", before_commit=None):
+    def replace(self, body, *, scope_kind, agent_name="", before_commit=None, may_replace=None):
         if self.down:
             raise ConnectionError("the database is down")
         self.writes.append((scope_kind, agent_name, json.loads(json.dumps(body))))
         if self.refuse is not None:
             raise WriteRefused(list(self.refuse))
-        return super().replace(body, scope_kind=scope_kind, agent_name=agent_name, before_commit=before_commit)
+        return super().replace(
+            body, scope_kind=scope_kind, agent_name=agent_name, before_commit=before_commit, may_replace=may_replace
+        )
 
     def forget(self, agent_name: str | None = None) -> None:
         with self._lock:
