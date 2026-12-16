@@ -27,8 +27,8 @@ E2E_SENTRY=1 SENTRY_E2E_GITHUB_PAT=... SENTRY_E2E_PROVIDER='IBM ETE LiteLLM Prox
 
 The LLM Secret has to exist before the install with Sentry, on a cluster that is up: on a new machine, `mise run cluster:install` without the overlay brings one up first.
 With Sentry in the values, `cluster:install` builds Sentry's two images (`//packages/sentry:oci` and `:oci-data-check`) and loads them with the platform's; `mise run cluster:build -- sentry` rebuilds and reloads them later and restarts the Sentry pod.
-The data check's image carries the classifier's weights that `packages/sentry/classifier.pin` names, fetched at their commit and checked against their digests.
-`SENTRY_CLASSIFIER_WEIGHTS` names a local directory with a `config.json` and `model.safetensors` to take instead, such as lab-data-governance's `classification/model/20260304` after `git lfs pull`.
+The data check's image carries the classifier's weights that sentry's own pin names (`sentry/data/classifier.pin`, at the sentry commit `packages/sentry/uv.lock` pins): the two assets of a `classifier-<version>` release of s-and-p-team/sentry, fetched by sentry's fetch command (`python -m sentry.classification.fetch`) and checked against their digests.
+`SENTRY_CLASSIFIER_WEIGHTS` names a local directory with a `config.json` and `model.safetensors` to copy instead (the command's `--from`), checked against the same digests, such as a directory an earlier `python -m sentry.classification.fetch <dir>` filled.
 `--project=sentry` runs the tier and its own setup, not the smoke suite or its shared setup.
 
 On an install that is not the e2e VM (`platform-k3s-test`), such as a local install a demo runs on, point the tier at that install's cluster and install: the run task sets `LIMA_INSTANCE` to the e2e VM, and `KUBECONFIG` goes before it.
