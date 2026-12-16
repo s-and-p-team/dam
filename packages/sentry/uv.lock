@@ -994,9 +994,9 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "sentry", extras = ["classifier", "postgres"], marker = "extra == 'data-check'", git = "https://github.com/s-and-p-team/sentry?rev=da6d5a3987d471434570e8e4ee416978f11dcc49" },
-    { name = "sentry", extras = ["llm", "rules-builder", "postgres"], marker = "extra == 'onboarder'", git = "https://github.com/s-and-p-team/sentry?rev=da6d5a3987d471434570e8e4ee416978f11dcc49" },
-    { name = "sentry", extras = ["postgres"], git = "https://github.com/s-and-p-team/sentry?rev=da6d5a3987d471434570e8e4ee416978f11dcc49" },
+    { name = "sentry", extras = ["classifier", "postgres"], marker = "extra == 'data-check'", git = "https://github.com/s-and-p-team/sentry?rev=c0fa22e944481d54cb5c8b48040a79464bd7a3cc" },
+    { name = "sentry", extras = ["llm", "rules-builder", "postgres"], marker = "extra == 'onboarder'", git = "https://github.com/s-and-p-team/sentry?rev=c0fa22e944481d54cb5c8b48040a79464bd7a3cc" },
+    { name = "sentry", extras = ["postgres"], git = "https://github.com/s-and-p-team/sentry?rev=c0fa22e944481d54cb5c8b48040a79464bd7a3cc" },
     { name = "torch", marker = "sys_platform == 'linux' and extra == 'data-check'", specifier = ">=2.2", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torch", marker = "sys_platform != 'linux' and extra == 'data-check'", specifier = ">=2.2" },
 ]
@@ -1616,7 +1616,7 @@ wheels = [
 [[package]]
 name = "sentry"
 version = "0.1.0"
-source = { git = "https://github.com/s-and-p-team/sentry?rev=da6d5a3987d471434570e8e4ee416978f11dcc49#da6d5a3987d471434570e8e4ee416978f11dcc49" }
+source = { git = "https://github.com/s-and-p-team/sentry?rev=c0fa22e944481d54cb5c8b48040a79464bd7a3cc#c0fa22e944481d54cb5c8b48040a79464bd7a3cc" }
 dependencies = [
     { name = "httpx" },
     { name = "jsonschema" },
