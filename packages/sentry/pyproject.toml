@@ -35,7 +35,7 @@ packages = ["src/platform_sentry"]
 # the lock's 7-day floor does not apply to it; it moves only when this rev does,
 # as the upstream skills and the user docs move with their repository's head.
 [tool.uv.sources]
-sentry = { git = "https://github.com/s-and-p-team/sentry", rev = "1bee5f143cf5889a4bea4191dc84461491994658" }
+sentry = { git = "https://github.com/s-and-p-team/sentry", rev = "8cabb4bc8af6d226460b57f4e819fde6f695c304" }
 # torch from the CPU-only index on Linux, as sentry's own pyproject takes it: uv
 # sources are not part of sentry's wheel, so a project depending on its
 # classifier extra names the index itself. No CUDA packages (nvidia-*, triton)
