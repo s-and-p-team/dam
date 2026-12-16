@@ -12,6 +12,8 @@ It runs on sentry, the platform-free core of Sentry, and on nothing else of Sent
 Sentry runs as one pod of the release, beside a small Postgres of its own.
 The pod has three containers: the **onboarder**, the **data check**, and an OPA that serves the data rules on the pod's loopback.
 Both of Sentry's services run on sentry's core, each from its own image: the onboarder's carries the LLM client and the rules builder, the data check's the classifier's model.
+The model's weights are not in this repository: sentry pins them (a `classifier-<version>` release of s-and-p-team/sentry, with each file's digest), and the data check's build fetches them with sentry's fetch command into `/opt/sentry/model`, which `CLASSIFICATION_MODEL_DIR` names.
+A new model reaches DAM when `packages/sentry` moves its sentry pin.
 
 ### The onboarder
 
