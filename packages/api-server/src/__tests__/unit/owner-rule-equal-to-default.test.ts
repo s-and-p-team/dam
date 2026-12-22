@@ -82,6 +82,7 @@ describe("an owner's rule equal to the Default", () => {
     const decisions = opaDecisionsOf(opa, () => {
       const key = `${id}|agent-1`;
       const held: AnsweredGrant = {
+        channels: null,
         connection: h.rows.get(id)!,
         toolAccess: h.grantAccess.get(key) ?? null,
       };

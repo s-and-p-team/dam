@@ -4,14 +4,10 @@ import { createBdd } from "playwright-bdd";
 import { mockTemplateId } from "../config.js";
 import { test } from "../fixtures.js";
 import type { Persona } from "../people.js";
+import { nightly } from "../schedules.js";
+import { exited, idOf, onThePlatform, unreachable } from "../scripted.js";
 
 const { Given, When, Then } = createBdd(test);
-
-const exited = "dam exited";
-
-/** UNIT_BOUNDARY_DESCRIPTION: a command the mock runs in its machine on every turn with the platform's CLI, as a harness's shell tool does, so the call leaves through the agent's gateway with the agent's own key. Its answer ends with the status the CLI exited with: 0 when the platform did what was asked, 1 when it refused. */
-const onThePlatform = (command: string) =>
-  `dam ${command} 2>&1; echo "${exited} $?"`;
 
 Given(
   "{word} has a running agent called {string} that answers with the agents it sees on the platform",
@@ -25,7 +21,33 @@ Given(
   "{word} has a running agent called {string} that deletes {string} on the platform when it answers",
   async ({ setup, world }, persona: Persona, name: string, other: string) =>
     setup.runningAgent(persona, name, {
-      shell: onThePlatform(`agent delete ${world.agent(other).id} --yes`),
+      shell: (self) =>
+        onThePlatform(`agent delete ${idOf(world, other, name, self)} --yes`),
+    }),
+);
+
+Given(
+  "{word} has a running agent called {string} that makes a schedule called {string} for itself on the platform when it answers",
+  async ({ setup, world }, persona: Persona, name: string, schedule: string) =>
+    setup.runningAgent(persona, name, {
+      shell: (self) => onThePlatform(nightly.command(world, self, schedule)),
+    }),
+);
+
+Given(
+  "{word} has a running agent called {string} that makes a schedule called {string} for {string} on the platform when it answers",
+  async (
+    { setup, world },
+    persona: Persona,
+    name: string,
+    schedule: string,
+    other: string,
+  ) =>
+    setup.runningAgent(persona, name, {
+      shell: (self) =>
+        onThePlatform(
+          nightly.command(world, idOf(world, other, name, self), schedule),
+        ),
     }),
 );
 
@@ -37,6 +59,54 @@ Given(
         `agent create ${world.unique(made)} --template ${mockTemplateId}`,
       ),
     }),
+);
+
+Given(
+  "{string} makes a schedule called {string} for {string} on the platform when it answers",
+  async ({ setup, world }, agent: string, schedule: string, other: string) =>
+    setup.script(agent, (self) =>
+      onThePlatform(
+        nightly.command(world, idOf(world, other, agent, self), schedule),
+      ),
+    ),
+);
+
+Given(
+  "{word} has a running agent called {string} that makes an App called {string} on the platform when it answers",
+  async ({ setup, world }, persona: Persona, name: string, app: string) =>
+    setup.runningAgent(persona, name, {
+      shell: onThePlatform(
+        `app create ${world.unique(app)} --endpoint web:8080`,
+      ),
+    }),
+);
+
+Given(
+  "{word} has switched off managing schedules for {string} on itself",
+  async ({ given, person }, persona: Persona, agent: string) =>
+    given.connections.switchOffOnKey(
+      await person(persona),
+      agent,
+      "itself",
+      "schedules:manage",
+    ),
+);
+
+Given(
+  "{word} has switched off managing schedules for {string} on its sub-agents",
+  async ({ given, person }, persona: Persona, agent: string) =>
+    given.connections.switchOffOnKey(
+      await person(persona),
+      agent,
+      "subAgents",
+      "schedules:manage",
+    ),
+);
+
+Given(
+  "{word} has taken the platform's connection from {string}",
+  async ({ given, person }, persona: Persona, agent: string) =>
+    given.connections.takePlatform(await person(persona), agent),
 );
 
 When(
@@ -71,14 +141,15 @@ Then(
     ),
 );
 
+/* UNIT_BOUNDARY_DESCRIPTION: the agent's command reached the platform and the platform refused it, whichever way: as forbidden, or as not found where the agent holds no role at all. Each Example's next step checks that nothing changed. */
 Then(
   "the platform refuses {string}",
-  async ({ driver, person, world }, agent: string) =>
-    driver.chat.expectAnswer(
-      await person(world.agent(agent).owner),
-      agent,
-      `${exited} 1`,
-    ),
+  async ({ driver, person, world }, agent: string) => {
+    const owner = await person(world.agent(agent).owner);
+    await driver.chat.expectAnswer(owner, agent, exited);
+    await driver.chat.expectAnswerWithout(owner, agent, `${exited} 0`);
+    await driver.chat.expectAnswerWithout(owner, agent, unreachable);
+  },
 );
 
 Then(

@@ -1,3 +1,4 @@
+import type { ActingPrincipal } from "../../core/escalation.js";
 import type { Meter } from "@opentelemetry/api";
 import type { Db } from "db";
 import type { Redis } from "ioredis";
@@ -24,6 +25,7 @@ import { createOtelPriceMetrics } from "./infrastructure/price-metrics.js";
 import {
   createModelInfoPriceFetch,
   hasPriceListing,
+  type PriceFetchImpl,
 } from "./infrastructure/model-info-prices.js";
 import { createProviderPriceStore } from "./infrastructure/provider-prices.js";
 import { createLivePriceBook } from "./infrastructure/price-book.js";
@@ -61,12 +63,9 @@ import {
   type AgentNames,
   type AgentPayers,
   type ConnectionNames,
-  type InvocationTasks,
-  type OwnedAgentAges,
   type SessionCategories,
   type SpendQuestionCloser,
 } from "./services/spend-service.js";
-import type { SpawnedSubAgents } from "./services/session-spend.js";
 import {
   createAgentSpend,
   type AgentSpendReader,
@@ -106,7 +105,10 @@ export interface SpendSystem {
   forOwner(deps: {
     ownerSub: string;
     agentBinding: readonly string[] | "*";
+    wholeAccount?: boolean;
     isAgentOwnedBy(agentId: string, ownerSub: string): Promise<boolean>;
+    acting: ActingPrincipal;
+    signedIn: boolean;
   }): SpendService;
   ceilingsForOperator: SpendCeilingsForOperator;
 }
@@ -129,12 +131,9 @@ export function composeSpendSystem(deps: {
   brandName: string;
   connectionNames: ConnectionNames;
   agentNames: AgentNames;
-  invocationTasks: InvocationTasks;
-  ownedAgents: OwnedAgentAges;
   sessions: SessionOwnership & SessionCategories;
-  subAgents: SpawnedSubAgents;
-  telemetryStoreOn: boolean;
   pricedConnections: PricedConnections;
+  fetchImpl: PriceFetchImpl;
 }): SpendSystem {
   const ledger = createSpendLedger(deps.db);
   const counters = createRedisDayCounters(deps.redis);
@@ -169,7 +168,7 @@ export function composeSpendSystem(deps: {
   });
   const prices = createPriceReader({
     connections: deps.pricedConnections,
-    fetch: createModelInfoPriceFetch(),
+    fetch: createModelInfoPriceFetch({ fetchImpl: deps.fetchImpl }),
     store: priceStore,
     operatorPrices: fixed.operatorPrices,
     metrics,
@@ -187,6 +186,7 @@ export function composeSpendSystem(deps: {
     ledger,
     counters,
     owners: deps.owners,
+    payers: deps.payers,
     sessions: deps.sessions,
     metrics,
     prices,
@@ -231,7 +231,6 @@ export function composeSpendSystem(deps: {
       ledger,
       payers: deps.payers,
       owners: deps.owners,
-      subAgents: deps.subAgents,
       meteringStart,
     }),
     async callRowsRetentionTick() {
@@ -251,6 +250,7 @@ export function composeSpendSystem(deps: {
       ledger,
       ingest,
       owners: deps.owners,
+      payers: deps.payers,
       sessions: deps.sessions,
       connections: deps.connections,
       brandName: deps.brandName,
@@ -274,7 +274,6 @@ export function composeSpendSystem(deps: {
         questions: deps.questions,
         payers: deps.payers,
         sessions: deps.sessions,
-        subAgents: deps.subAgents,
         meteringStart,
         connectionNames: async () =>
           new Map([
@@ -284,11 +283,6 @@ export function composeSpendSystem(deps: {
         liveAgentNames: () => deps.agentNames.namesOf(owner.ownerSub),
         lastKnownNames: (agentIds) =>
           lastKnownNames.namesOf(owner.ownerSub, agentIds),
-        invocationTasks: (agentIds) =>
-          deps.invocationTasks.tasksOf(owner.ownerSub, agentIds),
-        ownedAgentCreatedBefore: (at) =>
-          deps.ownedAgents.anyCreatedBefore(owner.ownerSub, at),
-        telemetryStoreOn: deps.telemetryStoreOn,
         ...owner,
       }),
     ceilingsForOperator: createSpendCeilingsAdmin({
@@ -297,15 +291,4 @@ export function composeSpendSystem(deps: {
       defaultMicros: deps.defaultCeilingMicros,
     }),
   };
-}
-
-export function createSpendLimitsCleanupHook(
-  db: Db,
-): (agentId: string) => Promise<void> {
-  const limits = createSpendLimits(db);
-  return (agentId) => limits.deleteForAgent(agentId);
-}
-
-export function listSpendLimitAgentIds(db: Db): Promise<string[]> {
-  return createSpendLimits(db).listAgentIds();
 }

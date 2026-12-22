@@ -64,6 +64,7 @@ export interface ApprovalsRepository {
     port: number | undefined;
     method: string;
     path: string;
+    contentKey?: string | undefined;
   }): Promise<PendingApprovalRow | null>;
   findActivePendingWebSearch(input: {
     agentId: string;
@@ -74,7 +75,7 @@ export interface ApprovalsRepository {
     agentId: string;
     key: string;
   }): Promise<PendingApprovalRow | null>;
-  /* UNIT_BOUNDARY_DESCRIPTION: the ids of routed approvals that still wait and have not expired, filed since a time by one of `ownerSubs` and not in `excluding`, oldest first and at most `limit`, for the sweep that keeps the owner's Slack cards true. A harness prompt counts at any age, because a runtime's report can give a route to a prompt that a viewer's client filed long before, and its expiry is then a hold window from that report at most. The sweep passes the owners who can get cards and the requests already on a card, so the batch holds only requests that still need a card, and a newer request is not crowded out by older ones that never will. */
+  /* UNIT_BOUNDARY_DESCRIPTION: the ids of routed approvals that still wait and have not expired, filed since a time by one of `ownerSubs` and not in `excluding`, oldest first and at most `limit`, for the sweep that keeps the owner's Slack cards true. A harness prompt counts at any age, because a runtime's report can give a route to a prompt that a viewer's client filed long before, and its expiry is then a hold window from that report at most. So does a post an Agent asked to make outside its own conversations, which waits a day for its owner while no turn waits for it. The sweep passes the owners who can get cards and the requests already on a card, so the batch holds only requests that still need a card, and a newer request is not crowded out by older ones that never will. */
   listPendingRouted(input: {
     since: Date;
     limit: number;
@@ -125,15 +126,6 @@ export interface ApprovalsRepository {
     agentId: string,
     opts?: ListApprovalsRepoOpts,
   ): Promise<PendingApprovalRow[]>;
-  /* UNIT_BOUNDARY_DESCRIPTION: every waiting egress request a driver filed on its child, unpaged, so a dedupe or a withdraw sees each one; a driver replaces the whole set on each update, so it stays as large as the driver's last rules. */
-  listPendingChildEgressRequests(
-    childId: string,
-  ): Promise<PendingApprovalRow[]>;
-  /* UNIT_BOUNDARY_DESCRIPTION: every waiting request, of any owner, for a child's rule that is wider than its driver's own, for the switch that answers them all at once when it turns on. */
-  listPendingWiderChildEgressRequests(): Promise<PendingApprovalRow[]>;
-  listAgentsWithPendingChildEgressRequests(
-    agentIds: readonly string[],
-  ): Promise<string[]>;
   resolvePending(
     id: string,
     verdict: "allow_once" | "allow" | "deny_once" | "deny",
@@ -190,25 +182,11 @@ export type AllowOnceShape =
       port: number | undefined;
       method: string;
       path: string;
+      contentKey?: string | undefined;
     }
   | { type: "web_search" | "mcp_tool_call"; key: string };
 
-interface RawPending {
-  id: string;
-  type: string;
-  agentId: string;
-  ownerSub: string;
-  sessionId: string | null;
-  payload: unknown;
-  createdAt: Date | string;
-  expiresAt: Date | string;
-  resolvedAt: Date | string | null;
-  verdict: string | null;
-  decidedBy: string | null;
-  status: string;
-  deliveredAt: Date | string | null;
-  ownerRoute: string | null;
-}
+type ApprovalRecord = typeof pendingApprovals.$inferSelect;
 
 const DEFAULT_LIST_LIMIT = 100;
 const MAX_LIST_LIMIT = 500;
@@ -219,10 +197,7 @@ function clampLimit(requested: number | undefined): number {
   return Math.min(requested, MAX_LIST_LIMIT);
 }
 
-const toDate = (v: Date | string): Date =>
-  v instanceof Date ? v : new Date(v);
-
-function toPendingRow(r: RawPending): PendingApprovalRow {
+function toPendingRow(r: ApprovalRecord): PendingApprovalRow {
   return {
     id: r.id,
     type: r.type as ApprovalType,
@@ -230,18 +205,18 @@ function toPendingRow(r: RawPending): PendingApprovalRow {
     ownerSub: r.ownerSub,
     sessionId: r.sessionId,
     payload: r.payload as ApprovalPayload,
-    createdAt: toDate(r.createdAt),
-    expiresAt: toDate(r.expiresAt),
-    resolvedAt: r.resolvedAt === null ? null : toDate(r.resolvedAt),
+    createdAt: r.createdAt,
+    expiresAt: r.expiresAt,
+    resolvedAt: r.resolvedAt,
     verdict: r.verdict as PendingApprovalRow["verdict"],
     decidedBy: r.decidedBy,
     status: r.status as ApprovalStatus,
-    deliveredAt: r.deliveredAt === null ? null : toDate(r.deliveredAt),
-    ownerRoute: (r.ownerRoute ?? null) as OwnerRoute | null,
+    deliveredAt: r.deliveredAt,
+    ownerRoute: r.ownerRoute as OwnerRoute | null,
   };
 }
 
-const payloadLeavingPending = sql`CASE WHEN ${pendingApprovals.type} = 'mcp_tool_call' THEN ${pendingApprovals.payload} - 'arguments' WHEN ${pendingApprovals.type} = 'slack_post' THEN ${pendingApprovals.payload} - 'text' ELSE ${pendingApprovals.payload} END`;
+const payloadLeavingPending = sql`CASE WHEN ${pendingApprovals.type} = 'mcp_tool_call' THEN ${pendingApprovals.payload} - 'arguments' WHEN ${pendingApprovals.type} = 'slack_post' THEN ${pendingApprovals.payload} - 'text' WHEN ${pendingApprovals.type} = 'ext_authz' THEN ${pendingApprovals.payload} - 'content' ELSE ${pendingApprovals.payload} END`;
 
 function sameShape(shape: AllowOnceShape) {
   if (shape.type !== "ext_authz")
@@ -255,11 +230,31 @@ function sameShape(shape: AllowOnceShape) {
     sql`${pendingApprovals.payload}->>'port' IS NOT DISTINCT FROM ${shape.port === undefined ? null : String(shape.port)}`,
     sql`${pendingApprovals.payload}->>'method' = ${shape.method}`,
     sql`${pendingApprovals.payload}->>'path' = ${shape.path}`,
+    sql`${pendingApprovals.payload}->>'contentKey' IS NOT DISTINCT FROM ${shape.contentKey ?? null}`,
   );
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: the approvals store. A tool-call approval keeps the call's arguments only while it waits, and an approval of a post outside the connected conversations keeps its text only while it waits: every update that moves a row out of `pending` (a verdict or an expiry) drops `arguments` or `text` from its payload in the same statement. For a network, web-search or tool-call approval, `delivered_at` marks an approve once that a request has used up, and for a platform search also a deny once that a call has read; no frame is ever delivered for one, so nothing else reads or sets it on such a row.
 export function createApprovalsRepository(db: Db): ApprovalsRepository {
+  async function findNewestPending(
+    agentId: string,
+    ...predicates: Array<ReturnType<typeof and>>
+  ): Promise<PendingApprovalRow | null> {
+    const rows = await db
+      .select()
+      .from(pendingApprovals)
+      .where(
+        and(
+          eq(pendingApprovals.agentId, agentId),
+          eq(pendingApprovals.status, "pending"),
+          ...predicates,
+        ),
+      )
+      .orderBy(desc(pendingApprovals.createdAt))
+      .limit(1);
+    return rows[0] ? toPendingRow(rows[0]) : null;
+  }
+
   return {
     async insertPending(row) {
       const written = await db
@@ -343,65 +338,33 @@ export function createApprovalsRepository(db: Db): ApprovalsRepository {
         .select()
         .from(pendingApprovals)
         .where(eq(pendingApprovals.id, id));
-      return rows.length ? toPendingRow(rows[0] as RawPending) : null;
+      return rows[0] ? toPendingRow(rows[0]) : null;
     },
 
-    async findActivePendingExtAuthz({ agentId, host, port, method, path }) {
-      const rows = await db.execute(sql`
-        SELECT id, type, agent_id AS "agentId",
-               owner_sub AS "ownerSub", session_id AS "sessionId", payload,
-               created_at AS "createdAt", expires_at AS "expiresAt",
-               resolved_at AS "resolvedAt", verdict, decided_by AS "decidedBy",
-               status, delivered_at AS "deliveredAt",
-               owner_route AS "ownerRoute"
-        FROM ${pendingApprovals}
-        WHERE agent_id = ${agentId}
-          AND status = 'pending'
-          AND type = 'ext_authz'
-          AND payload->>'host' = ${host}
-          AND payload->>'port' IS NOT DISTINCT FROM ${port === undefined ? null : String(port)}
-          AND payload->>'method' = ${method}
-          AND payload->>'path' = ${path}
-        ORDER BY created_at DESC
-        LIMIT 1
-      `);
-      const list = rows as unknown as RawPending[];
-      return list.length ? toPendingRow(list[0]) : null;
+    findActivePendingExtAuthz({
+      agentId,
+      host,
+      port,
+      method,
+      path,
+      contentKey,
+    }) {
+      return findNewestPending(
+        agentId,
+        sameShape({ type: "ext_authz", host, port, method, path, contentKey }),
+      );
     },
 
-    async findActivePendingWebSearch({ agentId, key }) {
-      const rows = await db
-        .select()
-        .from(pendingApprovals)
-        .where(
-          and(
-            eq(pendingApprovals.agentId, agentId),
-            eq(pendingApprovals.status, "pending"),
-            eq(pendingApprovals.type, "web_search"),
-            sql`${pendingApprovals.payload}->>'key' = ${key}`,
-          ),
-        )
-        .orderBy(desc(pendingApprovals.createdAt))
-        .limit(1);
-      return rows.length ? toPendingRow(rows[0] as RawPending) : null;
+    findActivePendingWebSearch({ agentId, key }) {
+      return findNewestPending(agentId, sameShape({ type: "web_search", key }));
     },
 
-    async findActivePendingMcpToolCall({ agentId, key }) {
-      const rows = await db
-        .select()
-        .from(pendingApprovals)
-        .where(
-          and(
-            eq(pendingApprovals.agentId, agentId),
-            eq(pendingApprovals.status, "pending"),
-            eq(pendingApprovals.type, "mcp_tool_call"),
-            sql`${pendingApprovals.payload}->>'key' = ${key}`,
-            sql`${pendingApprovals.expiresAt} > now()`,
-          ),
-        )
-        .orderBy(desc(pendingApprovals.createdAt))
-        .limit(1);
-      return rows.length ? toPendingRow(rows[0] as RawPending) : null;
+    findActivePendingMcpToolCall({ agentId, key }) {
+      return findNewestPending(
+        agentId,
+        sameShape({ type: "mcp_tool_call", key }),
+        sql`${pendingApprovals.expiresAt} > now()`,
+      );
     },
 
     async listPendingRouted({ since, limit, ownerSubs, excluding }) {
@@ -416,6 +379,7 @@ export function createApprovalsRepository(db: Db): ApprovalsRepository {
             or(
               sql`${pendingApprovals.createdAt} >= ${since.toISOString()}::timestamptz`,
               eq(pendingApprovals.type, "acp_native"),
+              eq(pendingApprovals.type, "slack_post"),
             ),
             sql`${pendingApprovals.expiresAt} > now()`,
             inArray(pendingApprovals.ownerSub, [...ownerSubs]),
@@ -446,22 +410,13 @@ export function createApprovalsRepository(db: Db): ApprovalsRepository {
       return rows[0]?.n ?? 0;
     },
 
-    async findActivePendingSlackPost({ agentId, key }) {
-      const rows = await db
-        .select()
-        .from(pendingApprovals)
-        .where(
-          and(
-            eq(pendingApprovals.agentId, agentId),
-            eq(pendingApprovals.status, "pending"),
-            eq(pendingApprovals.type, "slack_post"),
-            sql`${pendingApprovals.payload}->>'key' = ${key}`,
-            sql`${pendingApprovals.expiresAt} > now()`,
-          ),
-        )
-        .orderBy(desc(pendingApprovals.createdAt))
-        .limit(1);
-      return rows.length ? toPendingRow(rows[0] as RawPending) : null;
+    findActivePendingSlackPost({ agentId, key }) {
+      return findNewestPending(
+        agentId,
+        eq(pendingApprovals.type, "slack_post"),
+        sql`${pendingApprovals.payload}->>'key' = ${key}`,
+        sql`${pendingApprovals.expiresAt} > now()`,
+      );
     },
 
     async consumeAllowOnce(target) {
@@ -586,15 +541,12 @@ export function createApprovalsRepository(db: Db): ApprovalsRepository {
         .where(where)
         .orderBy(desc(pendingApprovals.createdAt))
         .limit(limit);
-      return rows.map((r) => toPendingRow(r as RawPending));
+      return rows.map(toPendingRow);
     },
 
     async listPendingForInstance(agentId, opts) {
       const limit = clampLimit(opts?.limit);
-      const forInstance = or(
-        eq(pendingApprovals.agentId, agentId),
-        sql`${pendingApprovals.payload}->>'forAgentId' = ${agentId}`,
-      );
+      const forInstance = eq(pendingApprovals.agentId, agentId);
       const where = opts?.status
         ? and(forInstance, eq(pendingApprovals.status, opts.status))
         : forInstance;
@@ -604,52 +556,7 @@ export function createApprovalsRepository(db: Db): ApprovalsRepository {
         .where(where)
         .orderBy(desc(pendingApprovals.createdAt))
         .limit(limit);
-      return rows.map((r) => toPendingRow(r as RawPending));
-    },
-
-    async listPendingChildEgressRequests(childId) {
-      const rows = await db
-        .select()
-        .from(pendingApprovals)
-        .where(
-          and(
-            eq(pendingApprovals.agentId, childId),
-            eq(pendingApprovals.status, "pending"),
-            eq(pendingApprovals.type, "egress_proposal"),
-            sql`${pendingApprovals.payload}->>'forAgentId' is not null`,
-          ),
-        );
-      return rows.map((r) => toPendingRow(r as RawPending));
-    },
-
-    async listAgentsWithPendingChildEgressRequests(agentIds) {
-      if (agentIds.length === 0) return [];
-      const rows = await db
-        .selectDistinct({ agentId: pendingApprovals.agentId })
-        .from(pendingApprovals)
-        .where(
-          and(
-            inArray(pendingApprovals.agentId, [...agentIds]),
-            eq(pendingApprovals.status, "pending"),
-            eq(pendingApprovals.type, "egress_proposal"),
-            sql`${pendingApprovals.payload}->>'forAgentId' is not null`,
-          ),
-        );
-      return rows.map((r) => r.agentId);
-    },
-
-    async listPendingWiderChildEgressRequests() {
-      const rows = await db
-        .select()
-        .from(pendingApprovals)
-        .where(
-          and(
-            eq(pendingApprovals.status, "pending"),
-            eq(pendingApprovals.type, "egress_proposal"),
-            sql`${pendingApprovals.payload}->>'widerThanDriver' = 'true'`,
-          ),
-        );
-      return rows.map((r) => toPendingRow(r as RawPending));
+      return rows.map(toPendingRow);
     },
 
     async resolvePending(id, verdict, decidedBy, opts) {
@@ -737,7 +644,7 @@ export function createApprovalsRepository(db: Db): ApprovalsRepository {
         )
         .orderBy(asc(pendingApprovals.resolvedAt))
         .limit(limit);
-      return rows.map((r) => toPendingRow(r as RawPending));
+      return rows.map(toPendingRow);
     },
 
     async expirePending(id, opts) {

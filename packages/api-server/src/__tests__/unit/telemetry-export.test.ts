@@ -9,6 +9,7 @@ import {
   createClickhouseTelemetryReader,
   createTelemetryRoutes,
 } from "../../modules/telemetry/index.js";
+import { userKeyCaller, signedInRequest } from "../helpers/caller-context.js";
 
 /**
  * TEST_OVERVIEW: the export answers with a stream of newline-delimited
@@ -102,15 +103,7 @@ function fakeStore(
 
 function appFor(store: Store) {
   const app = new Hono<{ Variables: ApiVariables }>();
-  app.use("*", async (c, next) => {
-    c.set("user", {
-      sub: "u1",
-      preferredUsername: "tester",
-      scopes: ["agents:read"],
-      agentIds: "*",
-    });
-    await next();
-  });
+  app.use("*", signedInRequest(userKeyCaller(["telemetry:read"], "u1")));
   app.route(
     "/",
     createTelemetryRoutes({
@@ -145,7 +138,6 @@ const LOGS: RawRow[] = [
     severity: "INFO",
     service: "claude-code",
     agentId: "a1",
-    invocationId: "",
     attributes: { "session.id": "sess-1", "http.response.status_code": 200 },
   },
   {
@@ -156,7 +148,6 @@ const LOGS: RawRow[] = [
     severity: "INFO",
     service: "claude-code",
     agentId: "a1",
-    invocationId: "inv-1",
     attributes: {},
   },
 ];
@@ -170,7 +161,6 @@ const LOG_LINES = [
     severity: "INFO",
     service: "claude-code",
     agentId: "a1",
-    invocationId: "inv-1",
     attributes: {},
   },
   {
@@ -181,7 +171,6 @@ const LOG_LINES = [
     severity: "INFO",
     service: "claude-code",
     agentId: "a1",
-    invocationId: null,
     attributes: { "session.id": "sess-1", "http.response.status_code": "200" },
   },
 ];
@@ -199,7 +188,6 @@ const SPANS: RawRow[] = [
     statusCode: "STATUS_CODE_UNSET",
     statusMessage: "",
     agentId: "a1",
-    invocationId: "",
     attributes: { "gen_ai.request.model": "opus" },
   },
   {
@@ -214,7 +202,6 @@ const SPANS: RawRow[] = [
     statusCode: "STATUS_CODE_UNSET",
     statusMessage: "",
     agentId: "a1",
-    invocationId: "inv-1",
     attributes: {},
   },
 ];
@@ -232,7 +219,6 @@ const SPAN_LINES = [
     statusCode: "STATUS_CODE_UNSET",
     statusMessage: "",
     agentId: "a1",
-    invocationId: "inv-1",
     attributes: {},
   },
   {
@@ -247,7 +233,6 @@ const SPAN_LINES = [
     statusCode: "STATUS_CODE_UNSET",
     statusMessage: "",
     agentId: "a1",
-    invocationId: null,
     attributes: { "gen_ai.request.model": "opus" },
   },
 ];

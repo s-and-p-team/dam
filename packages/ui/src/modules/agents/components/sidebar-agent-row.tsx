@@ -8,14 +8,16 @@ import { cn } from "@/lib/utils";
 import type { AgentView } from "../../../types.js";
 import { useAutoWakeOnSidebarOpen } from "../hooks/use-auto-wake-on-sidebar-open.js";
 import { useOrderDrag } from "../hooks/use-order-drag.js";
-import { isSharedAgent } from "../lib/agent-editors.js";
+import { editorsOf, isSharedAgent } from "../lib/agent-editors.js";
 import type { OrderDrop } from "../lib/sidebar-order.js";
 import { AgentAvatar } from "./avatar/agent-avatar.js";
 import { OrderDropIndicator } from "./order-drop-indicator.js";
+import { RestrictedAgentIcon } from "./restricted-agent-icon.js";
 import { SharedAgentIcon } from "./shared-agent-icon.js";
 
 interface Props {
   agent: AgentView;
+  orderScope: string;
   viewing: boolean;
   selected: boolean;
   current: boolean;
@@ -28,6 +30,7 @@ interface Props {
   onSelect: () => void;
   onOpenPeople: () => void;
   actions: ReactNode;
+  subAgents?: ReactNode;
 }
 
 const ACTIONS_PADDING = {
@@ -45,6 +48,7 @@ const HIDDEN_WHEN_REVEALED =
 
 export function SidebarAgentRow({
   agent,
+  orderScope,
   viewing,
   selected,
   current,
@@ -57,10 +61,11 @@ export function SidebarAgentRow({
   onSelect,
   onOpenPeople,
   actions,
+  subAgents,
 }: Props) {
   useAutoWakeOnSidebarOpen(agent, viewing);
   const drag = useOrderDrag({
-    scope: "agents",
+    scope: orderScope,
     id: agent.id,
     ready: orderReady,
     onMove,
@@ -104,9 +109,10 @@ export function SidebarAgentRow({
             >
               {agent.name}
             </span>
+            {agent.restricted && <RestrictedAgentIcon />}
             {isSharedAgent(agent) && (
               <SharedAgentIcon
-                editors={agent.access.editors}
+                editors={editorsOf(agent.access)}
                 onOpen={onOpenPeople}
               />
             )}
@@ -169,6 +175,7 @@ export function SidebarAgentRow({
         </div>
         <OrderDropIndicator at={drag.indicator} />
       </div>
+      {subAgents}
     </li>
   );
 }

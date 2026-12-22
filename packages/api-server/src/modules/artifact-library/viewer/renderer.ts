@@ -4,16 +4,31 @@ import {
   ARTIFACT_REQUEST_TYPE,
   ARTIFACT_RESPONSE_TYPE,
   ARTIFACT_WHOAMI_TYPE,
+  ARTIFACT_DATA_TYPE,
+  ARTIFACT_STORAGE_TYPE,
+  ARTIFACT_STORAGE_NAME_PREFIX,
+  ARTIFACT_BLOCKED_TYPE,
+  ARTIFACT_CONVERSATION_TYPE,
+  PAGE_STORAGE_MAX_BYTES,
+  pageStorageKey,
   artifactIconDataUrl,
+  type ArtifactConversationResult,
   type ArtifactKind,
 } from "api-server-api";
 import type { ArtifactApiCaller } from "agent-runtime-api";
 import { extensionOf } from "../domain/artifact-kind.js";
+import { sealPolicy } from "../domain/page-seal.js";
 import {
   ARTIFACT_BRIDGE_SHIM,
-  ARTIFACT_SHARED_BRIDGE_SHIM,
+  ARTIFACT_SNAPSHOT_BRIDGE_SHIM,
+  ARTIFACT_SNAPSHOT_CHECK_SHIM,
+  PAGE_STORAGE_FALLBACK,
 } from "./bridge-shim.js";
 import { ARTIFACT_SIZE_REPORTER, FRAME_PRINT_BODY } from "./print-size.js";
+import {
+  ARTIFACT_BLOCK_REPORTER,
+  ARTIFACT_BLOCK_REPORTER_BODY,
+} from "./block-reporter.js";
 import { escapeHtml } from "../../../core/escape-html.js";
 
 function iconHref(icon: string | null | undefined): string | null {
@@ -76,13 +91,24 @@ export interface WrapperInput {
   slug: string;
   version: number;
   downloadName: string;
+  sealed: boolean;
   relay?: { token: string; caller: ArtifactApiCaller };
+  snapshot?: {
+    takenAt: Date;
+    signInHref: string | null;
+    agent: "live" | "disabled" | "deleted";
+  };
+  liveForSignedIn?: {
+    email: string | null;
+    publicHref: string;
+    signOutNext: string;
+  };
 }
 
 const FRAME_SANDBOX =
-  "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox";
+  "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox";
 export const RELAYED_FRAME_SANDBOX =
-  "allow-scripts allow-popups allow-popups-to-escape-sandbox";
+  "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox";
 
 export const VIEWER_PROMPT_NOTICES = {
   sent: "Sent to the agent. It answers on the page, not here.",
@@ -94,6 +120,11 @@ export const VIEWER_PROMPT_NOTICES = {
   "not-allowed": "This page can no longer ask the agent.",
   "invalid-request": "The page sent a prompt the agent cannot take.",
 } as const;
+
+const SHARE_LINK_CONVERSATION_REFUSAL = {
+  ok: false,
+  reason: "share-link",
+} as const satisfies ArtifactConversationResult;
 
 function renderViewerRelay(
   slug: string,
@@ -145,6 +176,15 @@ function renderViewerRelay(
       reply(Object.assign({ ok: true }, caller));
       return;
     }
+    if (data.type === ${JSON.stringify(ARTIFACT_CONVERSATION_TYPE)}) {
+      reply(${JSON.stringify(SHARE_LINK_CONVERSATION_REFUSAL)});
+      return;
+    }
+    if (data.type === ${JSON.stringify(ARTIFACT_DATA_TYPE)}) {
+      void post("/data", { op: data.op, name: data.name, prefix: data.prefix })
+        .then((result) => reply(result && typeof result.ok === "boolean" ? result : { ok: false, reason: "unavailable" }));
+      return;
+    }
     if (data.type !== ${JSON.stringify(ARTIFACT_REQUEST_TYPE)}) return;
     if (inFlight >= ${ARTIFACT_REQUEST_MAX_IN_FLIGHT}) {
       reply({ ok: false, reason: "too-many-requests" });
@@ -160,6 +200,78 @@ function renderViewerRelay(
 </script>`;
 }
 
+function renderSnapshotRelay(slug: string): string {
+  const base = `/a/${encodeURIComponent(slug)}`;
+  return `<script>
+(() => {
+  const frame = document.querySelector("iframe");
+  window.addEventListener("message", (event) => {
+    const page = frame && frame.contentWindow;
+    if (!page || event.source !== page) return;
+    const data = event.data;
+    if (!data || typeof data !== "object" || typeof data.id !== "string") return;
+    if (data.type !== ${JSON.stringify(ARTIFACT_DATA_TYPE)}) return;
+    void fetch(${jsStringLiteral(base)} + "/snapshot-data", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ op: data.op, name: data.name, prefix: data.prefix }),
+    })
+      .then((res) => res.json())
+      .catch(() => ({ ok: false, reason: "unavailable" }))
+      .then((result) => {
+        if (frame.contentWindow !== page) return;
+        page.postMessage(Object.assign({ type: ${JSON.stringify(ARTIFACT_RESPONSE_TYPE)}, id: data.id }, result && typeof result.ok === "boolean" ? result : { ok: false, reason: "unavailable" }), "*");
+      });
+  });
+})();
+</script>`;
+}
+
+function snapshotStamp(takenAt: Date): string {
+  return takenAt.toISOString().slice(0, 16).replace("T", " ") + " UTC";
+}
+
+function renderPageStorage(slug: string): string {
+  return `<script>
+(() => {
+  const key = ${jsStringLiteral(pageStorageKey(slug))};
+  let kept = "";
+  try { kept = localStorage.getItem(key) || ""; } catch {}
+  const placeholder = document.querySelector("iframe");
+  const frame = placeholder.cloneNode(false);
+  frame.name = ${jsStringLiteral(ARTIFACT_STORAGE_NAME_PREFIX)} + (kept || "{}");
+  placeholder.replaceWith(frame);
+  window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (event.source !== frame.contentWindow || !data || data.type !== ${JSON.stringify(ARTIFACT_STORAGE_TYPE)}) return;
+    if (!data.items || typeof data.items !== "object") return;
+    const items = {};
+    for (const [k, v] of Object.entries(data.items)) if (typeof v === "string") items[k] = v;
+    const text = JSON.stringify(items);
+    if (text.length > ${PAGE_STORAGE_MAX_BYTES}) return;
+    try { localStorage.setItem(key, text); } catch {}
+  });
+})();
+</script>`;
+}
+
+export const SHARE_BLOCKED_NOTICE =
+  "Some content on this page was blocked because it loads from another site.";
+
+export const SHARE_BLOCKED_NOTICE_BODY = `
+(() => {
+  const notice = document.getElementById("blocked-notice");
+  const show = () => { notice.hidden = false; };
+  window.addEventListener("securitypolicyviolation", show, true);
+  window.addEventListener("message", (event) => {
+    const frame = document.querySelector("iframe");
+    if (!frame || !frame.contentWindow || event.source !== frame.contentWindow) return;
+    if (event.data && event.data.type === ${JSON.stringify(ARTIFACT_BLOCKED_TYPE)}) show();
+  });
+})();
+`;
+
 const FRAME_FRAGMENT_BODY = `
 (() => {
   const frame = document.querySelector("iframe");
@@ -170,7 +282,7 @@ const FRAME_FRAGMENT_BODY = `
 `;
 
 export function renderWrapper(input: WrapperInput): string {
-  const { slug, version, relay } = input;
+  const { slug, version, relay, snapshot, liveForSignedIn } = input;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -190,6 +302,16 @@ ${input.iconHref ? `<link rel="icon" href="${escapeHtml(input.iconHref)}"/>` : S
   .banner a { color: inherit; text-decoration: none; border: 1px solid light-dark(#dde1e6, #393939); border-radius: 6px; padding: 3px 10px; }
   .banner a:hover { background: light-dark(#f2f4f8, #262626); }
   iframe { flex: 1; width: 100%; border: 0; background: #fff; }
+  .banner .snapshot { font-weight: 600; color: light-dark(#8a3c00, #ffb784); }
+  .banner .blocked { font-weight: 600; color: light-dark(#8a3c00, #ffb784); }
+  .banner .live { font-weight: 600; color: light-dark(#0e6027, #6fdc8c); }
+  .banner .signout { margin: 0; }
+  .banner .signout button { font: inherit; color: inherit; background: none; cursor: pointer; border: 1px solid light-dark(#dde1e6, #393939); border-radius: 6px; padding: 3px 10px; }
+  @media (max-width: 720px) {
+    .banner { height: auto; min-height: 40px; flex-wrap: wrap; row-gap: 4px; padding: 6px 12px; }
+    .banner .brandline { display: none; }
+    .banner .spacer { display: none; }
+  }
   .relay-status { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); max-width: calc(100% - 32px); padding: 8px 14px; border-radius: 6px; background: #161616; color: #fafaf9; font: 13px/1.4 system-ui, sans-serif; box-shadow: 0 2px 8px rgba(0,0,0,.3); }
   @media print {
     html, body { height: auto; }
@@ -201,24 +323,36 @@ ${input.iconHref ? `<link rel="icon" href="${escapeHtml(input.iconHref)}"/>` : S
 <body>
 <div class="banner">
   <span class="title">${escapeHtml(input.title)}</span>
-  <span>user-generated content · shared via ${escapeHtml(input.brandName)}</span>
+  ${snapshot ? `<span class="snapshot" title="The page as it was at that time. It is not connected to its agent, so nothing on it reaches the agent.">Snapshot · as of <time datetime="${snapshot.takenAt.toISOString()}">${escapeHtml(snapshotStamp(snapshot.takenAt))}</time> · not live${snapshot.agent === "live" ? "" : ` · its agent is ${snapshot.agent}`}</span>` : ""}
+  ${input.sealed ? `<span id="blocked-notice" class="blocked" role="status" hidden>${SHARE_BLOCKED_NOTICE}</span>` : ""}
+  <span class="brandline">user-generated content · shared via ${escapeHtml(input.brandName)}</span>
   <span class="spacer"></span>
-  <a href="/a/${escapeHtml(slug)}/raw?v=${version}&download=1" download="${escapeHtml(input.downloadName)}">Source</a>
+  ${snapshot?.signInHref ? `<a href="${escapeHtml(snapshot.signInHref)}">Invited? Sign in for the live page</a>` : ""}
+  ${liveForSignedIn ? `<span class="live">Live page${liveForSignedIn.email ? ` · signed in as ${escapeHtml(liveForSignedIn.email)}` : ""} · anyone else with the link sees a snapshot</span><a href="${escapeHtml(liveForSignedIn.publicHref)}">View as the public</a><form class="signout" method="post" action="/auth/logout"><input type="hidden" name="next" value="${escapeHtml(liveForSignedIn.signOutNext)}"><button type="submit">Sign out</button></form>` : ""}
+  ${snapshot ? "" : `<a href="/a/${escapeHtml(slug)}/raw?v=${version}&download=1" download="${escapeHtml(input.downloadName)}">Source</a>`}
 </div>
 <iframe sandbox="${relay ? RELAYED_FRAME_SANDBOX : FRAME_SANDBOX}" data-src="${escapeHtml(input.contentUrl)}" title="${escapeHtml(input.title)}"></iframe>
+${renderPageStorage(slug)}
 <script>${FRAME_FRAGMENT_BODY}</script>
 <script>${FRAME_PRINT_BODY}</script>
 ${relay ? `<div id="relay-status" class="relay-status" role="status" hidden></div>\n${renderViewerRelay(slug, relay.token, relay.caller)}` : ""}
+${snapshot ? renderSnapshotRelay(slug) : ""}
+${input.sealed ? `<script>${SHARE_BLOCKED_NOTICE_BODY}</script>` : ""}
 </body>
 </html>`;
 }
 
-export type ArtifactBridge = "owner" | "shared";
+export type ArtifactBridge = "owner" | "snapshot" | "snapshot-check";
 
 const BRIDGE_SHIMS: Record<ArtifactBridge, string> = {
   owner: ARTIFACT_BRIDGE_SHIM,
-  shared: ARTIFACT_SHARED_BRIDGE_SHIM,
+  snapshot: ARTIFACT_SNAPSHOT_BRIDGE_SHIM,
+  "snapshot-check": ARTIFACT_SNAPSHOT_CHECK_SHIM,
 };
+
+function blockReporter(sealed: boolean): string {
+  return sealed ? ARTIFACT_BLOCK_REPORTER : "";
+}
 
 const OWN_ICON = /<link\b[^>]*\brel\s*=\s*["']?[^"'>]*\bicon\b/i;
 
@@ -226,11 +360,18 @@ export function renderHtmlInner(
   content: string,
   bridge?: ArtifactBridge,
   icon?: string | null,
+  snapshotPieces?: Record<string, string>,
+  sealed = false,
 ): string {
-  const shim = bridge ? BRIDGE_SHIMS[bridge] : "";
+  const pieces = snapshotPieces
+    ? `<script>window.__platformSnapshotPieces = ${JSON.stringify(snapshotPieces).replaceAll("<", "\\u003c")};</script>`
+    : "";
+  const shim = bridge
+    ? `${PAGE_STORAGE_FALLBACK}${pieces}${BRIDGE_SHIMS[bridge]}`
+    : "";
   const base = /<base[\s>]/i.test(content) ? "" : `<base target="_blank">`;
   const favicon = OWN_ICON.test(content) ? "" : iconLink(icon);
-  const prelude = `${ARTIFACT_SIZE_REPORTER}${shim}${base}${favicon}`;
+  const prelude = `${blockReporter(sealed)}${ARTIFACT_SIZE_REPORTER}${shim}${base}${favicon}`;
   const headMatch = content.match(/<head[^>]*>/i);
   if (headMatch && headMatch.index !== undefined) {
     const at = headMatch.index + headMatch[0].length;
@@ -262,6 +403,7 @@ function renderJsxInner(
   source: string,
   title: string,
   icon: string | null | undefined,
+  sealed: boolean,
 ): string {
   return `<!doctype html>
 <html lang="en">
@@ -270,7 +412,7 @@ function renderJsxInner(
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>${escapeHtml(title)}</title>
 ${iconLink(icon)}
-${ARTIFACT_SIZE_REPORTER}
+${blockReporter(sealed)}${ARTIFACT_SIZE_REPORTER}
 <script type="importmap">${JSX_IMPORT_MAP}</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.26.4/babel.min.js" integrity="sha384-x/ilTFv/u/eu6YSmkFDZl5V5Mm/pkxxcVv2cVJOrr1J0rvILhMvRBCy6yA75wYBj" crossorigin="anonymous"></script>
 <script src="https://cdn.tailwindcss.com/3.4.16"></script>
@@ -334,6 +476,7 @@ function renderMarkdownInner(
   source: string,
   title: string,
   icon: string | null | undefined,
+  sealed: boolean,
 ): string {
   return `<!doctype html>
 <html lang="en">
@@ -342,7 +485,7 @@ function renderMarkdownInner(
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>${escapeHtml(title)}</title>
 ${iconLink(icon)}
-${ARTIFACT_SIZE_REPORTER}
+${blockReporter(sealed)}${ARTIFACT_SIZE_REPORTER}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js" integrity="sha384-/TQbtLCAerC3jgaim+N78RZSDYV7ryeoBCVqTuzRrFec2akfBkHS7ACQ3PQhvMVi" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js" integrity="sha384-+VfUPEb0PdtChMwmBcBmykRMDd+v6D/oFmB3rZM/puCMDYcIvF968OimRh4KQY9a" crossorigin="anonymous"></script>
 <style>
@@ -395,6 +538,7 @@ function renderCodeInner(
   fileName: string,
   title: string,
   icon: string | null | undefined,
+  sealed: boolean,
 ): string {
   const ext = extensionOf(fileName);
   const lang = HLJS_LANG_BY_EXT[ext] ?? ext;
@@ -406,7 +550,7 @@ function renderCodeInner(
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>${escapeHtml(title)}</title>
 ${iconLink(icon)}
-${ARTIFACT_SIZE_REPORTER}
+${blockReporter(sealed)}${ARTIFACT_SIZE_REPORTER}
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" integrity="sha384-eFTL69TLRZTkNfYZOLM+G04821K1qZao/4QLJbet1pP4tcF+fdXq/9CdqAbWRl/L" crossorigin="anonymous" media="(prefers-color-scheme: light)"/>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css" integrity="sha384-wH75j6z1lH97ZOpMOInqhgKzFkAInZPPSPlZpYKYTOqsaizPvhQZmAtLcPKXpLyH" crossorigin="anonymous" media="(prefers-color-scheme: dark)"/>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" integrity="sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp" crossorigin="anonymous"></script>
@@ -431,13 +575,59 @@ export function renderTextKindInner(
     icon?: string | null;
     fileName: string;
     bridge?: ArtifactBridge;
+    snapshotPieces?: Record<string, string>;
+    sealed: boolean;
   },
 ): string {
-  if (kind === "html") return renderHtmlInner(source, opts.bridge, opts.icon);
-  if (kind === "jsx") return renderJsxInner(source, opts.title, opts.icon);
+  if (kind === "html")
+    return renderHtmlInner(
+      source,
+      opts.bridge,
+      opts.icon,
+      opts.snapshotPieces,
+      opts.sealed,
+    );
+  if (kind === "jsx")
+    return renderJsxInner(source, opts.title, opts.icon, opts.sealed);
   if (kind === "markdown")
-    return renderMarkdownInner(source, opts.title, opts.icon);
-  return renderCodeInner(source, opts.fileName, opts.title, opts.icon);
+    return renderMarkdownInner(source, opts.title, opts.icon, opts.sealed);
+  return renderCodeInner(
+    source,
+    opts.fileName,
+    opts.title,
+    opts.icon,
+    opts.sealed,
+  );
+}
+
+export const SEALED_FRAME_SANDBOX =
+  "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox";
+
+export const SEALED_SHELL_RELAY_BODY = `
+(() => {
+  const held = document.querySelector("template");
+  const frame = document.importNode(held.content.firstElementChild, true);
+  frame.name = window.name;
+  held.replaceWith(frame);
+  window.addEventListener("message", (event) => {
+    const page = frame.contentWindow;
+    if (!page) return;
+    if (event.source === page) window.parent.postMessage(event.data, "*");
+    else if (event.source === window.parent) page.postMessage(event.data, "*");
+  });
+})();
+`;
+
+/* UNIT_BOUNDARY_DESCRIPTION: the shell of a sealed page in the app. The app shows an artifact as a `srcdoc` frame, which has no response to carry a policy header, so the shell carries the seal policy as its first tag and holds the artifact in an inner `srcdoc` frame that inherits it. The policy on the shell, outside the artifact, is what stops the artifact from sending itself to another address. The inner frame is held in a template until the shell's script gives it the shell's own frame name, which carries the page's kept browser storage. The script then passes every message between the app and the artifact, so the app keeps talking to one frame. The shell runs the block reporter too, because a blocked attempt of the artifact to leave fires in the shell, not in the artifact. */
+export function renderSealedShell(inner: string): string {
+  return `<!doctype html>
+<meta http-equiv="Content-Security-Policy" content="${escapeHtml(sealPolicy({ self: false }))}">
+<style>:root { color-scheme: light dark; } html, body { margin: 0; height: 100%; overflow: hidden; } iframe { display: block; width: 100%; height: 100%; border: 0; }</style>
+<body>
+<script>${ARTIFACT_BLOCK_REPORTER_BODY}</script>
+<template><iframe sandbox="${SEALED_FRAME_SANDBOX}" srcdoc="${escapeHtml(inner)}"></iframe></template>
+<script>${SEALED_SHELL_RELAY_BODY}</script>
+`;
 }
 
 export function renderImageInner(rawUrl: string, title: string): string {
@@ -578,13 +768,16 @@ export function renderSignInFailed(input: {
 
 export function renderNoAccess(input: {
   email: string | null;
+  emailVerified?: boolean;
   brandName: string;
   next: string;
 }): string {
   const detail =
     input.email === null
       ? "Your account has no email address on record, so it cannot be on a viewer list."
-      : `You are signed in as <strong>${escapeHtml(input.email)}</strong>. Ask the person who sent you this link to add you, or sign in with another account.`;
+      : input.emailVerified === false
+        ? `You are signed in as <strong>${escapeHtml(input.email)}</strong>, but that email address is not verified, so it does not count for a viewer list. Verify it, then sign in again.`
+        : `You are signed in as <strong>${escapeHtml(input.email)}</strong>. Ask the person who sent you this link to add you, or sign in with another account.`;
   return chromePage(
     `You don't have access · ${input.brandName}`,
     `<div class="center-card"><div class="card">

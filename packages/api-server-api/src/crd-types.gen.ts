@@ -151,11 +151,10 @@ export interface AgentSpecCR {
    */
   l7Hosts?: string[];
   /**
-   * LinkFrom names the one Agent that may open the agent-to-agent link into
-   * this one's machine: an Environment's owning Agent, or a sub-agent's
-   * driver. Set at create, never changed; the guest reads it as
-   * PLATFORM_LINK_FROM. An Environment created before the field accepts from
-   * its EnvironmentOf.
+   * LinkFrom names the Agent that launched this one: an Environment's owning
+   * Agent. Set at create, never changed; the machine carries it as
+   * PLATFORM_LINK_FROM. It admits no link: a link between machines opens only
+   * on a ticket the api-server gives after its access decision.
    */
   linkFrom?: string;
   /**
@@ -242,15 +241,9 @@ export interface AgentSpecCR {
    */
   storageSize?: string;
   /**
-   * TelemetryAttributionID is the agent id stamped as the trusted telemetry
-   * attribution (`x-platform-agent-id`) instead of this agent's own id. Set
-   * by the api-server for Invocation targets to their root Driver, so a
-   * target's spend credits the agent that drove it rather than the
-   * short-lived target. When set, the gateway also stamps
-   * `x-platform-invocation-id` with this agent's own id, keeping child rows
-   * distinguishable after their attribution is merged. Never user-settable —
-   * a user-supplied value would forge attribution onto an agent the caller
-   * does not drive; it is service-only input, like the pre-minted id.
+   * TelemetryAttributionID is no longer read: the gateway always stamps the
+   * agent's own id as its telemetry attribution. The field stays declared so
+   * an Agent stored with it still validates against this CRD.
    */
   telemetryAttributionId?: string;
   /**

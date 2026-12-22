@@ -70,8 +70,6 @@ function fakeSlackWorker(): SlackWorker {
     settleOwnerRequest: vi.fn(async () => {}),
     ownerRequestSweep: vi.fn(async () => {}),
     ownerRequestAgentDeleted: vi.fn(async () => {}),
-    placeOwnerQuestion: vi.fn(async () => ({ placed: 0 })),
-    settleOwnerQuestion: vi.fn(async () => {}),
   };
 }
 
@@ -148,6 +146,31 @@ describe("channel-manager bootstrap", () => {
     await manager.stopAll();
     await vi.advanceTimersByTimeAsync(120_000);
     expect(slackWorker.connect).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  // TEST_SCENARIO: a transport that fails to start reports its own line, and the manager writes only the transport and the retry, so whatever the failure says stays out of the log it repeats on every retry.
+  it("writes a fixed line for a transport that failed to start", async () => {
+    vi.useFakeTimers();
+    const slackWorker = fakeSlackWorker();
+    vi.mocked(slackWorker.connect).mockRejectedValue(
+      new Error("provider-marker in a transport failure"),
+    );
+    const manager = createChannelManager({ slackWorker });
+    const written: string[] = [];
+    vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      written.push(String(chunk));
+      return true;
+    });
+
+    await expect(manager.bootstrap(new Map())).resolves.toBeUndefined();
+
+    expect(written.join("")).toContain(
+      "[channels] slack worker start failed, retrying in 60s",
+    );
+    expect(written.join("")).not.toContain("provider-marker");
+    vi.restoreAllMocks();
+    await manager.stopAll();
     vi.useRealTimers();
   });
 

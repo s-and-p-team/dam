@@ -28,6 +28,7 @@ import {
   avatarMood,
 } from "../../agents/components/avatar/agent-avatar.js";
 import { RenameAgentDialog } from "../../agents/components/rename-agent-dialog.js";
+import { RestrictedAgentBadge } from "../../agents/components/restricted-agent-badge.js";
 import { holds } from "../../agents/lib/agent-permissions.js";
 import { ArtifactIcon } from "../../artifacts/lib/artifact-icon.js";
 import { ConnectionIcon } from "../../connections/components/connection-icon.js";
@@ -48,7 +49,8 @@ export interface AgentMenuToggle {
  * sidebar row's with the chat's own group in the middle: Rename, Add editors
  * and Add to Slack channel or Telegram chat; then Artifacts and File tree
  * (checked while open), with Browser, Processes and Git Changes for an Agent
- * that has them, since nothing else always opens those yet; then Agent
+ * that has them — Browser while its browser has a page open or its panel is
+ * open — since nothing else always opens those yet; then Agent
  * settings, Disable (Enable for a disabled Agent) and Delete. A disabled Agent
  * has no File tree, Browser, Processes or Git Changes, since each reads its
  * stopped machine. An item
@@ -72,12 +74,12 @@ export function AgentMenu({
   onOpenSettings: (section: SandboxSection) => void;
 }) {
   const [renaming, setRenaming] = useState(false);
-  const mayRename = holds(agent.access, "settings");
-  const mayAddEditors = holds(agent.access, "editors");
-  const mayDisable = holds(agent.access, "lifecycle");
-  const mayDelete = holds(agent.access, "delete");
+  const mayRename = holds(agent.access, "agents:manage");
+  const mayAddEditors = holds(agent.access, "editors:manage");
+  const mayDisable = holds(agent.access, "availability:manage");
+  const mayDelete = holds(agent.access, "agents:manage");
   const management = useAgentManagement();
-  const mayBind = holds(agent.access, "channels");
+  const mayBind = holds(agent.access, "channels:manage");
   const available = useAgents().data?.availableChannels ?? {};
   const [binding, setBinding] = useState<BindMessenger | null>(null);
   const quick =
@@ -94,6 +96,7 @@ export function AgentMenu({
       {binding && (
         <MessengerBindDialog
           messenger={binding}
+          restricted={agent.restricted}
           onClose={() => setBinding(null)}
         />
       )}
@@ -147,10 +150,12 @@ export function AgentMenu({
               {mayBind && available.slack && (
                 <DropdownMenuItem onSelect={() => setBinding("slack")}>
                   <ConnectionIcon iconSlug="slack" alt="" size={13} />
-                  Add to Slack channel
+                  {agent.restricted
+                    ? "Talk to it in Slack"
+                    : "Add to Slack channel"}
                 </DropdownMenuItem>
               )}
-              {mayBind && available.telegram && (
+              {mayBind && available.telegram && !agent.restricted && (
                 <DropdownMenuItem onSelect={() => setBinding("telegram")}>
                   <ConnectionIcon iconSlug="telegram" alt="" size={13} />
                   Add to Telegram chat
@@ -209,6 +214,7 @@ export function AgentMenu({
           )}
         </DropdownMenuContent>
       </DropdownMenu>
+      {agent.restricted && <RestrictedAgentBadge />}
     </>
   );
 }

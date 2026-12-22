@@ -86,6 +86,7 @@ function existingAgent(extra: Partial<Agent> = {}): Agent {
     workspaceFailures: [],
     features: { liveUpdates: false },
     channels: [],
+    restricted: false,
     ...extra,
   };
 }
@@ -295,18 +296,14 @@ function makeHarness(
     },
     stampKit: async (_id, stamp) => {
       calls.stamps.push(stamp);
-      if (agent)
-        agent = {
-          ...agent,
-          starterKit: stamp.starterKit,
-          ...(stamp.kbShareRoots ? { kbShareRoots: stamp.kbShareRoots } : {}),
-        };
+      if (agent) agent = { ...agent, starterKit: stamp.starterKit };
     },
     linkedKits: {
       read: async () => {
         throw new Error("no linked kit in this test");
       },
     },
+    featured: [],
     sessionPair: async () => undefined,
     runtimeMutator: {
       bump: async (_id, events) => {
@@ -460,15 +457,6 @@ describe("starter kits: apply to an existing agent", () => {
     await service.applyToAgent(input());
     expect(calls.seeds).toEqual([]);
     expect(calls.stamps).toHaveLength(1);
-  });
-
-  it("adds the kit's knowledge-base share roots to the agent's own", async () => {
-    const { service, calls } = makeHarness(
-      loaded(kit({ knowledgeBase: { shareRoots: ["notes", "docs"] } })),
-      { agent: existingAgent({ kbShareRoots: ["docs"] }) },
-    );
-    await service.applyToAgent(input());
-    expect(calls.stamps[0]!.kbShareRoots).toEqual(["docs", "notes"]);
   });
 
   describe("refuses before it changes anything", () => {

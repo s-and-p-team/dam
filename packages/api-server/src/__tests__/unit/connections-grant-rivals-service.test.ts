@@ -19,21 +19,14 @@ import { createConnectionsService } from "../../modules/connections/services/con
 import {
   fakeMcpToolLister,
   noConnectionsParent,
+  unused,
+  ownerGrantCheck,
 } from "../helpers/connections-service.js";
 
 type ConnectionsDeps = Parameters<typeof createConnectionsService>[0];
 
 const OWNER = "owner-1";
 const AGENT = "agent-1";
-
-function unused<T extends object>(fields: Partial<T> = {}): T {
-  return new Proxy(fields, {
-    get(target, key) {
-      if (key in target) return Reflect.get(target, key);
-      throw new Error(`Unexpected dependency: ${String(key)}`);
-    },
-  }) as T;
-}
 
 function connection(
   id: string,
@@ -97,11 +90,16 @@ function setup(
   const setPreferred = vi.fn(async () => {});
   const fanOut = vi.fn(async () => {});
   const service = createConnectionsService({
+    agentHasEditors: async () => false,
+    signedIn: true,
     parentOf: noConnectionsParent,
     mcpToolLister: fakeMcpToolLister(),
+    slackChannelLister: unused(),
     harnesses: { default: "claude-code", harnesses: [] },
+    isRestrictedAgent: async () => false,
     isOwnedAgent: async (agentId) => agentId === AGENT,
     ownerId: OWNER,
+    grantCheck: ownerGrantCheck(OWNER),
     repo: unused<ConnectionsDeps["repo"]>({
       listByOwner: async () => rows,
       get: async (id) => byId.get(id) ?? null,
@@ -111,12 +109,16 @@ function setup(
           grantedAt: new Date(0),
           preferred: false,
           toolAccess: null,
+          channels: null,
           scope: null,
           derivedKey: null,
         })),
       listConnectionsForAgent: async () =>
         [...grants].map((id) => byId.get(id)!),
       grant,
+      grantSet: async (_agentId: string, { grants: wanted }) => {
+        for (const row of wanted) await grant(row.connectionId);
+      },
       revoke: async (connectionId: string) => {
         grants.delete(connectionId);
       },
@@ -124,18 +126,23 @@ function setup(
     }),
     templates: unused(),
     secretStore: unused(),
-    fanOut: { project: fanOut, publish: async () => {}, apply: fanOut },
+    fanOut: {
+      project: fanOut,
+      publish: async () => {},
+      relist: async () => {},
+      apply: fanOut,
+    },
     oauthFlow: unused(),
     oauthEngine: unused(),
     githubAppEngine: unused(),
     s3CredentialProbe: unused(),
+    providerModelCatalog: unused(),
     providerBalance: unused(),
     credentialProbe: unused(),
     providerKeyProbe: unused(),
     oauthCallbackUrl: "https://example.com/callback",
     brandName: "Test",
     connectionLock,
-    resolveKbShare: async () => null,
   });
   return { service, grants, grant, setPreferred, fanOut };
 }

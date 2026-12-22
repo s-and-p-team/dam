@@ -6,32 +6,126 @@ import {
   connectionEgressPlaceholder,
   E2E_PERFORM_FETCH_MAX_TIMEOUT_MS,
 } from "api-server-api";
+import { signInViaUi } from "e2e-shared";
 
 import { acpRequest, promptOnce, promptWhenSettled } from "./acp.js";
 import { browserControl, watchBrowser } from "./browser.js";
-import { signInThroughTheBrowser } from "./auth.js";
 import { mockTemplateId } from "./config.js";
 import { requestOf, waitingApprovals } from "./egress.js";
-import { agentFiles } from "./kb.js";
 import { apiDriver } from "./drivers/api/index.js";
 import type { Driver, Surface } from "./drivers/driver.js";
 import { uiDriver } from "./drivers/ui/index.js";
 import type { Pages } from "./drivers/ui/pages.js";
 import {
+  emailOf,
   type Persona,
   type Person,
   personas,
   preparePerson,
-  warmKnowledgeBase,
   warmMockAgent,
 } from "./people.js";
 import { customHeader, World } from "./world.js";
+import { publishing } from "./scripted.js";
 
 export type { Surface } from "./drivers/driver.js";
 
 const mockReplyEnv = "MOCK_DEFAULT_REPLY";
 const mockToolEnv = "MOCK_TOOL_CALL";
 const mockShellEnv = "MOCK_SHELL";
+
+async function setAndVerifyEnv(
+  world: World,
+  owner: Person,
+  agentId: string,
+  wanted: ReadonlyMap<string, string | null>,
+  agentName?: string,
+): Promise<void> {
+  const env = (await owner.api.agents.get.query({ id: agentId })).env ?? [];
+  await owner.api.agents.setEnv.mutate({
+    id: agentId,
+    env: [
+      ...env.filter((v) => !wanted.has(v.name)),
+      ...[...wanted]
+        .filter(([, value]) => value !== null)
+        .map(([envName, value]) => ({ name: envName, value: value! })),
+    ],
+  });
+  for (const [envName, value] of wanted) {
+    let lastAnswer: Record<string, unknown> = { answer: "none yet" };
+    try {
+      await expect
+        .poll(
+          async () => {
+            try {
+              const got =
+                (await owner.api.e2e.getEnv.query({ agentId, name: envName }))
+                  ?.value ?? null;
+              lastAnswer = { answer: got };
+              return got;
+            } catch (error) {
+              lastAnswer = { error: String(error) };
+              return null;
+            }
+          },
+          {
+            timeout: 120_000,
+            intervals: [250, 500, 1_000],
+            message: `${owner.persona}'s agent never took ${envName}`,
+          },
+        )
+        .toBe(value);
+    } catch (error) {
+      const why = await whyNotTaken(owner, agentId, lastAnswer);
+      world.note({
+        step: "agent never took its environment",
+        agentId,
+        envName,
+        ...why,
+      });
+      throw new Error(
+        `${owner.persona}'s agent never took ${envName}; it says ${JSON.stringify(why)}`,
+        { cause: error },
+      );
+    }
+  }
+  for (const [envName, value] of wanted) {
+    const expected =
+      value === null ? `[env ${envName} unset]` : `[env ${envName}] ${value}`;
+    await expect
+      .poll(
+        async () => {
+          const turn = await promptWhenSettled(
+            agentId,
+            await owner.token(),
+            `__ENV__ ${envName}`,
+          ).catch(() => undefined);
+          if (turn === undefined) return "";
+          if (agentName !== undefined) {
+            world.opened(
+              owner.persona,
+              agentName,
+              `__ENV__ ${envName}`,
+              turn.sessionId,
+            );
+          } else {
+            world.made.push({
+              kind: "session",
+              owner: owner.persona,
+              id: turn.sessionId,
+              agentId,
+            });
+          }
+          return turn.reply.trim();
+        },
+        {
+          timeout: 120_000,
+          intervals: [2_000],
+          message: `${owner.persona}'s agent never ran with ${envName}`,
+        },
+      )
+      .toBe(expected);
+  }
+}
 
 interface Cast {
   person(persona: Persona): Promise<Person>;
@@ -41,7 +135,13 @@ interface Cast {
   retireWarm(persona: Persona, id: string): Promise<void>;
   /** UNIT_BOUNDARY_DESCRIPTION: puts every warm agent of the slot to sleep that the running example does not hold, and answers how many it put to sleep. The next example that takes one wakes it again. */
   makeRoom(keep: ReadonlySet<string>): Promise<number>;
-  warmKnowledgeBase(persona: Persona): Promise<string>;
+}
+
+/** UNIT_BOUNDARY_DESCRIPTION: what a request an example makes an agent send carries beside its address. */
+export interface SentRequest {
+  method: string;
+  headers?: Record<string, string>;
+  body?: string;
 }
 
 interface Setup {
@@ -50,7 +150,13 @@ interface Setup {
     name: string,
     kind:
       | { host: string; variable?: boolean; key?: string; envName?: string }
-      | { provider: "openai" },
+      | {
+          provider: "openai" | "anthropic";
+          /** UNIT_BOUNDARY_DESCRIPTION: the host the provider's calls go to instead of the provider's own; the key is then unique to the run, and a grant waits until the agent's gateway puts it on a request to that host. */
+          host?: string;
+        }
+      /** UNIT_BOUNDARY_DESCRIPTION: an MCP server on the host, reached with a key unique to the run, so its grants carry tool access. Nothing serves it: the examples read the tool access a grant stores, and call no tool. */
+      | { mcpServer: string },
   ): Promise<void>;
   allowAll(persona: Persona, host: string, agent: string): Promise<void>;
   rule(
@@ -59,12 +165,68 @@ interface Setup {
     rule: { method: string; host: string; pathPattern: string },
     verdict: "allow" | "deny",
   ): Promise<void>;
-  hold(agent: string, url: string, times: number): Promise<void>;
-  flag(persona: Persona, feature: "chat-network-approvals"): Promise<void>;
+  /** UNIT_BOUNDARY_DESCRIPTION: makes the agent send a request that is held for its owner, the given number of times, and records the approval that waits. A request other than a GET names its method, headers and body. */
+  hold(
+    agent: string,
+    url: string,
+    times: number,
+    sent?: SentRequest,
+  ): Promise<void>;
+  /** UNIT_BOUNDARY_DESCRIPTION: a restricted agent its owner makes for the example and waits for. An agent is restricted from its creation on, so no warm agent can be one: the example makes its own, and it is deleted when the example ends. */
+  restrictedAgent(persona: Persona, name: string): Promise<void>;
+  /** UNIT_BOUNDARY_DESCRIPTION: makes the agent send one request and waits for what it got back, which a step reads from the World. */
+  fetch(agent: string, url: string, sent?: SentRequest): Promise<void>;
+  flag(
+    persona: Persona,
+    feature:
+      | "chat-network-approvals"
+      | "restricted-agents"
+      | "sealed-artifacts"
+      | "page-conversations",
+    enabled?: boolean,
+  ): Promise<void>;
+  /** UNIT_BOUNDARY_DESCRIPTION: an HTML artifact in a person's library, made through the API with the page's source as the example writes it. An artifact of an agent of the example is an interactive page of that agent, with the page data it names. */
+  artifact(
+    persona: Persona,
+    title: string,
+    page: {
+      html: string;
+      agent?: string;
+      data?: { name: string; content: string }[];
+    },
+  ): Promise<void>;
+  /** UNIT_BOUNDARY_DESCRIPTION: a newer version of an artifact of the example, published by its owner through the API, so the version the artifact was made with becomes a past version. */
+  artifactVersion(title: string): Promise<void>;
+  /** UNIT_BOUNDARY_DESCRIPTION: an artifact of the example shared through its share link, by its owner through the API: restricted to one person of the example, or public to anyone who holds the link. */
+  share(title: string, to: Persona | "public"): Promise<void>;
+  /** UNIT_BOUNDARY_DESCRIPTION: an interactive page of an agent of the example that chats with it, made as `artifact` makes one; when the example ends, the Sessions of the page's conversations are deleted, so a warm agent does not keep them. */
+  chatPage(agent: string, title: string, html: string): Promise<void>;
+  /** UNIT_BOUNDARY_DESCRIPTION: a message the owner sent from the chat of a page of the example, as the page's app sends it: the server names the Session of the page's conversation "main", or how to start it, and the message goes into it as a chat prompt over the web UI's relay. It waits for the reply to end and answers with what the agent wrote. */
+  pageMessage(title: string, text: string): Promise<string>;
+  /** UNIT_BOUNDARY_DESCRIPTION: what a running agent of the example writes on every turn from now on, as the mock's script of session updates, each after its own wait; the example puts the agent's plain answer back when it ends. */
+  reply(
+    agent: string,
+    updates: { delayMs?: number; update: Record<string, unknown> }[],
+  ): Promise<void>;
   grant(persona: Persona, connection: string, agent: string): Promise<void>;
-  agent(persona: Persona, name: string): Promise<void>;
+  /** UNIT_BOUNDARY_DESCRIPTION: a new agent of its own, never a warm one, so nothing an earlier example did with it counts, such as its spend that day. A running one is waited for, as a running sub-agent is. */
+  agent(
+    persona: Persona,
+    name: string,
+    state?: { running: boolean },
+  ): Promise<void>;
+  /** UNIT_BOUNDARY_DESCRIPTION: a sub-agent its owner makes under an agent of the example, through the one call that makes sub-agents. A running one is waited for, since an example that scripts it or writes to it needs its machine up. */
+  subAgent(
+    parent: string,
+    name: string,
+    state?: { running: boolean; answer?: string },
+  ): Promise<void>;
+  /** UNIT_BOUNDARY_DESCRIPTION: the command a running agent of the example runs on every turn from now on, as `runningAgent` sets it for an agent it takes; a function of the agent's own id when the command names the agent itself. */
+  script(
+    agent: string,
+    shell: string | ((self: string) => string),
+  ): Promise<void>;
   sleep(agent: string): Promise<void>;
-  knowledgeBase(persona: Persona, name: string, folder: string): Promise<void>;
   freshBrowser(agent: string): Promise<void>;
   browserTabs(agent: string, titles: string[], front: string): Promise<void>;
   closedTab(agent: string, title: string): Promise<void>;
@@ -76,10 +238,55 @@ interface Setup {
       answer?: string;
       publishes?: string;
       calls?: { name: string; arguments: Record<string, unknown> };
-      shell?: string;
+      /** UNIT_BOUNDARY_DESCRIPTION: the command the agent runs on every turn; a function of the agent's own id when the command names the agent itself, since which warm agent a Given takes is known only once it takes one. */
+      shell?: string | ((self: string) => string);
       requiresNaming?: boolean;
     },
   ): Promise<void>;
+}
+
+/** UNIT_BOUNDARY_DESCRIPTION: what the platform is asked to make for a connection of an example, the host its requests go to, and the secret a grant waits to see the agent's gateway put on them, where the example's kind has one: a custom-header connection made with a key of its own, and a provider moved to another host. */
+function connectionInput(
+  world: World,
+  name: string,
+  kind: Parameters<Setup["connection"]>[2],
+) {
+  if ("mcpServer" in kind)
+    return {
+      input: {
+        templateId: "custom-mcp-none",
+        name: world.unique(name),
+        authKind: "none" as const,
+        url: `https://${kind.mcpServer}/mcp`,
+        headerName: "x-api-key",
+        value: world.unique("acceptance-mcp-key"),
+      },
+      host: kind.mcpServer,
+      secret: undefined,
+    };
+  if ("provider" in kind) {
+    const value =
+      kind.host === undefined
+        ? "sk-acceptance-second-key"
+        : world.unique(`sk-acceptance-${kind.provider}`);
+    return {
+      input: {
+        templateId: kind.provider,
+        name: world.unique(name),
+        authKind: "header" as const,
+        value,
+        ...(kind.host === undefined ? {} : { host: kind.host }),
+      },
+      host: kind.host,
+      secret: kind.host === undefined ? undefined : value,
+    };
+  }
+  const input = customHeader(world, name, kind.host, kind);
+  return {
+    input,
+    host: input.host,
+    secret: kind.key === undefined ? undefined : input.value,
+  };
 }
 
 /** UNIT_BOUNDARY_DESCRIPTION: the fields of an agent's view that explain why the platform has not brought it up, the empty ones left out, so a failed wake names its cause and not only the state it stayed in. */
@@ -109,6 +316,18 @@ function whyNotRunning(agent: object): Record<string, unknown> {
 }
 
 /** UNIT_BOUNDARY_DESCRIPTION: wakes an agent and waits up to four minutes for it to run. The CI node's memory is shared by every persona's runner, and the platform frees room only among one owner's agents, so a start the platform holds for room asks `makeRoom` once to put the other idle agents to sleep. A start still held a minute after that fails then, not at the timeout, since nothing more frees. Returns nothing once it runs, else what the platform says about it. */
+/** UNIT_BOUNDARY_DESCRIPTION: what explains an env change the agent did not take in time: the last answer the agent gave to the env read, or the error that read got, and the agent's state with the fields that say why it does not run. A running agent that answers the old value has not been delivered the change, as when its runtime has not said hello to the api-server. */
+async function whyNotTaken(
+  owner: Person,
+  agentId: string,
+  lastAnswer: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const agent = await owner.api.agents.get
+    .query({ id: agentId })
+    .catch((error: unknown) => ({ error: String(error) }));
+  return { lastAnswer, ...whyNotRunning(agent) };
+}
+
 async function untilRunning(
   owner: Person,
   id: string,
@@ -143,11 +362,9 @@ async function signIn(
 ): Promise<string> {
   const context = await browser.newContext();
   try {
-    await signInThroughTheBrowser(
-      await context.newPage(),
-      person.account,
-      person.acceptedTerms,
-    );
+    await signInViaUi(await context.newPage(), person.account, {
+      acceptTerms: person.acceptedTerms,
+    });
     await context.storageState({ path });
   } finally {
     await context.close();
@@ -179,7 +396,6 @@ export const test = base.extend<
       const people = new Map<Persona, Promise<Person>>();
       const states = new Map<Persona, Promise<string>>();
       const warm = new Map<Persona, string[]>();
-      const knowledgeBases = new Map<Persona, Promise<string>>();
       mkdirSync(".auth", { recursive: true });
       const person = (persona: Persona) => {
         if (!people.has(persona))
@@ -221,14 +437,6 @@ export const test = base.extend<
             }
           }
           return slept;
-        },
-        warmKnowledgeBase: async (persona) => {
-          if (!knowledgeBases.has(persona))
-            knowledgeBases.set(
-              persona,
-              warmKnowledgeBase(await person(persona)),
-            );
-          return knowledgeBases.get(persona)!;
         },
         warmAgent: async (persona, index) => {
           const agents = warm.get(persona) ?? [];
@@ -281,31 +489,39 @@ export const test = base.extend<
       cast.makeRoom(
         new Set([id, ...[...world.agents.values()].map((agent) => agent.id)]),
       );
+    const makeArtifact: Setup["artifact"] = async (
+      persona,
+      title,
+      { html, agent, data },
+    ) => {
+      const owner = await cast.person(persona);
+      const unique = world.unique(title);
+      const { id } = await owner.api.artifactLibrary.create.mutate({
+        title: unique,
+        content: html,
+        kind: "html",
+        ...(agent === undefined
+          ? {}
+          : { agentId: world.agent(agent).id, interactive: true }),
+        ...(data === undefined ? {} : { data }),
+      });
+      world.artifacts.set(title, { owner: persona, title: unique, id });
+      world.made.push({ kind: "artifact", owner: persona, id });
+      world.note({ step: "artifact made", persona, title: unique, id });
+    };
     await use({
       connection: async (persona, name, kind) => {
         const owner = await cast.person(persona);
         const unique = world.unique(name);
-        const input =
-          "host" in kind
-            ? customHeader(world, name, kind.host, kind)
-            : undefined;
-        const made =
-          input !== undefined
-            ? await owner.api.connections.create.mutate(input)
-            : await owner.api.connections.create.mutate({
-                templateId: "openai",
-                name: unique,
-                authKind: "header",
-                value: "sk-acceptance-second-key",
-              });
+        const { input, host, secret } = connectionInput(world, name, kind);
+        const made = await owner.api.connections.create.mutate(input);
         world.connections.set(name, {
           owner: persona,
           name: unique,
           id: made.id,
-          host: input?.host,
-          secret:
-            "key" in kind && kind.key !== undefined ? input?.value : undefined,
-          envName: input?.envName,
+          host,
+          secret,
+          envName: "envName" in input ? input.envName : undefined,
         });
         world.made.push({ kind: "connection", owner: persona, id: made.id });
         world.note({
@@ -353,8 +569,7 @@ export const test = base.extend<
           )
           .toContain(connectionId);
         const { host, secret, envName } = world.connection(connection);
-        if (host === undefined || secret === undefined || envName === undefined)
-          return;
+        if (host === undefined || secret === undefined) return;
         const placeholder = connectionEgressPlaceholder(connectionId);
         await expect
           .poll(
@@ -375,6 +590,7 @@ export const test = base.extend<
             },
           )
           .toContain(secret);
+        if (envName === undefined) return;
         await expect
           .poll(
             async () => {
@@ -432,7 +648,7 @@ export const test = base.extend<
           .not.toBe(0);
         world.note({ step: "egress allowed", host, agent, rule: rule.id });
       },
-      agent: async (persona, name) => {
+      agent: async (persona, name, { running } = { running: false }) => {
         const owner = await cast.person(persona);
         const made = await owner.api.agents.create.mutate({
           name: world.unique(name),
@@ -450,6 +666,66 @@ export const test = base.extend<
           name: made.name,
           id: made.id,
         });
+        if (!running) return;
+        const why = await untilRunning(owner, made.id, makeRoomFor(made.id));
+        if (why)
+          throw new Error(
+            `the agent ${made.name} did not start; the platform says ${JSON.stringify(why)}`,
+          );
+      },
+      subAgent: async (
+        parent,
+        name,
+        { running, answer } = { running: false },
+      ) => {
+        const above = world.agent(parent);
+        const owner = await cast.person(above.owner);
+        const made = await owner.api.agents.createSubAgent.mutate({
+          parentId: above.id,
+          name: world.unique(name),
+        });
+        world.agents.set(name, {
+          owner: above.owner,
+          name: made.name,
+          id: made.id,
+        });
+        world.made.push({ kind: "agent", owner: above.owner, id: made.id });
+        world.note({
+          step: "sub-agent made",
+          parent: above.name,
+          name: made.name,
+          id: made.id,
+        });
+        if (!running) return;
+        const why = await untilRunning(owner, made.id, makeRoomFor(made.id));
+        if (why)
+          throw new Error(
+            `the sub-agent ${made.name} did not start; the platform says ${JSON.stringify(why)}`,
+          );
+        if (answer !== undefined)
+          await setAndVerifyEnv(
+            world,
+            owner,
+            made.id,
+            new Map([[mockReplyEnv, world.unique(answer)]]),
+            name,
+          );
+      },
+      script: async (agent, shell) => {
+        const record = world.agent(agent);
+        const owner = await cast.person(record.owner);
+        await setAndVerifyEnv(
+          world,
+          owner,
+          record.id,
+          new Map([
+            [
+              mockShellEnv,
+              typeof shell === "function" ? shell(record.id) : shell,
+            ],
+          ]),
+          agent,
+        );
       },
       session: async (persona, agent, text) => {
         const owner = await cast.person(persona);
@@ -459,32 +735,6 @@ export const test = base.extend<
           world.unique(text),
         );
         world.opened(persona, agent, text, turn.sessionId);
-      },
-      knowledgeBase: async (persona, name, folder) => {
-        if (folder !== "wiki")
-          throw new Error(
-            `the warm knowledge base shares "wiki", not "${folder}"`,
-          );
-        const owner = await cast.person(persona);
-        const id = await cast.warmKnowledgeBase(persona);
-        if ((await owner.api.agents.get.query({ id })).state !== "running")
-          await owner.api.agents.wake.mutate({ id }).catch(() => {});
-        await expect
-          .poll(async () => (await owner.api.agents.get.query({ id })).state, {
-            timeout: 240_000,
-            intervals: [1_000, 2_000],
-            message: `${persona}'s knowledge base did not come up`,
-          })
-          .toBe("running");
-        const { name: shown } = await owner.api.agents.get.query({ id });
-        world.agents.set(name, { owner: persona, name: shown, id });
-        world.undo.push(async () => {
-          await owner.api.kbShares.revoke
-            .mutate({ agentId: id })
-            .catch(() => {});
-          for (const dir of ["work/wiki", "work/notes"])
-            await agentFiles(owner, id, "remove", { path: dir }).catch(() => 0);
-        });
       },
       freshBrowser: async (agent) => {
         const record = world.agent(agent);
@@ -517,60 +767,26 @@ export const test = base.extend<
           (await owner.api.agents.get.query({ id: record.id })).env ?? [];
         const previous =
           env.find((v) => v.name === mockShellEnv)?.value ?? null;
-        const shellIs = async (value: string | null) => {
-          const now =
-            (await owner.api.agents.get.query({ id: record.id })).env ?? [];
-          await owner.api.agents.setEnv.mutate({
-            id: record.id,
-            env: [
-              ...now.filter((v) => v.name !== mockShellEnv),
-              ...(value === null ? [] : [{ name: mockShellEnv, value }]),
-            ],
-          });
-          await expect
-            .poll(
-              async () =>
-                (
-                  await owner.api.e2e.getEnv
-                    .query({ agentId: record.id, name: mockShellEnv })
-                    .catch(() => undefined)
-                )?.value ?? null,
-              { timeout: 120_000, intervals: [250, 500, 1_000] },
-            )
-            .toBe(value);
-          const expected =
-            value === null
-              ? `[env ${mockShellEnv} unset]`
-              : `[env ${mockShellEnv}] ${value}`;
-          await expect
-            .poll(
-              async () => {
-                const turn = await promptWhenSettled(
-                  record.id,
-                  await owner.token(),
-                  `__ENV__ ${mockShellEnv}`,
-                ).catch(() => undefined);
-                if (turn === undefined) return "";
-                world.opened(
-                  record.owner,
-                  agent,
-                  `__ENV__ ${mockShellEnv}`,
-                  turn.sessionId,
-                );
-                return turn.reply.trim();
-              },
-              { timeout: 120_000, intervals: [2_000] },
-            )
-            .toBe(expected);
-        };
-        await shellIs(script);
+        await setAndVerifyEnv(
+          world,
+          owner,
+          record.id,
+          new Map([[mockShellEnv, script]]),
+          agent,
+        );
         const turn = await promptWhenSettled(
           record.id,
           await owner.token(),
           world.unique("open the tabs"),
         );
         world.opened(record.owner, agent, "open the tabs", turn.sessionId);
-        await shellIs(previous);
+        await setAndVerifyEnv(
+          world,
+          owner,
+          record.id,
+          new Map([[mockShellEnv, previous]]),
+          agent,
+        );
         let frontId = "";
         await expect
           .poll(
@@ -692,12 +908,12 @@ export const test = base.extend<
         for (const a of await waitingApprovals(owner, agentId))
           await owner.api.approvals.dismiss.mutate({ id: a.id });
       },
-      hold: async (agent, url, times) => {
+      hold: async (agent, url, times, sent) => {
         const record = world.agent(agent);
         const owner = await cast.person(record.owner);
         for (const a of await waitingApprovals(owner, record.id))
           await owner.api.approvals.dismiss.mutate({ id: a.id });
-        const request = requestOf(`GET ${url}`);
+        const request = requestOf(`${sent?.method ?? "GET"} ${url}`);
         const results: Promise<{ status: number; body: string }>[] = [];
         for (let i = 0; i < times; i++) {
           results.push(
@@ -705,6 +921,7 @@ export const test = base.extend<
               .mutate({
                 agentId: record.id,
                 url,
+                ...sent,
                 timeoutMs: E2E_PERFORM_FETCH_MAX_TIMEOUT_MS,
               })
               .then(
@@ -740,12 +957,171 @@ export const test = base.extend<
             await owner.api.approvals.dismiss.mutate({ id: a.id });
         });
       },
-      flag: async (persona, feature) => {
+      fetch: async (agent, url, sent) => {
+        const record = world.agent(agent);
+        const owner = await cast.person(record.owner);
+        const got = await owner.api.e2e.performFetch.mutate({
+          agentId: record.id,
+          url,
+          ...sent,
+          timeoutMs: E2E_PERFORM_FETCH_MAX_TIMEOUT_MS,
+        });
+        world.fetched.set(agent, { status: got.status, body: got.body });
+        world.note({ step: "agent fetched", agent, url, status: got.status });
+      },
+      restrictedAgent: async (persona, name) => {
         const owner = await cast.person(persona);
-        await owner.api.features.setFlag.mutate({ feature, enabled: true });
+        await owner.api.features.setFlag.mutate({
+          feature: "restricted-agents",
+          enabled: true,
+        });
         world.undo.push(() =>
-          owner.api.features.setFlag.mutate({ feature, enabled: false }),
+          owner.api.features.setFlag.mutate({
+            feature: "restricted-agents",
+            enabled: false,
+          }),
         );
+        const made = await owner.api.agents.create.mutate({
+          name: world.unique(name),
+          templateId: mockTemplateId,
+          restricted: true,
+        });
+        world.agents.set(name, {
+          owner: persona,
+          name: made.name,
+          id: made.id,
+        });
+        world.made.push({ kind: "agent", owner: persona, id: made.id });
+        world.note({ step: "restricted agent made", persona, id: made.id });
+        const why = await untilRunning(owner, made.id, makeRoomFor(made.id));
+        if (why)
+          throw new Error(
+            `the restricted agent ${made.name} did not start; the platform says ${JSON.stringify(why)}`,
+          );
+      },
+      flag: async (persona, feature, enabled = true) => {
+        const owner = await cast.person(persona);
+        await owner.api.features.setFlag.mutate({ feature, enabled });
+        if (enabled)
+          world.undo.push(() =>
+            owner.api.features.setFlag.mutate({ feature, enabled: false }),
+          );
+      },
+      artifact: makeArtifact,
+      artifactVersion: async (title) => {
+        const artifact = world.artifact(title);
+        const owner = await cast.person(artifact.owner);
+        const { version } = await owner.api.artifactLibrary.update.mutate({
+          id: artifact.id,
+          content: `<h1>${artifact.title}</h1><p>A newer version.</p>`,
+        });
+        world.note({ step: "artifact version", id: artifact.id, version });
+      },
+      share: async (title, to) => {
+        const artifact = world.artifact(title);
+        const owner = await cast.person(artifact.owner);
+        const { shareUrl } = await owner.api.artifactLibrary.setSharing.mutate(
+          to === "public"
+            ? { id: artifact.id, visibility: "public" }
+            : {
+                id: artifact.id,
+                visibility: "restricted",
+                viewers: [await emailOf(await cast.person(to))],
+              },
+        );
+        if (shareUrl === null)
+          throw new Error(`${artifact.title} has no share link once shared`);
+        world.artifacts.set(title, { ...artifact, shareUrl });
+        world.note({ step: "artifact shared", id: artifact.id, to, shareUrl });
+      },
+      chatPage: async (agent, title, html) => {
+        const persona = world.agent(agent).owner;
+        await makeArtifact(persona, title, { agent, html });
+        const owner = await cast.person(persona);
+        const artifactId = world.artifact(title).id;
+        world.undo.push(async () => {
+          const listed =
+            await owner.api.artifactLibrary.listConversations.query({
+              artifactId,
+            });
+          if (!listed.ok) return;
+          for (const { sessionId } of listed.conversations)
+            await acpRequest(
+              listed.agentId,
+              await owner.token(),
+              "platform/deleteSession",
+              { sessionId },
+            ).catch(() => {});
+        });
+      },
+      pageMessage: async (title, text) => {
+        const artifact = world.artifact(title);
+        const owner = await cast.person(artifact.owner);
+        const opened = await owner.api.artifactLibrary.openConversation.mutate({
+          artifactId: artifact.id,
+          conversation: "main",
+        });
+        if (!opened.ok)
+          throw new Error(
+            `${artifact.title} cannot open its conversation: ${opened.reason}`,
+          );
+        const turn = await promptOnce(
+          opened.agentId,
+          await owner.token(),
+          text,
+          opened.sessionId ?? undefined,
+          {
+            asChat: true,
+            ...(opened.sessionId === null
+              ? { platform: { mode: "chat", ...opened.start.platform } }
+              : {}),
+          },
+        );
+        world.made.push({
+          kind: "session",
+          owner: artifact.owner,
+          id: turn.sessionId,
+          agentId: opened.agentId,
+        });
+        world.note({ step: "page message sent", id: artifact.id, turn });
+        return turn.reply;
+      },
+      reply: async (agent, updates) => {
+        const { owner: persona, id } = world.agent(agent);
+        const owner = await cast.person(persona);
+        const answer = await owner.api.e2e.getEnv.query({
+          agentId: id,
+          name: mockReplyEnv,
+        });
+        const plain = answer?.value ?? "";
+        world.undo.push(() =>
+          owner.api.e2e.setScript.mutate({
+            agentId: id,
+            script: {
+              entries:
+                plain === ""
+                  ? []
+                  : [
+                      {
+                        sessionUpdate: {
+                          sessionUpdate: "agent_message_chunk",
+                          content: { type: "text", text: plain },
+                        },
+                      },
+                    ],
+            },
+          }),
+        );
+        await owner.api.e2e.setScript.mutate({
+          agentId: id,
+          script: {
+            entries: updates.map(({ delayMs, update }) => ({
+              ...(delayMs === undefined ? {} : { delayMs }),
+              sessionUpdate: update,
+            })),
+          },
+        });
+        world.note({ step: "agent's reply scripted", agent, id });
       },
       runningAgent: async (
         persona,
@@ -778,84 +1154,25 @@ export const test = base.extend<
           ...(answer === undefined
             ? []
             : [[mockReplyEnv, world.unique(answer)] as [string, string]]),
-          [
-            mockToolEnv,
-            publishes === undefined
-              ? calls === undefined
-                ? null
-                : JSON.stringify(calls)
-              : JSON.stringify({
-                  name: "create_artifact",
-                  arguments: {
-                    title: world.unique(publishes),
-                    content: `<h1>${world.unique(publishes)}</h1>`,
-                    file_name: "artifact.html",
-                    icon: "📄",
-                  },
-                }),
-          ],
+          [mockToolEnv, calls === undefined ? null : JSON.stringify(calls)],
         ]);
-        wanted.set(mockShellEnv, shell ?? null);
-        const env = (await owner.api.agents.get.query({ id })).env ?? [];
-        await owner.api.agents.setEnv.mutate({
-          id,
-          env: [
-            ...env.filter((v) => !wanted.has(v.name)),
-            ...[...wanted]
-              .filter(([, value]) => value !== null)
-              .map(([envName, value]) => ({ name: envName, value: value! })),
-          ],
-        });
-        for (const [envName, value] of wanted)
-          await expect
-            .poll(
-              async () =>
-                (
-                  await owner.api.e2e.getEnv
-                    .query({ agentId: id, name: envName })
-                    .catch(() => undefined)
-                )?.value ?? null,
-              {
-                timeout: 120_000,
-                intervals: [250, 500, 1_000],
-                message: `${persona}'s agent never took ${envName}`,
-              },
-            )
-            .toBe(value);
-        for (const [envName, value] of wanted) {
-          const expected =
-            value === null
-              ? `[env ${envName} unset]`
-              : `[env ${envName}] ${value}`;
-          await expect
-            .poll(
-              async () => {
-                const turn = await promptWhenSettled(
-                  id,
-                  await owner.token(),
-                  `__ENV__ ${envName}`,
-                ).catch(() => undefined);
-                if (turn === undefined) return "";
-                world.made.push({
-                  kind: "session",
-                  owner: persona,
-                  id: turn.sessionId,
-                  agentId: id,
-                });
-                return turn.reply.trim();
-              },
-              {
-                timeout: 120_000,
-                intervals: [2_000],
-                message: `${persona}'s agent never ran with ${envName}`,
-              },
-            )
-            .toBe(expected);
-        }
+        wanted.set(
+          mockShellEnv,
+          publishes === undefined
+            ? ((typeof shell === "function" ? shell(id) : shell) ?? null)
+            : publishing(world.unique(publishes)),
+        );
         world.agents.set(name, { owner: persona, name: unique, id });
+        await setAndVerifyEnv(world, owner, id, wanted);
+        // UNIT_BOUNDARY_DESCRIPTION: a warm agent goes on to the next example, so every approval of any kind that still waits on it when this one ends is dismissed: a card left behind would show under the next example's name for the agent.
         world.undo.unshift(async () => {
-          for (const a of await waitingApprovals(owner, id))
-            await owner.api.approvals.dismiss.mutate({ id: a.id });
+          const ids = (
+            await owner.api.approvals.listForInstance.query({ agentId: id })
+          )
+            .filter((a) => a.status === "pending")
+            .map((a) => a.id);
+          if (ids.length > 0)
+            await owner.api.approvals.dismissMany.mutate({ ids });
         });
         if (requiresNaming !== undefined) {
           await owner.api.agents.setCredentialInjection.mutate({
@@ -884,6 +1201,10 @@ export const test = base.extend<
           "platform/deleteSession",
           { sessionId: item.id },
         ).catch(() => {});
+      else if (item.kind === "artifact")
+        await owner.api.artifactLibrary.delete
+          .mutate({ id: item.id })
+          .catch(() => {});
       else
         await owner.api.connections.delete
           .mutate({ id: item.id })
@@ -928,10 +1249,6 @@ export const test = base.extend<
   ],
 
   driver: async ({ surface, world, pages }, use) => {
-    if (surface === "cli")
-      throw new Error(
-        "no CLI driver yet: tag no scenario @cli before it exists",
-      );
     await use(
       surface === "ui" ? uiDriver(world, pages) : apiDriver(world, pages),
     );

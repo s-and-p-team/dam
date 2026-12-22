@@ -15,7 +15,7 @@ import {
   pickOptionId,
 } from "../infrastructure/wrapper-response-frames.js";
 import { securityLog } from "../../../core/security-log.js";
-import { auditPath } from "../domain/audit-path.js";
+import { auditedRulePath } from "../../../core/audit-path.js";
 import { emit, EventType } from "../../../events.js";
 
 function emitResolved(row: PendingApprovalRow, verdict: ApprovalVerdict): void {
@@ -25,13 +25,6 @@ function emitResolved(row: PendingApprovalRow, verdict: ApprovalVerdict): void {
     agentId: row.agentId,
     ownerSub: row.ownerSub,
     resolution: verdict,
-    ...((row.payload.kind === "ext_authz" ||
-      row.payload.kind === "egress_proposal" ||
-      row.payload.kind === "web_search" ||
-      row.payload.kind === "mcp_tool_call") &&
-    row.payload.forAgentId
-      ? { forAgentId: row.payload.forAgentId }
-      : {}),
     ...(row.ownerRoute ? { ownerRoute: row.ownerRoute } : {}),
   });
 }
@@ -115,42 +108,10 @@ interface CreateApprovalsServiceDeps {
   actor: string;
   actorEmail: string | null;
   agentBinding: readonly string[] | "*";
+  /* UNIT_BOUNDARY_DESCRIPTION: whether the request holds the owner's role on the whole account, which `agentBinding` alone does not say: a user's key on an account with a Restricted Agent is bound to the other Agents by name and still acts for the whole account. Absent, a binding to every Agent says so. */
+  wholeAccount?: boolean;
   // UNIT_BOUNDARY_DESCRIPTION: where the verdicts come from when they do not come from the web or the CLI: a click on an owner request card in Slack, by that Slack user in that workspace. The audit line of each verdict names them.
   via?: { surface: "slack"; slackUserId: string; teamId: string };
-  // UNIT_BOUNDARY_DESCRIPTION: the owner's switch that lets the sub-agents and Environments of a driver's launch root have network access of their own. A verdict on one request never turns it on; only the owner's explicit choice does, on the request (approveForChildren) or on the Agent's Network access page. Turning it on also writes every rule of that root's children that waits for it.
-  // UNIT_BOUNDARY_DESCRIPTION: told each answer the owner gives to a rule a driver set on its child, so the answer can be kept where the driver reads it after a one-off child is removed.
-  childEgressAnswered?: ChildEgressAnswered;
-  childEgressSwitch?: {
-    turnOnForRootOf(driverId: string, decidedBy: string): Promise<void>;
-  };
-}
-
-export type ChildEgressAnswered = (
-  childId: string,
-  answer: {
-    host: string;
-    port?: number;
-    method: string;
-    path: string;
-    verdict: "allow" | "deny";
-  },
-) => Promise<void>;
-
-async function tellChildEgressAnswer(
-  deps: Pick<CreateApprovalsServiceDeps, "childEgressAnswered">,
-  row: PendingApprovalRow,
-  verdict: "allow" | "deny",
-  written?: { method: string; pathPattern: string },
-): Promise<void> {
-  if (row.payload.kind !== "egress_proposal" || !row.payload.forAgentId) return;
-  const { host, port, method, path } = row.payload;
-  await deps.childEgressAnswered?.(row.agentId, {
-    host,
-    ...(port !== undefined ? { port } : {}),
-    method: written?.method ?? method,
-    path: written?.pathPattern ?? path,
-    verdict,
-  });
 }
 
 function matchesBinding(
@@ -237,17 +198,6 @@ function verdictConflict(
   });
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the rule an audit line records when the owner answers a held network request for good. It names the rule the owner chose, which is the whole path because the rule matches it, but not the query values behind it: a signed link carries its signature there, and the log is read outside the owner's workspace.
-function auditedRulePath(path: string): Record<string, unknown> {
-  const audited = auditPath(path);
-  return {
-    pathPattern: audited.path,
-    ...(audited.queryParameters
-      ? { queryParameters: audited.queryParameters }
-      : {}),
-  };
-}
-
 function auditRuleFields(
   outcome: Exclude<EgressRuleWriteOutcome, { kind: "verdict-clash" }>,
 ): Record<string, unknown> {
@@ -286,6 +236,13 @@ function auditVerdict(
         ? { ...detail, ...via }
         : { ...detail, ...via, ownerSub: deps.ownerSub },
   });
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: whether a request waits with its content, so that its owner read that one request: no answer to it is remembered, whoever asks and whatever they hold.
+function answersOneRequest(row: PendingApprovalRow): boolean {
+  return (
+    row.payload.kind === "ext_authz" && row.payload.contentKey !== undefined
+  );
 }
 
 export function createApprovalsService(
@@ -335,10 +292,12 @@ export function createApprovalsService(
       if (!row || row.status === "resolved") return NOT_ACTIONABLE;
       if (
         row.payload.kind === "mcp_tool_call" ||
-        row.payload.kind === "slack_post"
+        row.payload.kind === "slack_post" ||
+        answersOneRequest(row)
       )
         return NOT_ACTIONABLE;
       if (row.payload.kind === "web_search") {
+        if (row.payload.flagged) return NOT_ACTIONABLE;
         return writeWebSearchRuleAndResolve(deps, row, "allow");
       }
       if (
@@ -364,7 +323,8 @@ export function createApprovalsService(
       if (!row || row.status === "resolved") return NOT_ACTIONABLE;
       if (
         row.payload.kind === "web_search" ||
-        row.payload.kind === "mcp_tool_call"
+        row.payload.kind === "mcp_tool_call" ||
+        answersOneRequest(row)
       )
         return NOT_ACTIONABLE;
       if (
@@ -382,35 +342,6 @@ export function createApprovalsService(
       return resolveAndDeliverAcpNative(deps, row, "allow");
     },
 
-    async approveForChildren(id) {
-      const row = await loadOwned(deps, id);
-      if (
-        !row ||
-        row.status === "resolved" ||
-        row.payload.kind !== "egress_proposal" ||
-        !row.payload.widerThanDriver ||
-        !row.payload.forAgentId ||
-        !deps.childEgressSwitch
-      )
-        return NOT_ACTIONABLE;
-      if (deps.agentBinding !== "*") {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message:
-            "letting an agent's sub-agents and Environments have network access of their own changes the agent at the root of the launch chain, so it requires an unrestricted (wildcard) principal; agent-bound API keys are refused.",
-        });
-      }
-      const { host, port, method, path, forAgentId } = row.payload;
-      const outcome = await writeRuleAndResolve(
-        deps,
-        row,
-        { host, port, method, pathPattern: path, verdict: "allow" },
-        { host, method, ...auditedRulePath(path), childEgressGranted: true },
-      );
-      await deps.childEgressSwitch.turnOnForRootOf(forAgentId, deps.actor);
-      return outcome;
-    },
-
     async denyForever(id) {
       const row = await loadOwned(deps, id);
       if (row?.type === "spend_limit") refuseSpendDeny();
@@ -424,6 +355,7 @@ export function createApprovalsService(
         return declineProposal(deps, row);
       }
       if (row.payload.kind === "web_search") {
+        if (row.payload.flagged) return NOT_ACTIONABLE;
         return writeWebSearchRuleAndResolve(deps, row, "deny");
       }
       if (row.type === "ext_authz" && row.payload.kind === "ext_authz") {
@@ -485,7 +417,6 @@ async function declineProposal(
     markDelivered: true,
   });
   if (casWon) emitResolved(row, "deny");
-  if (casWon) await tellChildEgressAnswer(deps, row, "deny");
   auditVerdict(deps, row, "deny", { verdict: "deny", ruleWritten: false });
   return casWon
     ? { outcome: "applied", type: row.type, rule: null }
@@ -506,7 +437,7 @@ async function answerSpendQuestion(
   verdict: "allow",
 ): Promise<ApprovalActionOutcome> {
   if (row.status !== "pending") return NOT_ACTIONABLE;
-  if (deps.agentBinding !== "*") {
+  if (!(deps.wholeAccount ?? deps.agentBinding === "*")) {
     throw new TRPCError({
       code: "FORBIDDEN",
       message:
@@ -670,7 +601,6 @@ async function writeRuleAndResolve(
     ? false
     : await deps.repo.resolveExpired(row.id, rule.verdict, deps.actor);
   if (casWon || expiredFlipped) emitResolved(row, rule.verdict);
-  await tellChildEgressAnswer(deps, row, rule.verdict, rule);
   auditVerdict(deps, row, rule.verdict, {
     verdict: rule.verdict,
     ...auditRuleFields(written),

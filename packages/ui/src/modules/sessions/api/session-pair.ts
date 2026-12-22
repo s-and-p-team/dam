@@ -17,12 +17,11 @@ import { useStore } from "../../../store.js";
 import { trpc } from "../../../trpc.js";
 import { agentTrpc } from "../../agents/agent-trpc.js";
 import {
+  useAgent,
   useAgentConnections,
-  useIsAgentAnswerableSoon,
   useIsAgentOperable,
 } from "../../agents/api/queries.js";
 import { useAgentPageConnections } from "../../connections/api/queries.js";
-import { egressRulesKeys } from "../../egress-rules/api/queries.js";
 import { askToRestartAfterSave } from "../../processes/lib/ask-restart-after-save.js";
 import { modelGroups, sameModel } from "../lib/catalog-groups.js";
 import {
@@ -88,48 +87,6 @@ export function clearSessionDefault(
       });
     })
     .finally(() => invalidateDefaults());
-}
-
-export function providerModelsKey(
-  agentId: string | null,
-  harness: string | null,
-  provider: string | null,
-) {
-  return ["provider-models", agentId, harness, provider] as const;
-}
-
-/**
- * UNIT_BOUNDARY_DESCRIPTION: Old runtime path: remove when agents.runtimeFleet.outdated is empty on prod.
- * The models one provider lists for a harness, asked per provider.
- */
-export function useProviderModels(
-  agentId: string | null,
-  harness: string | null,
-  provider: string | null,
-) {
-  const operable = useIsAgentOperable(agentId);
-  const answerable = useIsAgentAnswerableSoon(agentId);
-  const query = useQuery({
-    queryKey: providerModelsKey(agentId, harness, provider),
-    queryFn:
-      agentId && harness && operable
-        ? async () => {
-            const result = await agentTrpc(agentId).harnessConfig.models.query({
-              harness,
-              provider,
-            });
-            if (result.availableModels === undefined)
-              throw new Error("Model discovery failed");
-            return result;
-          }
-        : skipToken,
-    staleTime: 60_000,
-    refetchInterval: (q) =>
-      q.state.data?.availableModels?.length ? false : 5_000,
-    retry: 5,
-    retryDelay: 2_000,
-  });
-  return { ...query, operable, answerable };
 }
 
 /**
@@ -219,10 +176,12 @@ export function useProviderConnections(agentId: string | null): {
   const { data: grants, isError: grantsFailed } = useAgentConnections(agentId);
   const { data: connections, isError: connectionsFailed } =
     useAgentPageConnections(agentId);
+  const restricted = useAgent(agentId)?.restricted === true;
   return {
     ...grantedProviderRefs(
       (grants?.connections ?? []).map((g) => g.connectionId),
       connections ?? [],
+      restricted,
     ),
     loaded: grants !== undefined && connections !== undefined,
     failed: grantsFailed || connectionsFailed,
@@ -255,7 +214,7 @@ export async function attachProviderQuietly(
     [
       trpc.connections.getAgentConnections.pathKey(),
       trpc.harnessConfig.sessionPair.pathKey(),
-      egressRulesKeys.all,
+      trpc.egressRules.pathKey(),
     ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
   );
   return true;
@@ -276,7 +235,7 @@ export function useGrantProvider(agentId: string | null) {
       invalidates: [
         trpc.connections.getAgentConnections.queryKey(),
         trpc.harnessConfig.sessionPair.queryKey(),
-        egressRulesKeys.all,
+        trpc.egressRules.pathKey(),
         trpc.attention.pathKey(),
       ],
       errorToast: "Couldn't update model providers",

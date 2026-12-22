@@ -15,31 +15,32 @@ import {
 import { createAcpRelay } from "./agent-proxies/acp-relay.js";
 import { createAgentTrpcRelay } from "./agent-proxies/agent-trpc-relay.js";
 import { createAgentTrpcProxy } from "./agent-proxies/trpc-proxy.js";
-import { createEditorRuntimeAccess } from "./agent-proxies/editor-runtime-access.js";
-import { createEditorSockets } from "./agent-proxies/editor-sockets.js";
-import { composeEditorStanding } from "../../modules/agents/index.js";
-import { editorEmailOf, type UserIdentity } from "api-server-api";
+import type { Authenticated } from "api-server-api";
+import { httpEnforcement } from "./access/http-enforce.js";
 import { createFileUploadProxy } from "./agent-proxies/file-upload-proxy.js";
 import { createImportProxy } from "./agent-proxies/import-proxy.js";
-import { createSshRelay } from "./agent-proxies/ssh-relay.js";
 import {
   createBrowserStreamRelay,
   requiresConnectionAddress,
 } from "./agent-proxies/browser-stream-relay.js";
-import { createTerminalRelay } from "./agent-proxies/terminal-relay.js";
 import {
   createRelayAdmission,
   createUpgradeHandler,
   relayRoute,
   selfAuthenticated,
 } from "./agent-proxies/upgrade.js";
+import { createAccessChanges } from "./agent-proxies/access-changes.js";
+import { createLinkStanding } from "./agent-proxies/link-standing.js";
 import type { ApiServerDeps, ApiVariables } from "./deps.js";
 import { getLogger } from "../../core/logger.js";
+import { events$, EventType } from "../../events.js";
+import { composeMachineLinkWatch } from "../../modules/machine-links/index.js";
 import { mountRoutes } from "./routes/index.js";
 import { createUiRoutes } from "./routes/ui.js";
 import { createApiContextFactory } from "./trpc/context.js";
 import { createTrpcHttpRoutes } from "./trpc/http.js";
 import { createTrpcWsEndpoint } from "./trpc/ws.js";
+import { restrictedHarnessRefusal } from "../../modules/harness-config/index.js";
 
 export const securityHeaders: MiddlewareHandler = async (c, next) => {
   await next();
@@ -71,28 +72,11 @@ const PUBLIC_PATHS = [
 
 export function startApiServerApp(deps: ApiServerDeps) {
   const { config } = deps;
-  const verifyOwner = (agentId: string, ownerSub: string) =>
-    deps.agentsRepo.isOwnedBy(agentId, ownerSub);
   const ensureReady = (agentId: string) => deps.agentsRepo.ensureReady(agentId);
-  const editorStanding = composeEditorStanding({
-    db: deps.db,
-    repo: deps.agentsRepo,
-  });
-  const editorRuntime = createEditorRuntimeAccess({ editorStanding });
-  const standingOf = async (agentId: string, user: UserIdentity) => {
-    if (await verifyOwner(agentId, user.sub)) return { role: "owner" as const };
-    const email = editorEmailOf(user);
-    if (email === null) return null;
-    const standing = await editorStanding(agentId, {
-      sub: user.sub,
-      editorEmail: email,
-    });
-    return standing && { role: "editor" as const, email, ...standing };
-  };
-  const contextFor = createApiContextFactory(deps);
+  const { forRequest, enforcement } = createApiContextFactory(deps);
   /* UNIT_BOUNDARY_DESCRIPTION: every request that composes a context starts giving a person their assistant, when the install offers them one and they have accepted the Terms of Use; nothing waits for the create, so a slow store delays no page, and a person who already has it pays one read. */
-  const composeApiContext = async (user: UserIdentity, surface: string) => {
-    const ctx = contextFor(user, surface);
+  const composeApiContext = async (caller: Authenticated, surface: string) => {
+    const ctx = forRequest(caller, surface);
     ctx.provisionAssistant();
     return ctx;
   };
@@ -112,6 +96,7 @@ export function startApiServerApp(deps: ApiServerDeps) {
       createAuthMiddleware(authenticate, deps.surfaceAttribution),
     ),
   );
+  app.use("/api/*", except(PUBLIC_PATHS, httpEnforcement(enforcement.decide)));
   app.use(
     "/api/*",
     except(
@@ -125,8 +110,6 @@ export function startApiServerApp(deps: ApiServerDeps) {
     "/api/agents/:id/trpc/*",
     createAgentTrpcProxy({
       namespace: config.namespace,
-      verifyOwner,
-      editorRuntime,
       ensureReady,
     }),
   );
@@ -134,8 +117,6 @@ export function startApiServerApp(deps: ApiServerDeps) {
     "/api/agents/:id/files/upload",
     createFileUploadProxy({
       namespace: config.namespace,
-      verifyOwner,
-      editorRuntime,
       ensureReady,
     }),
   );
@@ -144,7 +125,6 @@ export function startApiServerApp(deps: ApiServerDeps) {
     createImportProxy({
       namespace: config.namespace,
       maxImportBundleBytes: config.maxImportBundleBytes,
-      verifyOwner,
       ensureReady,
     }),
   );
@@ -177,19 +157,37 @@ export function startApiServerApp(deps: ApiServerDeps) {
     surfaceAttribution: deps.surfaceAttribution,
     composeApiContext,
   });
-  const editorSockets = createEditorSockets({
-    bus: deps.redisBus,
-    editorStanding,
-  });
+  const accessChanges = createAccessChanges({ bus: deps.redisBus });
+  const ownerMayAct = async (sub: string) =>
+    (await deps.apiKeysModule.verifyOwnerActive(sub)) !== "inactive";
   const relayAdmission = createRelayAdmission({
     authenticate,
-    standingOf,
-    editorSockets,
+    decide: enforcement.decide,
+    permissionsOn: enforcement.permissionsOn,
+    accessChanges,
     isTermsAccepted: deps.isTermsAccepted,
     surfaceAttribution: deps.surfaceAttribution,
-    ownerMayAct: async (sub) =>
-      (await deps.apiKeysModule.verifyOwnerActive(sub)) !== "inactive",
+    ownerMayAct,
   });
+  const linkWatch = composeMachineLinkWatch({
+    k8s: deps.k8sClient,
+    stillAllowed: createLinkStanding({
+      liveKey: deps.apiKeysModule.liveKeyById,
+      decide: enforcement.decide,
+      ownerMayAct,
+    }),
+    keyRevoked: (onRevoked) => {
+      const watched = events$().subscribe((event) => {
+        if (
+          event.type === EventType.ApiKeyChanged &&
+          event.action !== "created"
+        )
+          onRevoked();
+      });
+      return () => watched.unsubscribe();
+    },
+  });
+  const stopLinkWatch = linkWatch.start();
   const acpRelay = createAcpRelay(
     config.namespace,
     deps.agentsRepo,
@@ -197,18 +195,11 @@ export function startApiServerApp(deps: ApiServerDeps) {
     deps.sessionPresence,
     deps.firePair,
     deps.runBoundary,
+    async (agentId, harness) =>
+      (await deps.agentsRepo.get(agentId))?.restricted === true
+        ? restrictedHarnessRefusal(deps.harnessCatalog, harness)
+        : undefined,
     deps.actingFor,
-  );
-  const terminalRelay = createTerminalRelay(
-    config.namespace,
-    deps.agentsRepo,
-    deps.sessionPresence,
-    deps.redisBus,
-  );
-  const sshRelay = createSshRelay(
-    config.namespace,
-    deps.agentsRepo,
-    deps.sessionPresence,
   );
   const browserStreamRelay = createBrowserStreamRelay(
     config.namespace,
@@ -227,32 +218,20 @@ export function startApiServerApp(deps: ApiServerDeps) {
       relayAdmission,
       acpRelay,
       "acp",
-      "sessions",
-    ),
-    "/api/agents/:id/terminal": relayRoute(
-      relayAdmission,
-      terminalRelay,
-      "terminal",
-      "terminal",
-    ),
-    "/api/agents/:id/ssh": relayRoute(
-      relayAdmission,
-      sshRelay,
-      "ssh",
-      "terminal",
+      "sessions:manage",
     ),
     "/api/public/browser-stream/:id/api/websockets": relayRoute(
       relayAdmission,
       browserStreamRelay,
       "browser",
-      "sessions",
+      "sessions:manage",
       (agentId) => requiresConnectionAddress(deps.agentsRepo, agentId),
     ),
     "/api/agents/:id/trpc-ws": relayRoute(
       relayAdmission,
       agentTrpcRelay,
       "trpc",
-      "sessions",
+      "sessions:manage",
     ),
   });
   server.on("upgrade", (req, socket, head) => {
@@ -270,12 +249,11 @@ export function startApiServerApp(deps: ApiServerDeps) {
     server,
     trpcWs,
     closeRelays() {
+      accessChanges.close();
+      stopLinkWatch();
       acpRelay.close();
-      terminalRelay.close();
-      sshRelay.close();
       browserStreamRelay.close();
       agentTrpcRelay.close();
-      editorSockets.close();
     },
   };
 }

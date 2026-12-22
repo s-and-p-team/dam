@@ -15,7 +15,7 @@ import {
 import { DEFAULT_DB_POOL_MAX } from "db";
 import { z } from "zod";
 import { getLogger } from "./core/logger.js";
-import { durationToMinutesStrict, goDurationMsStrict } from "./duration.js";
+import { durationToMinutesStrict } from "./duration.js";
 
 const DEFAULT_DELIVERY_CONCURRENCY = 256;
 const DEFAULT_WEB_SEARCH_PRICE_DOLLARS = 0.008;
@@ -330,8 +330,6 @@ const configSchema = z.object({
   slackBotToken: z.string().nullable().default(null),
   slackAppToken: z.string().nullable().default(null),
   slackAppRefreshToken: z.string().nullable().default(null),
-  slackOauthCallbackUrl: z.string().nullable().default(null),
-  slackInstallCallbackUrl: z.string().nullable().default(null),
   slackEnterpriseId: z.string().default(""),
   slackEmailPairingWorkspaces: slackEmailPairingWorkspacesSchema,
   slackCompanionAppIds: slackCompanionAppIdsSchema,
@@ -349,9 +347,8 @@ const configSchema = z.object({
     .transform((v) => (v == null || v === "" ? null : v)),
   telegramBotUsername: z.string().nullable().default(null),
   e2eEnabled: z.coerce.boolean().default(false),
-  // UNIT_BOUNDARY_DESCRIPTION: the pool each owner's VM runner is created at, as the chart sizes it, read before any runner exists to ask. The storage is the claim every machine disk shares; a memory the install does not set leaves the runner sized by the owner's UserBudget alone, whose own absence refuses nothing. The vCPUs every machine gets are 0 when the chart does not say.
+  // UNIT_BOUNDARY_DESCRIPTION: the pool each owner's VM runner is created at, as the chart sizes it, read before any runner exists to ask. The storage is the claim every machine disk shares, and the vCPUs every machine gets are 0 when the chart does not say.
   vmPoolStorage: z.string().default("100Gi"),
-  vmPoolMemory: z.string().default(""),
   vmMachineCpus: z.coerce.number().int().nonnegative().default(0),
   featureModes: featureModesSchema,
   curveBenderDeployment: curveBenderDeploymentSchema,
@@ -374,9 +371,7 @@ const configSchema = z.object({
   keycloakSlackInstallerRole: z.string().optional(),
   keycloakOperatorRole: z.string().optional(),
   agentHome: z.string().default("/home/agent"),
-  agentWorkDir: z.string().default("/home/agent/work"),
   agentIdleTimeoutMinutes: z.number().int().min(0),
-  agentIdleTimeoutMs: z.number().int().min(0),
   outageAlertDelayMinutes: z.number().int().min(0),
   agentDefaultCpuLimit: positiveQuantitySchema.default("1"),
   agentDefaultMemoryLimit: positiveQuantitySchema.default("1Gi"),
@@ -384,8 +379,6 @@ const configSchema = z.object({
   defaultUserCpuBudget: positiveQuantitySchema.default("4"),
   defaultUserMemoryBudget: positiveQuantitySchema.default("8Gi"),
   skillSourcesSeed: z.string().default(""),
-  caseStudiesRetentionDays: z.coerce.number().int().positive().default(365),
-  caseStudiesTombstoneGraceDays: z.coerce.number().int().positive().default(30),
   defaultGithubClientId: z.string().nullable().default(null),
   defaultGithubClientSecret: z.string().nullable().default(null),
   defaultGithubAppSlug: adminAppSlugSchema,
@@ -408,13 +401,17 @@ const configSchema = z.object({
     .refine((u) => u.includes("{host}"), "must name {host}")
     .nullable()
     .default(null),
-  environmentsMaxPerAgent: z.coerce.number().int().positive().default(5),
+  subAgentsMaxPerAgent: z.coerce.number().int().positive().default(10),
   environmentExpiryMaxDays: z.coerce.number().int().positive().default(30),
   environmentIdleTimeoutMinutes: z.number().int().positive(),
   environmentIdleTimeoutMaxMinutes: z.number().int().positive(),
   minClientCliVersion: z.string().optional(),
   recommendedClientCliVersion: z.string().optional(),
   trustedHostsPath: z.string().default(""),
+  insideHostsPath: z.string().default(""),
+  restrictedConnectionsPath: z.string().default(""),
+  gatewayIntermediateCertPath: z.string().default(""),
+  gatewayIntermediateKeyPath: z.string().default(""),
   agentTemplatesPath: z.string().default(""),
   agentSkillPath: z.string().default("./skills/dam/SKILL.md"),
   uiRoot: z.string().default("./ui"),
@@ -430,6 +427,7 @@ const configSchema = z.object({
     .nullable()
     .default(null),
   starterKitsCatalogs: z.string().default(""),
+  starterKitsFeatured: z.string().default(""),
   githubEnterpriseHost: z.string().default(""),
   githubEnterpriseToken: z.string().default(""),
   maxImportBundleBytes: z.coerce
@@ -455,19 +453,6 @@ const configSchema = z.object({
   shareBaseUrl: z.url({ error: "SHARE_BASE_URL must be a valid URL" }),
   contentBaseUrl: z.url({ error: "CONTENT_BASE_URL must be a valid URL" }),
   backchannel: backchannelSchema,
-  kbSharePerFileMaxBytes: z.coerce
-    .number()
-    .int()
-    .positive()
-    .default(2 * 1024 * 1024),
-  kbShareTotalMaxBytes: z.coerce
-    .number()
-    .int()
-    .positive()
-    .default(200 * 1024 * 1024),
-  kbShareMaxFiles: z.coerce.number().int().positive().default(5000),
-  kbShareGrepDeadlineMs: z.coerce.number().int().positive().default(2000),
-  kbShareMaxConnectionsPerOwner: z.coerce.number().int().positive().default(20),
   costReviewMinWeeklyUsd: z.coerce.number().nonnegative().default(25),
   costReviewMinWeeklyBobcoins: z.coerce.number().nonnegative().default(20),
   brand: brandSchema,
@@ -514,13 +499,24 @@ const validatedConfigSchema = configSchema
   );
 
 // UNIT_BOUNDARY_DESCRIPTION: the install facts every agents module needs, read from the config in one place. Each composition root passes this whole, and the module requires it, so no root can build an agents module without the install's default mounts or disk default.
-export function agentsInstallSettings(config: Config) {
+export function agentsInstallSettings(
+  config: Config,
+  harnessCatalog: {
+    harnesses: readonly { name: string; runsRestricted?: boolean }[];
+  },
+) {
   return {
     defaultHarness: config.harnesses.default,
+    restrictedHarnesses: new Set(
+      harnessCatalog.harnesses.flatMap((h) =>
+        h.runsRestricted === true ? [h.name] : [],
+      ),
+    ),
     telemetry: Object.values(config.harnesses.catalog).some(
       (h) => h.telemetryEnv.length > 0,
     ),
     agentDefaultStorageSize: config.agentDefaultStorageSize,
+    subAgentsMax: config.subAgentsMaxPerAgent,
   };
 }
 
@@ -584,8 +580,6 @@ export function loadConfig(): Config {
     slackBotToken: process.env.SLACK_BOT_TOKEN,
     slackAppToken: process.env.SLACK_APP_TOKEN,
     slackAppRefreshToken: process.env.SLACK_APP_REFRESH_TOKEN,
-    slackOauthCallbackUrl: process.env.SLACK_OAUTH_CALLBACK_URL,
-    slackInstallCallbackUrl: process.env.SLACK_INSTALL_CALLBACK_URL,
     slackEnterpriseId: process.env.SLACK_ENTERPRISE_ID,
     slackEmailPairingWorkspaces: process.env.SLACK_EMAIL_PAIRING_WORKSPACES,
     slackCompanionAppIds: process.env.SLACK_COMPANION_APP_IDS,
@@ -600,7 +594,6 @@ export function loadConfig(): Config {
     telegramBotUsername: process.env.TELEGRAM_BOT_USERNAME,
     e2eEnabled: process.env.E2E_ENABLED,
     vmPoolStorage: process.env.VM_POOL_STORAGE,
-    vmPoolMemory: process.env.VM_POOL_MEMORY,
     vmMachineCpus: process.env.VM_MACHINE_CPUS,
     featureModes: {
       named: process.env.FEATURE_MODES,
@@ -628,9 +621,7 @@ export function loadConfig(): Config {
     keycloakSlackInstallerRole: process.env.KEYCLOAK_SLACK_INSTALLER_ROLE,
     keycloakOperatorRole: process.env.KEYCLOAK_OPERATOR_ROLE,
     agentHome: process.env.AGENT_HOME,
-    agentWorkDir: process.env.AGENT_WORK_DIR,
     agentIdleTimeoutMinutes: durationToMinutesStrict(agentIdleTimeout),
-    agentIdleTimeoutMs: goDurationMsStrict(agentIdleTimeout),
     outageAlertDelayMinutes: durationToMinutesStrict(
       process.env.OUTAGE_ALERT_DELAY ?? "15m",
     ),
@@ -640,9 +631,6 @@ export function loadConfig(): Config {
     defaultUserCpuBudget: process.env.DEFAULT_USER_CPU_BUDGET,
     defaultUserMemoryBudget: process.env.DEFAULT_USER_MEMORY_BUDGET,
     skillSourcesSeed: process.env.SKILL_SOURCES_SEED,
-    caseStudiesRetentionDays: process.env.CASE_STUDIES_RETENTION_DAYS,
-    caseStudiesTombstoneGraceDays:
-      process.env.CASE_STUDIES_TOMBSTONE_GRACE_DAYS,
     defaultGithubClientId: process.env.PLATFORM_DEFAULT_GITHUB_CLIENT_ID,
     defaultGithubClientSecret:
       process.env.PLATFORM_DEFAULT_GITHUB_CLIENT_SECRET,
@@ -664,7 +652,7 @@ export function loadConfig(): Config {
     onceScheduleAgentMaxOpen: process.env.ONCE_SCHEDULE_AGENT_MAX_OPEN,
     onceScheduleAgentMaxPerHour: process.env.ONCE_SCHEDULE_AGENT_MAX_PER_HOUR,
     environmentsUrl: process.env.ENVIRONMENTS_URL || null,
-    environmentsMaxPerAgent: process.env.ENVIRONMENTS_MAX_PER_AGENT,
+    subAgentsMaxPerAgent: process.env.SUB_AGENTS_MAX_PER_AGENT,
     environmentExpiryMaxDays: process.env.ENVIRONMENT_EXPIRY_MAX_DAYS,
     environmentIdleTimeoutMinutes: durationToMinutesStrict(
       process.env.ENVIRONMENT_IDLE_TIMEOUT ?? "60m",
@@ -675,6 +663,10 @@ export function loadConfig(): Config {
     minClientCliVersion: process.env.MIN_CLIENT_CLI_VERSION,
     recommendedClientCliVersion: recommendedClientCliVersion(appVersion),
     trustedHostsPath: process.env.TRUSTED_HOSTS_PATH,
+    insideHostsPath: process.env.INSIDE_HOSTS_PATH,
+    restrictedConnectionsPath: process.env.RESTRICTED_CONNECTIONS_PATH,
+    gatewayIntermediateCertPath: process.env.GATEWAY_INTERMEDIATE_CERT_PATH,
+    gatewayIntermediateKeyPath: process.env.GATEWAY_INTERMEDIATE_KEY_PATH,
     agentTemplatesPath: process.env.AGENT_TEMPLATES_PATH,
     agentSkillPath: process.env.AGENT_SKILL_PATH,
     uiRoot: process.env.UI_ROOT,
@@ -683,6 +675,7 @@ export function loadConfig(): Config {
     webSearchPricePerSearch: process.env.WEB_SEARCH_PRICE_PER_SEARCH,
     spendDefaultUserCeilingMicros: process.env.SPEND_DEFAULT_USER_CEILING_USD,
     starterKitsCatalogs: process.env.STARTER_KITS_CATALOGS,
+    starterKitsFeatured: process.env.STARTER_KITS_FEATURED,
     githubEnterpriseHost: process.env.GITHUB_ENTERPRISE_HOST,
     githubEnterpriseToken: process.env.GITHUB_ENTERPRISE_TOKEN,
     maxImportBundleBytes: process.env.MAX_IMPORT_BUNDLE_BYTES,
@@ -707,12 +700,6 @@ export function loadConfig(): Config {
       shareBaseUrl: process.env.BACKCHANNEL_SHARE_BASE_URL || undefined,
       contentBaseUrl: process.env.BACKCHANNEL_CONTENT_BASE_URL || undefined,
     },
-    kbSharePerFileMaxBytes: process.env.KB_SHARE_PER_FILE_MAX_BYTES,
-    kbShareTotalMaxBytes: process.env.KB_SHARE_TOTAL_MAX_BYTES,
-    kbShareMaxFiles: process.env.KB_SHARE_MAX_FILES,
-    kbShareGrepDeadlineMs: process.env.KB_SHARE_GREP_DEADLINE_MS,
-    kbShareMaxConnectionsPerOwner:
-      process.env.KB_SHARE_MAX_CONNECTIONS_PER_OWNER,
     costReviewMinWeeklyUsd: process.env.COST_REVIEW_MIN_WEEKLY_USD,
     costReviewMinWeeklyBobcoins: process.env.COST_REVIEW_MIN_WEEKLY_BOBCOINS,
     brand: {

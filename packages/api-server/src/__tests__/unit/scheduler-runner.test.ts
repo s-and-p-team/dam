@@ -19,6 +19,8 @@ import type {
   SessionChoicesValidator,
 } from "../../modules/harness-config/index.js";
 import { NoDefaultModelError } from "../../modules/harness-config/domain/no-default-model.js";
+import { createScheduleModelForFire } from "../../modules/harness-config/services/schedule-model.js";
+import { createSessionChoicesValidator } from "../../modules/harness-config/services/session-choices.js";
 import type { AgentActivityStamp } from "../../modules/agents/index.js";
 import { createMemoryTtlStore } from "../../core/ttl-store.js";
 import type { ScheduleStatusPatch } from "../../modules/schedules/domain/status-transitions.js";
@@ -110,6 +112,10 @@ function makeDeps(opts?: {
     model?: string;
     settings?: Record<string, string>;
   };
+  scheduleModelFor?: (
+    agentId: string,
+    model: string,
+  ) => Promise<string | undefined>;
   validateSessionChoices?: SessionChoicesValidator;
   /** UNIT_BOUNDARY_DESCRIPTION: an owner's edit that lands as the fire writes, which the write must lose to. */
   editDuringWrite?: () => void;
@@ -289,7 +295,8 @@ function makeDeps(opts?: {
     ...(opts?.runNowWakeCapMs !== undefined
       ? { runNowWakeCapMs: opts.runNowWakeCapMs }
       : {}),
-    scheduleModelFor: async (_agentId, model) => model,
+    scheduleModelFor:
+      opts?.scheduleModelFor ?? (async (_agentId, model) => model),
     ...(opts?.validateSessionChoices
       ? { validateSessionChoices: opts.validateSessionChoices }
       : {}),
@@ -986,6 +993,30 @@ describe("scheduler-runner fire", () => {
     expect(fires).toEqual([{ result: "delivering", nextRun: null }]);
     expect(events).toEqual([`${SCHEDULE_ID}:${firedAt.getTime()}`]);
     expect(lastRun()).toBe("2026-06-12T10:29:00.000Z");
+  });
+
+  // TEST_SCENARIO: a one-time task tied to a Session fires with that Session as stored and the schedule's name: by its id, or, for a schedule stored before ids, by the reference the runtime still resolves.
+  it("fires a one-time task with the Session it is tied to, by id or by a stored reference", async () => {
+    for (const origin of [
+      { sessionId: "sess-1", mode: "continue" as const },
+      { sessionRef: "ref-1", mode: "report" as const },
+    ]) {
+      const { runner, payloads } = makeDeps({
+        once: true,
+        schedule: {
+          ...ONCE_SCHEDULE,
+          spec: { ...ONCE_SCHEDULE.spec, type: "once", origin } as never,
+        },
+      });
+      await runner.buildFireHandler()(
+        SCHEDULE_ID,
+        new Date("2026-06-12T10:29:00Z"),
+      );
+      expect(payloads[0]).toMatchObject({
+        once: true,
+        origin: { ...origin, name: "once" },
+      });
+    }
   });
 
   // TEST_SCENARIO: a one-time task due while its agent is disabled is recorded missed, as a task past its window is, and neither commits a trigger nor wakes the agent.
@@ -1740,6 +1771,98 @@ describe("scheduler-runner runNow", () => {
       code: "PRECONDITION_FAILED",
       message: expect.stringMatching(/no model provider granted/),
     });
+  });
+
+  // TEST_SCENARIO: on a pre-router runtime with no harnesses list, resolveFirePair returns undefined; a migrated schedule whose stored qualified model matches the harness default omits the redundant model and fires cleanly instead of failing with PRECONDITION_FAILED.
+  it("fires a migrated schedule matching the harness default on a pre-router runtime", async () => {
+    const capabilities = { harnessConfig: true, modelRouter: false };
+    const snapshotRepo = {
+      read: async () => ({ model: "aws/claude-opus-4-8" }) as never,
+      merge: async () => {},
+      locked: (async (_agentId: string, work: (tx: never) => unknown) =>
+        work({} as never)) as never,
+    };
+    const scheduleModelFor = createScheduleModelForFire({
+      getCapabilities: async () => capabilities,
+      snapshotRepo,
+    });
+    const validateSessionChoices = createSessionChoicesValidator({
+      catalog: {
+        default: "claude-code",
+        harnesses: [],
+        telemetryEnv: () => [],
+      },
+      pairRepo: {
+        read: async () => null,
+        grantedProviders: async () => [],
+      },
+      snapshotRepo,
+      getCapabilities: async () => capabilities,
+      ownerCatalog: async () => ({ providers: [] }),
+      firePair: async () => undefined,
+    });
+    const { runner, payloads, fires } = makeDeps({
+      choices: { model: "ibm/aws/claude-opus-4-8" },
+      firePair: async () => undefined,
+      scheduleModelFor,
+      validateSessionChoices,
+    });
+
+    await runner.buildFireHandler()(
+      SCHEDULE_ID,
+      new Date("2026-06-12T10:30:00Z"),
+    );
+
+    expect(fires[0]?.result).toBe("success");
+    expect(payloads[0]).not.toHaveProperty("model");
+  });
+
+  // TEST_SCENARIO: on a pre-router runtime with sessionModel: true and no harnesses list, a migrated schedule whose qualified model matches the snapshot model fires using the runtime's own unqualified spelling instead of failing or dropping the model.
+  it("fires a migrated schedule with the snapshot spelling on a sessionModel pre-router runtime", async () => {
+    const capabilities = {
+      harnessConfig: true,
+      sessionModel: true,
+      modelRouter: false,
+    };
+    const snapshotRepo = {
+      read: async () => ({ model: "aws/claude-opus-4-8" }) as never,
+      merge: async () => {},
+      locked: (async (_agentId: string, work: (tx: never) => unknown) =>
+        work({} as never)) as never,
+    };
+    const scheduleModelFor = createScheduleModelForFire({
+      getCapabilities: async () => capabilities,
+      snapshotRepo,
+    });
+    const validateSessionChoices = createSessionChoicesValidator({
+      catalog: {
+        default: "claude-code",
+        harnesses: [],
+        telemetryEnv: () => [],
+      },
+      pairRepo: {
+        read: async () => null,
+        grantedProviders: async () => [],
+      },
+      snapshotRepo,
+      getCapabilities: async () => capabilities,
+      ownerCatalog: async () => ({ providers: [] }),
+      firePair: async () => undefined,
+    });
+    const { runner, payloads, fires } = makeDeps({
+      choices: { model: "ibm/aws/claude-opus-4-8" },
+      firePair: async () => undefined,
+      scheduleModelFor,
+      validateSessionChoices,
+    });
+
+    await runner.buildFireHandler()(
+      SCHEDULE_ID,
+      new Date("2026-06-12T10:30:00Z"),
+    );
+
+    expect(fires[0]?.result).toBe("success");
+    expect(payloads[0]).toMatchObject({ model: "aws/claude-opus-4-8" });
   });
 });
 

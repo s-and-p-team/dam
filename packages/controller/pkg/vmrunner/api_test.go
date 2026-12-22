@@ -69,8 +69,6 @@ func TestTheWireTypesWriteAndReadWhatTheContractSays(t *testing.T) {
 		Revision:             "r1",
 		Running:              true,
 		PullAuths:            []string{`{"auths":{}}`},
-		Migration:            &MachineMigration{},
-		ExpectSeed:           &SeedResult{Bytes: 1234, SHA256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"},
 		NestedVirtualization: true,
 		AdmitMiB:             3072,
 	})
@@ -87,9 +85,7 @@ func TestTheWireTypesWriteAndReadWhatTheContractSays(t *testing.T) {
 		DiskGiB:   20,
 		Message:   "up",
 		Version:   1,
-
-		HomeSeededFrom: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
-		Nested:         true,
+		Nested:    true,
 	})
 	matchesTheContract(t, "runner-release", RunnerRelease{
 		Running: "quay.io/x/vm-runner@sha256:1",
@@ -111,10 +107,6 @@ func TestTheWireTypesWriteAndReadWhatTheContractSays(t *testing.T) {
 		Socket: "/var/lib/platform/images/.cache.sock",
 		Error:  "the node's image cache service at /var/lib/platform/images/.cache.sock cannot be reached: Connection refused (os error 111)",
 	})
-	matchesTheContract(t, "seed-result", SeedResult{
-		Bytes:  1234,
-		SHA256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
-	})
 }
 
 // TEST_SCENARIO: the memory pass reads every machine an owner's runner holds from one usage read rather than asking about each machine in turn, so the read's per-machine list must carry the memory figures a status reports for a running machine, and the read must say so: a runner older than them answers without the mark, and the pass then reads each machine's status instead. The read also carries the runner's own CPU figures, which the controller does not read, so it is decoded leniently.
@@ -134,10 +126,9 @@ func TestTheUsageReadDecodesTheClaimTheMemoryAndEveryMachine(t *testing.T) {
 // TEST_SCENARIO: the states and reasons are the vocabulary the controller matches on. A value that differs by a character is not a compile error on either side — it is a controller that never recognises the state its runner is reporting, so the Agent sits in a condition nothing clears.
 func TestTheStatesAndReasonsAreTheOnesTheRunnerReports(t *testing.T) {
 	vocabulary := decodeStrictly[struct {
-		States            []string `json:"states"`
-		Reasons           []string `json:"reasons"`
-		SeedExitPermanent int32    `json:"seedExitPermanent"`
-		ReleaseHolds      []string `json:"releaseHolds"`
+		States       []string `json:"states"`
+		Reasons      []string `json:"reasons"`
+		ReleaseHolds []string `json:"releaseHolds"`
 	}](t, "vocabulary.json", contractFixture(t, "vocabulary.json"))
 
 	assert.Equal(t, []string{
@@ -145,9 +136,8 @@ func TestTheStatesAndReasonsAreTheOnesTheRunnerReports(t *testing.T) {
 		StateRestarting, StateRunning, StateStopping, StateStopped,
 	}, vocabulary.States)
 	assert.Equal(t, []string{
-		ReasonNotReady, ReasonOutOfCapacity, ReasonAwaitingAllocation, ReasonImageUnavailable, ReasonImageCacheUnreachable, ReasonBootFailed, ReasonSeedMissing, ReasonStorageFull, ReasonHomeFull, ReasonCopyingDisk,
+		ReasonNotReady, ReasonOutOfCapacity, ReasonImageCacheFull, ReasonOutOfPorts, ReasonAwaitingAllocation, ReasonImageUnavailable, ReasonImageCacheUnreachable, ReasonBootFailed, ReasonStorageFull, ReasonHomeFull,
 		ReasonOOMKilled, ReasonSeccompKilled,
 	}, vocabulary.Reasons)
-	assert.Equal(t, int32(SeedExitPermanent), vocabulary.SeedExitPermanent)
 	assert.Equal(t, []string{HeldUnstaged, HeldRuntime, HeldReboot, HeldFailed}, vocabulary.ReleaseHolds)
 }

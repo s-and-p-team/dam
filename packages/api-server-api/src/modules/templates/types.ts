@@ -40,7 +40,6 @@ export interface TemplateSpec {
   tags?: string[];
   docsUrl?: string;
   releaseNotesUrl?: string;
-  setupNote?: { title: string; body: string };
   experimental?: boolean;
   mounts?: Mount[];
   init?: string;
@@ -72,6 +71,8 @@ export interface HarnessView {
   providers?: ProviderPresetType[];
   tags: string[];
   experimental: boolean;
+  /* UNIT_BOUNDARY_DESCRIPTION: whether the harness's manifest offers it to a Restricted Agent, which runs no other harness; absent, it does not. */
+  runsRestricted?: boolean;
 }
 
 export interface HarnessCatalog {

@@ -1,13 +1,14 @@
 import { type ReactNode, useMemo, useState } from "react";
 
-import { SectionHeading } from "@/components/ui/section-heading";
-
 import { getBrand } from "../../../brand.js";
 import { useStore } from "../../../store.js";
 import { useAgent } from "../../agents/api/queries.js";
 import { OwnerOnlyNotice } from "../../agents/components/owner-only-notice.js";
+import { SubAgentReachNotice } from "../../agents/components/sub-agent-parent-notice.js";
 import { ownerName } from "../../agents/lib/agent-permissions.js";
+import { RESTRICTED_CONNECTIONS_NOTE } from "../../agents/lib/restricted-agent-copy.js";
 import { useSetPreferredConnection } from "../../connections/api/mutations.js";
+import { useRestrictedOffer } from "../../connections/api/queries.js";
 import { ConnectionAudienceNotice } from "../../connections/components/connection-audience-notice.js";
 import { ConnectionAudienceSentence } from "../../connections/components/connection-audience-sentence.js";
 import { ConnectionCatalogModal } from "../../connections/components/connection-catalog-modal.js";
@@ -34,7 +35,6 @@ interface Props {
   header: SectionHeaderSlot;
   leading?: ReactNode;
   onGoToChannels?: () => void;
-  panelHeading?: string;
 }
 
 export function ConnectionsSection({
@@ -43,7 +43,6 @@ export function ConnectionsSection({
   header,
   leading,
   onGoToChannels,
-  panelHeading,
 }: Props) {
   const {
     granted,
@@ -64,6 +63,7 @@ export function ConnectionsSection({
   const scopeAgent = useGrantScopeAgent(agentId);
   const openAgentSettings = useStore((st) => st.openAgentSettings);
   const satellites = useAgentSatellites(agentId);
+  const restrictedOffer = useRestrictedOffer(agentId);
 
   const listed = useMemo(() => excludeProviderConnections(granted), [granted]);
   const { populated: groups, templateById } = useCatalogGroups(listed);
@@ -71,6 +71,11 @@ export function ConnectionsSection({
   return (
     <>
       {header()}
+      <SubAgentReachNotice
+        agentId={agentId}
+        section="connections"
+        className="mb-6"
+      />
       {access && !managesConnections && (
         <OwnerOnlyNotice
           title="Only the owner changes connections."
@@ -100,14 +105,15 @@ export function ConnectionsSection({
           />
         </ConnectionAudienceNotice>
       )}
-      {leading}
-      {panelHeading && (
-        <SectionHeading
-          label={panelHeading}
-          addLabel="Add connection"
-          onAdd={managesConnections ? () => setCatalogOpen(true) : undefined}
-        />
+      {agent?.restricted && (
+        <ConnectionAudienceNotice
+          className="mb-6"
+          testId="connections-restricted-notice"
+        >
+          {RESTRICTED_CONNECTIONS_NOTE}
+        </ConnectionAudienceNotice>
       )}
+      {leading}
       <GrantedConnectionsPanel
         readOnly={!managesConnections}
         groups={groups}
@@ -120,9 +126,6 @@ export function ConnectionsSection({
           setPreferred.mutate({ agentId, connectionId })
         }
         preferPending={setPreferred.isPending}
-        addRowHidden={panelHeading !== undefined}
-        flush={panelHeading !== undefined}
-        flat={panelHeading !== undefined}
         toolAccessFor={scopeAgent}
         extraGroups={
           managesConnections &&
@@ -152,11 +155,13 @@ export function ConnectionsSection({
             onRevoke: revokeGrants,
             ...(catalogScope ? { grantScope: catalogScope } : {}),
             ...(scopeAgent ? { scopeFor: scopeAgent } : {}),
+            restrictedOffer,
           }}
           sharing={shareConfirm}
-          satelliteGrant={satellites.grantControls}
+          {...(agent?.restricted === true
+            ? {}
+            : { satelliteGrant: satellites.grantControls })}
           oauthReturnView={oauthReturnView}
-          singlePage={panelHeading !== undefined}
         />
       )}
     </>

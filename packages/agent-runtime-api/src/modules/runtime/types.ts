@@ -30,13 +30,11 @@ export const eventKind = z.enum([
   "initialization",
   "harness-config",
   "satellite-outcome",
-  "sub-agent-outcome",
-  "invocation-script",
-  "invocation-cancel",
   "session-message",
   "session-defaults",
   "startup-items",
   "kit-seed",
+  "connection-credential-changed",
 ]);
 export type EventKind = z.infer<typeof eventKind>;
 
@@ -163,24 +161,22 @@ export type Contribution = z.infer<typeof contribution>;
 export const SESSION_REF_HEADER = "x-platform-session-ref";
 /* UNIT_BOUNDARY_DESCRIPTION: the header every Connection's MCP entry of a Session carries in place of the Session reference: the Session token the api-server signed for the Agent and that reference. The gateway's check reads it to decide a tool call for the people of that Session, and each Connection's chain removes it before the call goes upstream. */
 export const SESSION_TOKEN_HEADER = "x-platform-session-token";
-/**
- * UNIT_BOUNDARY_DESCRIPTION: the field the api-server sets in the answer to
- * an accepted report_result, which the target's runtime reads in the tool
- * output to learn its run has a result. The answer to an accepted ask_owner
- * carries it too: that run has ended as well, on a question for its owner,
- * and its turn ending without a result is no failure.
- */
-export const RESULT_ACCEPTED_FIELD = "invocationResultAccepted";
 export const PLATFORM_MCP_ENTRY_NAME = "platform-outbound";
 
 export const onceOriginMode = z.enum(["continue", "report"]);
 export type OnceOriginMode = z.infer<typeof onceOriginMode>;
 
-export const onceOrigin = z.object({
-  sessionRef: z.string().min(1),
-  mode: onceOriginMode,
-  name: z.string().min(1),
-});
+/* UNIT_BOUNDARY_DESCRIPTION: the Session a one-time task was scheduled from, by its id; a schedule stored before ids names it by the reference the platform tool recorded, and still resolves by it. */
+export const onceOriginSession = z.union([
+  z.object({ sessionId: z.string().min(1) }),
+  z.object({ sessionRef: z.string().min(1) }),
+]);
+export type OnceOriginSession = z.infer<typeof onceOriginSession>;
+
+export const onceOrigin = z.intersection(
+  onceOriginSession,
+  z.object({ mode: onceOriginMode, name: z.string().min(1) }),
+);
 export type OnceOrigin = z.infer<typeof onceOrigin>;
 
 export const triggerEventPayload = z.object({
@@ -188,8 +184,6 @@ export const triggerEventPayload = z.object({
   task: z.string().min(1),
   sessionMode: z.enum(["continuous", "fresh"]).optional(),
   once: z.literal(true).optional(),
-  invocation: z.literal(true).optional(),
-  invocationSession: z.string().min(1).optional(),
   origin: onceOrigin.optional(),
   harness: z.string().min(1).optional(),
   provider: z.string().min(1).optional(),
@@ -400,9 +394,15 @@ const outcomePair = {
   settings: sessionSettingsSchema.optional(),
 };
 
+/**
+ * UNIT_BOUNDARY_DESCRIPTION: the outcomes of satellite Jobs, told in one turn.
+ * `sessionId` is the Session whose calls started them: the turn goes there
+ * while that Session exists, and opens a new one otherwise or when it is absent.
+ */
 export const satelliteOutcomeEventPayload = z.object({
   task: z.string().min(1),
   refs: z.array(z.string().min(1)).min(1),
+  sessionId: z.string().min(1).optional(),
   ...outcomePair,
 });
 export type SatelliteOutcomeEventPayload = z.infer<
@@ -417,68 +417,15 @@ export const satelliteOutcomeEvent = z.object({
   payload: satelliteOutcomeEventPayload,
 });
 
-export const subAgentOutcomeEventPayload = z.object({
-  task: z.string().min(1),
-  ids: z.array(z.string().min(1)).min(1),
-  ...outcomePair,
-});
-export type SubAgentOutcomeEventPayload = z.infer<
-  typeof subAgentOutcomeEventPayload
->;
-
-export const subAgentOutcomeEvent = z.object({
-  id: z.string().min(1),
-  kind: z.literal("sub-agent-outcome"),
-  version: z.number().int().nonnegative(),
-  expiresAt: z.string().datetime({ offset: true }),
-  payload: subAgentOutcomeEventPayload,
-});
-
-export const invocationScriptEventPayload = z.object({
-  command: z.string().min(1),
-  deadline: z.string().datetime({ offset: true }),
-  reportBy: z.string().datetime({ offset: true }),
-});
-export type InvocationScriptEventPayload = z.infer<
-  typeof invocationScriptEventPayload
->;
-
-export const invocationScriptEvent = z.object({
-  id: z.string().min(1),
-  kind: z.literal("invocation-script"),
-  version: z.number().int().nonnegative(),
-  expiresAt: z.string().datetime({ offset: true }),
-  payload: invocationScriptEventPayload,
-});
-
-/**
- * UNIT_BOUNDARY_DESCRIPTION: ends one run of a sub-agent that may still be
- * working after the platform failed it: the turn of the session that run
- * started or continued is cancelled, or its script is killed. Other runs in
- * the machine go on.
- */
-export const invocationCancelEventPayload = z.object({
-  run: z.string().min(1),
-});
-export type InvocationCancelEventPayload = z.infer<
-  typeof invocationCancelEventPayload
->;
-
-export const invocationCancelEvent = z.object({
-  id: z.string().min(1),
-  kind: z.literal("invocation-cancel"),
-  version: z.number().int().nonnegative(),
-  expiresAt: z.string().datetime({ offset: true }),
-  payload: invocationCancelEventPayload,
-});
-
 /**
  * UNIT_BOUNDARY_DESCRIPTION: a message one of the agent's Sessions sends into
- * another of its Sessions through the send_session_message tool. `from` names
- * the sending Session as the platform resolved it, never as the sender wrote
- * it, so the receiving turn can tell who is talking. A `notice` is the
- * platform telling a sender that its message was not delivered; nothing is
- * sent back when a notice itself fails, so notices never loop.
+ * another of its Sessions with `dam session send`. `from` names the sending
+ * Session with the title and type the platform read for it among the agent's
+ * own Sessions, never as the sender wrote them, and is empty when the sender
+ * named none of them, so the receiving turn can tell who is talking. A
+ * `notice` is the platform telling a sender that its message was not
+ * delivered; nothing is sent back when a notice itself fails, so notices
+ * never loop.
  */
 export const sessionMessageEventPayload = z.object({
   sessionId: z.string().min(1),
@@ -502,6 +449,21 @@ export const sessionMessageEvent = z.object({
   payload: sessionMessageEventPayload,
 });
 
+export const connectionCredentialChangedEventPayload = z.object({
+  connectionId: z.string().min(1),
+});
+export type ConnectionCredentialChangedEventPayload = z.infer<
+  typeof connectionCredentialChangedEventPayload
+>;
+
+export const connectionCredentialChangedEvent = z.object({
+  id: z.string().min(1),
+  kind: z.literal("connection-credential-changed"),
+  version: z.number().int().nonnegative(),
+  expiresAt: z.string().datetime({ offset: true }),
+  payload: connectionCredentialChangedEventPayload,
+});
+
 export const event = z.discriminatedUnion("kind", [
   triggerEvent,
   scheduleResetEvent,
@@ -511,13 +473,11 @@ export const event = z.discriminatedUnion("kind", [
   initializationEvent,
   harnessConfigEvent,
   satelliteOutcomeEvent,
-  subAgentOutcomeEvent,
-  invocationScriptEvent,
-  invocationCancelEvent,
   sessionMessageEvent,
   sessionDefaultsEvent,
   startupItemsEvent,
   kitSeedEvent,
+  connectionCredentialChangedEvent,
 ]);
 export type Event = z.infer<typeof event>;
 
@@ -620,7 +580,6 @@ export const capabilities = z.object({
   sessionModel: z.boolean().optional(),
   defaultHarness: z.string().optional(),
   harnesses: z.array(harnessCapability).optional(),
-  kbPublish: z.number().int().optional(),
   costReview: z.number().int().optional(),
   liveUpdates: z.boolean().optional(),
   modelRouter: z.boolean().optional(),

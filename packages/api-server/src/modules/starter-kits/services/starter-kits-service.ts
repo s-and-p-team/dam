@@ -10,6 +10,7 @@ import type {
   AgentCreateInput,
   AgentsService,
   ConnectionsService,
+  FeaturedKitAddress,
   SchedulesService,
   SessionPair,
   SkillsService,
@@ -87,6 +88,16 @@ function slackConnectRefusal(
       "ChannelAlreadyBound",
       () => `the Slack channel ${slackChannelId} could not be connected`,
     )
+    .with(
+      "RestrictedAgentReach",
+      () =>
+        `a restricted agent is connected to no Slack channel, such as ${slackChannelId}: it talks only in its owner's own DM`,
+    )
+    .with(
+      "RestrictedAgentForeignDirectMessage",
+      () =>
+        `a restricted agent talks only in its owner's own DM, and ${slackChannelId} could not be confirmed as that`,
+    )
     .exhaustive();
 }
 
@@ -145,6 +156,7 @@ export interface StarterKitsServiceDeps {
   kitSeed: KitSeedDelivery;
   kitSeedWait?: KitSeedWait;
   linkedKits: LinkedKits;
+  featured: readonly FeaturedKitAddress[];
 }
 
 function withSeedStamp(
@@ -454,6 +466,10 @@ export function createStarterKitsService(
       return (await deps.repo.list()).map(toView);
     },
 
+    async featured() {
+      return [...deps.featured];
+    },
+
     async get(catalog, id) {
       const loaded = await deps.repo.get(catalog, id);
       return loaded ? toView(loaded) : null;
@@ -466,6 +482,13 @@ export function createStarterKitsService(
     async apply(input: StarterKitApplyInput): Promise<StarterKitApplyResult> {
       const loaded = await requireKit(input);
       const { kit, version } = loaded;
+
+      if (input.restricted && kit.egressPreset === "all")
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message:
+            "this starter kit needs full web access, so it cannot make a restricted agent",
+        });
 
       const unmet = unmetRequiredConnections(
         kit,
@@ -496,11 +519,9 @@ export function createStarterKitsService(
               templateId: input.templateId,
               ...(kitHarness ? { harness: kitHarness } : {}),
             }),
-        ...(kit.knowledgeBase
-          ? { kbShareRoots: kit.knowledgeBase.shareRoots }
-          : {}),
         ...createInputFromSetup(kit),
         ...(kit.egressPreset ? { egressPreset: kit.egressPreset } : {}),
+        ...(input.restricted ? { restricted: true } : {}),
         ...withSeedStamp(kit.seed),
         ...(kit.defaultModel
           ? { starterKitDefaultModel: kit.defaultModel }

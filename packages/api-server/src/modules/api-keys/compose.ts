@@ -5,21 +5,24 @@ import {
   deleteApiKeyRevocation,
   deleteApiKeyRevocationsForConnection,
   findActiveApiKeyByHash,
+  findActiveApiKeyById,
   insertApiKey,
   insertApiKeyRevocation,
   isApiKeyNamedByAConnection,
   listApiKeyRevocations,
   listApiKeyRevocationsForConnection,
   listApiKeysByOwner,
-  listScopedAgentIds,
-  removeAgentIdFromScopes,
+  listKeyAgentIds,
+  setAgentKeySwitches,
   revokeApiKey,
   revokeApiKeysOfAgent,
   touchApiKeyLastUsed,
 } from "./infrastructure/api-keys-repository.js";
 import {
   createApiKeyValidator,
+  createLiveApiKeyById,
   type ApiKeyValidator,
+  type LiveApiKeyById,
 } from "./services/api-key-validator.js";
 import { createApiKeysService } from "./services/api-keys-service.js";
 import { createAgentKeysCleanup } from "./services/agent-keys-cleanup.js";
@@ -49,6 +52,7 @@ export function composeApiKeysModule(deps: {
   ownerDirectory: OwnerDirectoryPort;
 }): {
   validator: ApiKeyValidator;
+  liveKeyById: LiveApiKeyById;
   verifyOwnerActive: (sub: string) => Promise<OwnerActiveState>;
   createService: (perRequest: {
     ownerSub: string;
@@ -81,6 +85,7 @@ export function composeApiKeysModule(deps: {
 
   return {
     validator,
+    liveKeyById: createLiveApiKeyById(findActiveApiKeyById(db)),
     verifyOwnerActive: createOwnerActiveProbe({
       directory: deps.ownerDirectory,
     }),
@@ -102,6 +107,7 @@ export function composeApiKeysModule(deps: {
     agentKeys: createAgentKeyIssuer({
       insert,
       revoke,
+      setSwitches: setAgentKeySwitches(db),
       mintToken: codec.mint,
       isAgentOwnedBy,
     }),
@@ -121,12 +127,9 @@ export function composeApiKeysModule(deps: {
 export function createApiKeysCleanupHook(
   db: Db,
 ): (agentId: string) => Promise<void> {
-  return createAgentKeysCleanup({
-    revokeOwn: revokeApiKeysOfAgent(db),
-    unbind: removeAgentIdFromScopes(db),
-  });
+  return createAgentKeysCleanup({ revokeOwn: revokeApiKeysOfAgent(db) });
 }
 
 export function listApiKeyAgentIds(db: Db): Promise<string[]> {
-  return listScopedAgentIds(db)();
+  return listKeyAgentIds(db)();
 }

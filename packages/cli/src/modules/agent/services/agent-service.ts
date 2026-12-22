@@ -11,9 +11,9 @@ import {
   trpcErrorCode,
 } from "../../shared/trpc/classify.js";
 import type {
-  KeptSubAgent,
   AgentUpdateInput,
   RuntimeFleet,
+  LinkTicket,
 } from "api-server-api";
 import type { TrpcClient } from "../../shared/trpc/trpc-client.js";
 
@@ -30,11 +30,6 @@ export interface AgentService {
   deleteAgent(
     agentId: string,
   ): Promise<Result<void, TransportError | AuthRequiredError | NotFoundError>>;
-  kept(
-    driverAgentId: string,
-  ): Promise<
-    Result<readonly KeptSubAgent[], TransportError | AuthRequiredError>
-  >;
   restart(
     id: string,
   ): Promise<Result<void, TransportError | AuthRequiredError | NotFoundError>>;
@@ -43,6 +38,21 @@ export interface AgentService {
     disabled: boolean,
   ): Promise<
     Result<AgentView, TransportError | AuthRequiredError | NotFoundError>
+  >;
+  sleep(
+    id: string,
+  ): Promise<
+    Result<AgentView, TransportError | AuthRequiredError | NotFoundError>
+  >;
+  wake(
+    id: string,
+  ): Promise<
+    Result<AgentView, TransportError | AuthRequiredError | NotFoundError>
+  >;
+  linkTicket(
+    id: string,
+  ): Promise<
+    Result<LinkTicket, TransportError | AuthRequiredError | NotFoundError>
   >;
   updateIdentity(
     input: Pick<AgentUpdateInput, "id" | "name" | "avatar">,
@@ -67,12 +77,6 @@ export function createAgentService(deps: { trpc: TrpcClient }): AgentService {
   return {
     async list() {
       return trpcCall(() => deps.trpc.agents.list.query());
-    },
-    async kept(driverAgentId) {
-      const result = await trpcCall(() =>
-        deps.trpc.invocations.kept.query({ driverAgentId }),
-      );
-      return result.ok ? ok(result.value.subAgents) : result;
     },
     async runtimeFleet() {
       return trpcCall(() => deps.trpc.agents.runtimeFleet.query());
@@ -104,6 +108,27 @@ export function createAgentService(deps: { trpc: TrpcClient }): AgentService {
     async setDisabled(id, disabled) {
       try {
         return ok(await deps.trpc.agents.setDisabled.mutate({ id, disabled }));
+      } catch (e) {
+        return notFoundOnMutate(e, id);
+      }
+    },
+    async sleep(id) {
+      try {
+        return ok(await deps.trpc.agents.sleep.mutate({ id }));
+      } catch (e) {
+        return notFoundOnMutate(e, id);
+      }
+    },
+    async wake(id) {
+      try {
+        return ok(await deps.trpc.agents.wake.mutate({ id }));
+      } catch (e) {
+        return notFoundOnMutate(e, id);
+      }
+    },
+    async linkTicket(id) {
+      try {
+        return ok(await deps.trpc.agents.linkTicket.mutate({ id }));
       } catch (e) {
         return notFoundOnMutate(e, id);
       }

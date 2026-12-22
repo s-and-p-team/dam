@@ -8,14 +8,9 @@ export function approvalGroupKey(approval: ApprovalView): string {
     p.kind === "slack_post"
   )
     return JSON.stringify([approval.agentId, approval.status, p.key]);
-  if (p.kind === "egress_proposal" && p.forAgentId)
-    return JSON.stringify([
-      "child-rules",
-      approval.agentId,
-      approval.status,
-      p.widerThanDriver === true,
-    ]);
   if (p.kind !== "ext_authz") return approval.id;
+  /* UNIT_BOUNDARY_DESCRIPTION: a request that waits with its content is answered by reading all of it, so it never shares a card: two requests to one address may differ in a header or in the body, and one answer would cover content nobody read. */
+  if (p.contentKey !== undefined) return approval.id;
   return JSON.stringify([
     approval.agentId,
     approval.status,

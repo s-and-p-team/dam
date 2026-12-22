@@ -27,7 +27,7 @@ schemaVersion: v1
 id: {{AGENT_NAME}}
 name: <display name>
 description: <one paragraph — what it does, on what unit of work>
-category: software          # knowledge | software | productivity | research
+category: software          # knowledge | software | productivity | research | other
 seed:
   self: true                # this repository, at the commit the kit was read at
   into: home                # the definition IS $HOME — this skill's shape
@@ -54,12 +54,13 @@ Leave the field out; the consequence is not cosmetic:
 A kit-created agent is **not fully configured** until it says so, and the scheduler **holds every schedule** until then: the occurrence is skipped, the next armed as normal, and the schedule records `held: onboarding not complete`.
 It cannot half-configure itself into doing the wrong work on a cadence.
 
-Three MCP tools exist only while onboarding is pending; the generated `ONBOARDING.md` must use them:
+Three `dam kit onboarding` commands report it; each acts on the agent it runs in, and only while onboarding is pending.
+The generated `ONBOARDING.md` must use them:
 
-- `set_onboarding_checklist`: at the start, one step per value **only the operator can supply**, decision only they can make, or action only they can take; never the agent's own work.
-  Callable again to add, rename or drop steps.
-- `complete_onboarding_step`: ticked as each answer arrives.
-- `mark_onboarding_complete`: once the configuration is genuinely in place; releases the schedules; idempotent.
+- `dam kit onboarding checklist <id>=<label> ...`: at the start, one step per value **only the operator can supply**, decision only they can make, or action only they can take; never the agent's own work.
+  Run it again to add, rename or drop steps.
+- `dam kit onboarding tick <id>`: ticked as each answer arrives.
+- `dam kit onboarding complete`: once the configuration is genuinely in place; releases the schedules; idempotent.
 
 The sentinel stays: it guards the runbook against re-running on the same machine, while the stamp is what the *platform* gates schedules on.
 Different questions, so ONBOARDING writes both.
@@ -111,7 +112,7 @@ schedules:
   Every scheduled run gets one except the audit, whose worklist always carries work; the monitor's is `precheck.sh monitor`.
 - The apply form shows each precheck with its schedule, to keep, replace or drop.
 - **The kit schema has no `model` or `sessionTitle`** (`references/platform-dam.md` → Scheduling), so a kit-created schedule starts on the platform's default model and untitled.
-  ONBOARDING's reconcile compares every designed schedule on `name`, cron, `task`, `precheck`, `model` and `sessionTitle`; a differing one is created corrected and the old id deleted (`create_schedule` never updates).
+  ONBOARDING's reconcile compares every designed schedule on `name`, cron, `task`, `precheck`, `model` and `sessionTitle`; a differing one is created corrected and the old id deleted (`dam schedule update` never edits a cron schedule).
   Declare the fields in the kit and drop the reconcile step for them once the schema carries them.
 - A cron is the platform's default cadence; an instance's window or timezone is its own (`work/CONFIG.md`), registered by ONBOARDING.
   Default to 24/7 at the active interval (`references/preflight.md` → Cadence).
@@ -137,7 +138,7 @@ All optional; declare only what the design needs.
 | `channels: [{type, conversation, note}]` | the agent listens on Slack or Telegram; suggested only, never blocks apply; `conversation: direct` for a one-person DM agent                                                                |
 | `install: {command}`                     | a bootstrap that must run before the first session. Rarely needed here — ONBOARDING is this skill's bootstrap, and it runs as a conversation                                                |
 | `startupItems: [{name, command, args}]`  | a program the agent runs at every boot (a dashboard, a local API, a watcher), written at create as a Login item — never an onboarding step. `command` is a program, never a shell line      |
-| `knowledgeBase: {shareRoots}`            | the agent publishes a knowledge base from named workspace paths                                                                                                                             |
+| `knowledgeBase: {}`                      | the agent is a knowledge base: the kit page shows its seed as the repository the base starts from                                                                                           |
 | `image: {ref, harness, providers}`       | never, for a generated definition — it runs on a harness the operator picks                                                                                                                 |
 
 ## Constraints

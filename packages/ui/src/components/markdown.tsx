@@ -8,15 +8,22 @@ import remarkGfm from "remark-gfm";
 
 import { MarkdownCodeBlock } from "@/components/markdown-code-block";
 import { DisclosureToggle } from "@/components/ui/disclosure";
-import { externalLinkProps } from "@/lib/external-link";
 import { cn } from "@/lib/utils";
 
+import { AgentLink } from "../modules/agents/components/agent-link.js";
+import { AgentLinkCard } from "../modules/agents/components/agent-link-card.js";
+import { AgentMedia } from "../modules/agents/components/agent-media.js";
+import { PlatformContentScope } from "../modules/agents/contexts/outside-content-context.js";
+import {
+  AGENT_LINK_SCHEME,
+  parseAgentLink,
+} from "../modules/agents/lib/agent-link.js";
 import {
   ARTIFACT_LINK_PREFIX,
   ArtifactLinkChip,
   parseArtifactLink,
 } from "../modules/artifacts/components/artifact-link-chip.js";
-import { BrowserLinkChip } from "../modules/browser/components/browser-link-chip.js";
+import { BrowserCard } from "../modules/browser/components/browser-card.js";
 import {
   BROWSER_LINK_PREFIX,
   parseBrowserLink,
@@ -24,7 +31,8 @@ import {
 
 function allowPlatformLinks(url: string): string {
   return url.startsWith(ARTIFACT_LINK_PREFIX) ||
-    url.startsWith(BROWSER_LINK_PREFIX)
+    url.startsWith(BROWSER_LINK_PREFIX) ||
+    url.startsWith(AGENT_LINK_SCHEME)
     ? url
     : defaultUrlTransform(url);
 }
@@ -47,6 +55,7 @@ export function splitFrontmatter(source: string): {
 
 function isRelativePath(href: string) {
   if (!href) return false;
+  if (href.startsWith("//")) return false;
   if (/^https?:\/\//.test(href)) return false;
   if (href.startsWith("mailto:")) return false;
   if (href.startsWith("#")) return false;
@@ -76,12 +85,15 @@ function FrontmatterBlock({ source }: { source: string }) {
   );
 }
 
+/* UNIT_BOUNDARY_DESCRIPTION: renders Markdown text. Whoever shows it says who wrote it: the platform's own text loads what it names, and text an Agent wrote follows the outside-content scope around it, which holds outside images and asks before a link leaves when the Agent is restricted or not known. */
 export function Markdown({
   children,
+  author,
   onFileClick,
   className,
 }: {
   children: string;
+  author: "platform" | "agent";
   onFileClick?: (path: string) => void;
   className?: string;
 }) {
@@ -95,8 +107,14 @@ export function Markdown({
       pre: MarkdownCodeBlock,
       a({ href, children }) {
         const browserLink = parseBrowserLink(href);
-        if (browserLink) return <BrowserLinkChip link={browserLink} />;
+        if (browserLink) return <BrowserCard link={browserLink} />;
         if (href?.startsWith(BROWSER_LINK_PREFIX)) {
+          return <span>{children}</span>;
+        }
+        const agentLink = parseAgentLink(href);
+        if (agentLink)
+          return <AgentLinkCard link={agentLink}>{children}</AgentLinkCard>;
+        if (href?.startsWith(AGENT_LINK_SCHEME)) {
           return <span>{children}</span>;
         }
         const artifactId = parseArtifactLink(href);
@@ -125,17 +143,21 @@ export function Markdown({
             </a>
           );
         }
+        return <AgentLink href={href}>{children}</AgentLink>;
+      },
+      img({ src, alt, title }) {
+        if (!src) return null;
         return (
-          <a href={href} {...externalLinkProps}>
-            {children}
-          </a>
+          <AgentMedia kind="image" address={src} label={alt}>
+            <img src={src} alt={alt} title={title} />
+          </AgentMedia>
         );
       },
     }),
     [onFileClick],
   );
 
-  return (
+  const rendered = (
     <div className={cn("prose", className)}>
       {frontmatter !== null && <FrontmatterBlock source={frontmatter} />}
       <ReactMarkdown
@@ -147,5 +169,10 @@ export function Markdown({
         {body}
       </ReactMarkdown>
     </div>
+  );
+  return author === "platform" ? (
+    <PlatformContentScope>{rendered}</PlatformContentScope>
+  ) : (
+    rendered
   );
 }

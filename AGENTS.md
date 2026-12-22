@@ -12,7 +12,7 @@ Platform — a Kubernetes platform for running AI agent harnesses (Claude Code, 
 
 ### Monorepo layout
 
-pnpm workspaces for TypeScript, plus a Go module (`packages/controller`), Rust crates (`packages/vm-runner`) and Python packages (`packages/driver-sdk-py`, and `packages/sentry`, the optional Sentry extension).
+pnpm workspaces for TypeScript, plus a Go module (`packages/controller`), Rust crates (`packages/vm-runner`) and a Python package (`packages/sentry`, the optional Sentry extension).
 Concept depth lives in [`docs/architecture/`](docs/architecture/).
 
 ## Workflow
@@ -73,7 +73,7 @@ The generic [`qi-test-sync`](https://github.com/dam-agents/quality-inspector/tre
 
 ## Design profile
 
-The Design Desk agent explains shipped UI changes to designers and builds design-only prototypes from [`.design-desk/dam/`](.design-desk/dam/): which paths a design change may touch (`profile.json` → `boundary`), the main screens, what a designer should know (`PROFILE.md`) and how a prototype installs into an Environment (`bin/env`).
+The Design Desk agent explains shipped UI changes to designers and builds design-only prototypes from [`.design-desk/dam/`](.design-desk/dam/): which paths a design change may touch (`profile.json` → `boundary`), the main screens, what a designer should know (`PROFILE.md`) and how a prototype installs into an App (`bin/env`).
 A change that moves a screen, gives a `packages/ui` folder another role, or changes how `cluster:install --environment` is called updates that profile in the same PR.
 
 ## Commit Conventions

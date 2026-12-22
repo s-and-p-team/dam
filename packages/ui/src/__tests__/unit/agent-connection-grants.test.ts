@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // TEST_OVERVIEW: The Agent's Connection grants, shared by its Connections section and the chat's + menu, send only the change on every grant or revoke, and the server applies it to the grants it holds. Two quick switches both land, one at a time, and when the first write fails the second carries none of its change, and the shown list takes back only the failed change. While the Agent's access has not loaded the hook offers no change at all, and the + menu draws no switch until the grants have loaded, since a switch drawn before would show off and its click would drop what the Agent holds.
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { platformOwnScope } from "api-server-api";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ const server = vi.hoisted(() => ({
   writes: [] as { grant: string[]; revoke: string[] }[],
   release: [] as ((ok?: boolean) => void)[],
   readGate: null as Promise<void> | null,
+  removeFrom: vi.fn(async (_request: unknown) => true),
   access: undefined as
     | undefined
     | { role: "owner"; editors: string[] }
@@ -54,11 +56,26 @@ vi.mock("../../modules/agents/lib/agent-permissions.js", () => ({
 }));
 vi.mock("../../modules/connections/api/queries.js", () => ({
   useAgentPageConnections: () => ({
-    data: [{ id: "c-gh" }, { id: "c-lin" }, { id: "c-slack" }],
+    data: [
+      { id: "c-gh", name: "GitHub" },
+      { id: "c-lin", name: "Linear" },
+      { id: "c-slack", name: "Slack" },
+      { id: "c-dam", name: "DAM", templateId: "dam" },
+    ],
     isPending: false,
     isError: false,
   }),
 }));
+vi.mock("../../modules/agents/hooks/use-remove-from-sub-agents.js", () => ({
+  useRemoveFromSubAgents: () => server.removeFrom,
+}));
+vi.mock(
+  "../../modules/connections/lib/dam-connection.js",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    isDamConnection: (c: { templateId?: string }) => c.templateId === "dam",
+  }),
+);
 vi.mock("../../modules/sandboxes/hooks/use-shared-channels.js", () => ({
   useSharedChannels: () => [],
 }));
@@ -138,6 +155,8 @@ beforeEach(() => {
   server.writes = [];
   server.release = [];
   server.access = { role: "owner", editors: [] };
+  server.removeFrom.mockClear();
+  server.removeFrom.mockResolvedValue(true);
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -231,10 +250,7 @@ describe("a grant of the platform Connection", () => {
     act(() => grants.toggleGrant("c-lin", true));
     await settle();
     expect(server.release.length).toBeGreaterThan(0);
-    expect(grants.grants.get("c-dam")?.scope).toEqual({
-      kind: "platform",
-      reach: "own",
-    });
+    expect(grants.grants.get("c-dam")?.scope).toEqual(platformOwnScope());
     expect(grants.grants.has("c-lin")).toBe(true);
     expect(grants.grants.get("c-lin")?.scope).toBeUndefined();
   });
@@ -267,5 +283,43 @@ describe("the grant read", () => {
       await vi.waitFor(() => expect(grants.loaded).toBe(true));
     });
     expect([...grants.grantedIds]).toEqual(["c-gh"]);
+  });
+});
+
+describe("switching a Connection off on an Agent with sub-agents", () => {
+  // TEST_SCENARIO: switching GitHub off asks first whether the Agent's sub-agents that hold it lose it too, with its own title, and removes it from the Agent once that is answered.
+  it("asks about the sub-agents before it removes the Connection", async () => {
+    await render();
+    await settle();
+    await act(async () => grants.toggleGrant("c-gh", false));
+    expect(server.removeFrom).toHaveBeenCalledWith({
+      connectionId: "c-gh",
+      section: "connections",
+      title: "Remove GitHub from this agent?",
+      confirmLabel: "Remove",
+    });
+    await releaseNext();
+    expect(server.writes).toEqual([{ grant: [], revoke: ["c-gh"] }]);
+  });
+
+  // TEST_SCENARIO: the owner cancels that question: nothing is removed.
+  it("removes nothing when the question is cancelled", async () => {
+    server.removeFrom.mockResolvedValueOnce(false);
+    await render();
+    await settle();
+    await act(async () => grants.toggleGrant("c-gh", false));
+    await settle();
+    expect(server.writes).toEqual([]);
+  });
+
+  // TEST_SCENARIO: the platform's own Connection, which every sub-agent holds as itself, is switched off with no question about the sub-agents.
+  it("asks nothing about the sub-agents for the platform's Connection", async () => {
+    server.granted = ["c-gh", "c-dam"];
+    await render();
+    await settle();
+    await act(async () => grants.toggleGrant("c-dam", false));
+    await releaseNext();
+    expect(server.removeFrom).not.toHaveBeenCalled();
+    expect(server.writes).toEqual([{ grant: [], revoke: ["c-dam"] }]);
   });
 });

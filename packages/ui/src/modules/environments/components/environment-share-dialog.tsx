@@ -11,11 +11,11 @@ import { emitToast } from "@/lib/toast";
 
 import { useStore } from "../../../store.js";
 import { useAgent } from "../../agents/api/queries.js";
+import { editorsOf } from "../../agents/lib/agent-editors.js";
 import { ViewerListEditor } from "../../artifacts/components/viewer-list-editor.js";
 import { sameViewers } from "../../artifacts/lib/viewer-allowlist.js";
 import { useSetEnvironmentMembers } from "../api/mutations.js";
 import {
-  KEPT,
   KEPT_AWAKE,
   keptAwake,
   sharedThroughAgent,
@@ -87,7 +87,7 @@ export function EnvironmentShareDialog({
               className="text-sm text-muted-foreground"
               data-testid="environment-kept"
             >
-              {KEPT} — by you or {agentName}.
+              Published: kept until you or {agentName} delete it.
             </p>
           )}
           {keptAwake(environment) && (
@@ -106,19 +106,19 @@ export function EnvironmentShareDialog({
             <p className="text-sm text-foreground">
               {sharedThroughAgent({
                 agentName,
-                editorCount: agent?.access.editors.length ?? 0,
+                editorCount: agent ? editorsOf(agent.access).length : 0,
                 agentMemberCount: environment.agentMemberCount,
               })}
             </p>
             <p className="text-sm text-muted-foreground">
-              The people named on {agentName}&apos;s page open every Environment
-              it creates.{" "}
+              The people named on {agentName}&apos;s page open every App it
+              creates.{" "}
               <button
                 type="button"
                 className="text-accent hover:underline"
                 onClick={() => {
                   onClose();
-                  openAgentSettings(environment.owningAgentId, "environments");
+                  openAgentSettings(environment.owningAgentId, "apps");
                 }}
               >
                 Change them there
@@ -128,7 +128,7 @@ export function EnvironmentShareDialog({
           </div>
           <div className="flex flex-col gap-2">
             <p className="text-sm font-medium text-foreground">
-              Also open to, for this Environment only
+              Also open to, for this App only
             </p>
             <ViewerListEditor
               viewers={members}
@@ -145,23 +145,25 @@ export function EnvironmentShareDialog({
               })}
             />
           </div>
-          <div className="flex flex-col gap-2">
-            <p className="text-sm font-medium text-foreground">
-              Agents that may open it
-            </p>
-            <p className="text-xs text-muted-foreground">
-              An agent you add opens this Environment from its own sandbox, as
-              itself. It shares nothing with that agent&apos;s owner.
-            </p>
-            <AgentMembersEditor
-              agents={memberAgents}
-              onAdd={agentEdits.onAdd}
-              onRemove={agentEdits.onRemove}
-              disabled={save.isPending}
-              draft={agentDraft}
-              onDraftChange={setAgentDraft}
-            />
-          </div>
+          {agent?.restricted !== true && (
+            <div className="flex flex-col gap-2">
+              <p className="text-sm font-medium text-foreground">
+                Agents that may open it
+              </p>
+              <p className="text-xs text-muted-foreground">
+                An agent you add opens this App from its own sandbox, as itself.
+                It shares nothing with that agent&apos;s owner.
+              </p>
+              <AgentMembersEditor
+                agents={memberAgents}
+                onAdd={agentEdits.onAdd}
+                onRemove={agentEdits.onRemove}
+                disabled={save.isPending}
+                draft={agentDraft}
+                onDraftChange={setAgentDraft}
+              />
+            </div>
+          )}
           {pendingDraft && (
             <p role="status" className="text-xs text-muted-foreground">
               Add what you typed to its list or clear it before saving.

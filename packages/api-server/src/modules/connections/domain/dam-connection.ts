@@ -1,12 +1,10 @@
 import {
-  AGENT_SCOPES,
-  CREDENTIAL_SCOPES,
   DAM_TEMPLATE_ID,
   damKeyName,
   isGatewayHostname,
   type ApiKeysService,
   type Contribution,
-  type Scope,
+  type Permission,
 } from "api-server-api";
 import { TRPCError } from "@trpc/server";
 import { CONNECTION_TOKEN_PLACEHOLDER } from "./connection-sds.js";
@@ -27,6 +25,8 @@ export const DAM_TOKEN_ENV = "DAM_TOKEN";
 export const DAM_KEY_INPUT = "apiKeyId";
 /* UNIT_BOUNDARY_DESCRIPTION: when the owner's Agents that existed before every Agent held the platform Connection were given it, each as itself. Once set, an Agent whose owner took the Connection away is not given it again. */
 export const PLATFORM_DEFAULTS_INPUT = "agentsDefaultedAt";
+/* UNIT_BOUNDARY_DESCRIPTION: when the owner's children that took the platform Connection from their parent with the owner's access were narrowed to their own scope. Apart from PLATFORM_DEFAULTS_INPUT, because an owner's Agents were given the Connection before children were narrowed. */
+export const PLATFORM_CHILDREN_NARROWED_INPUT = "childrenNarrowedAt";
 
 const DAM_API_PATH = "/api/";
 const DAM_EGRESS_PATH = "/api/*";
@@ -59,9 +59,65 @@ export function damTargetOf(apiserverUrl: string): DamTarget | null {
   return { baseUrl: `https://${host}`, host };
 }
 
-export const DAM_KEY_SCOPES: readonly Scope[] = [
-  ...AGENT_SCOPES,
-  ...CREDENTIAL_SCOPES,
+/* UNIT_BOUNDARY_DESCRIPTION: what the owner's key of the Connection that drives this install holds: exactly the calls its five earlier scopes (read, operate and manage Agents; read and manage credentials) were enough for. It names no permission only a person signed in may use, so making the key would refuse one. */
+export const DAM_KEY_PERMISSIONS: readonly Permission[] = [
+  "agents:manage",
+  "agents:read",
+  "approvals:manage",
+  "artifacts:manage",
+  "artifacts:read",
+  "availability:manage",
+  "backgroundWork:read",
+  "channelLinks:manage",
+  "channelLinks:read",
+  "channels:manage",
+  "chatForms:manage",
+  "chatForms:read",
+  "connections:manage",
+  "connections:read",
+  "costReviews:manage",
+  "credentialInjection:manage",
+  "credentials:manage",
+  "credentials:read",
+  "egressAllowances:manage",
+  "egressRules:manage",
+  "egressRules:read",
+  "envVars:manage",
+  "appMembers:manage",
+  "apps:manage",
+  "apps:read",
+  "feed:manage",
+  "feed:read",
+  "files:manage",
+  "firstResult:manage",
+  "harnessConfig:manage",
+  "harnessConfig:read",
+  "kits:manage",
+  "kits:read",
+  "knowledge:read",
+  "lifecycle:manage",
+  "metrics:read",
+  "ownerRequests:manage",
+  "platform:read",
+  "preferences:read",
+  "profiles:manage",
+  "profiles:read",
+  "satellites:manage",
+  "satellites:read",
+  "schedules:manage",
+  "schedules:read",
+  "securityChecks:manage",
+  "sessionMessages:manage",
+  "sessions:manage",
+  "sessions:read",
+  "skillPublish:manage",
+  "skills:manage",
+  "skills:read",
+  "spend:read",
+  "spendLimits:manage",
+  "telegramChats:read",
+  "telemetry:read",
+  "terminal:manage",
 ];
 
 /* UNIT_BOUNDARY_DESCRIPTION: the owner's API keys, as the Connection that drives this install mints, revokes and reads one. `revoke` treats a key that is already revoked as done and throws only when the key store cannot be reached. `ledger` is the record a key is written to before anything uses it: an entry means the key is not a Connection's yet and must be revoked, so a crash anywhere between minting and the Connection naming it costs a key rather than leaving one live and untracked. */
@@ -71,6 +127,10 @@ export interface DamKeyPort {
   mintForAgent(
     agentId: string,
   ): Promise<{ id: string; plaintext: string } | null>;
+  /* UNIT_BOUNDARY_DESCRIPTION: the same key for an Agent its owner's create is about to write. The create made the id for this owner, and there is no Agent yet to ask who owns it. */
+  mintForNewAgent(agentId: string): Promise<{ id: string; plaintext: string }>;
+  /* UNIT_BOUNDARY_DESCRIPTION: gives one of those Agent keys the switches its grant lists, by id. The key keeps its token, so nothing the gateway holds changes. */
+  grantSwitches(id: string, switches: readonly string[]): Promise<void>;
   revoke(id: string): Promise<void>;
   active(ids: readonly string[]): Promise<ReadonlySet<string>>;
   ledger: DamKeyLedger;
@@ -90,6 +150,8 @@ export interface ApiKeyDirectory {
 
 export interface AgentKeyMint {
   issue(agentId: string): Promise<{ id: string; plaintext: string } | null>;
+  issueForNewAgent(agentId: string): Promise<{ id: string; plaintext: string }>;
+  grantSwitches(id: string, switches: readonly string[]): Promise<void>;
 }
 
 export function damKeyPortFor(
@@ -100,11 +162,12 @@ export function damKeyPortFor(
 ): DamKeyPort {
   return {
     mintForAgent: (agentId) => agentKeys.issue(agentId),
+    mintForNewAgent: (agentId) => agentKeys.issueForNewAgent(agentId),
+    grantSwitches: (id, switches) => agentKeys.grantSwitches(id, switches),
     async mint() {
       const created = await keys.create({
         name: damKeyName(brandName),
-        scopes: [...DAM_KEY_SCOPES],
-        agentIds: "*",
+        scopes: [...DAM_KEY_PERMISSIONS],
       });
       return { id: created.key.id, plaintext: created.plaintext };
     },

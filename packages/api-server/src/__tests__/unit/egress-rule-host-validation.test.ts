@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
+import { noHostCopy, signedInOwner } from "../helpers/escalation.js";
 import {
-  childEgressSchema,
   egressRuleCreateInputSchema,
   starterKitEgressRuleSchema,
 } from "api-server-api";
@@ -90,24 +90,6 @@ describe("egressRuleCreateInputSchema host validation", () => {
       true,
     );
   });
-
-  // TEST_SCENARIO: the rules a launching agent gives its sub-agent arrive as this schema, so a child's egress cannot hold a rule the gate never reads either.
-  it("refuses the same narrowing in a child's egress rules", () => {
-    expect(
-      childEgressSchema.safeParse({
-        open: [{ host: "*", method: "GET", verdict: "deny" }],
-      }).success,
-    ).toBe(false);
-    expect(
-      childEgressSchema.safeParse({
-        open: [{ host: "*", pathPattern: "/v1/*", verdict: "allow" }],
-      }).success,
-    ).toBe(false);
-    expect(
-      childEgressSchema.safeParse({ open: [{ host: "*", verdict: "deny" }] })
-        .success,
-    ).toBe(true);
-  });
 });
 
 // TEST_SCENARIO: a rule for every host was written before this refusal, and its owner can still change its method or path. The update meets the same refusal, so the old rule cannot be narrowed instead of created.
@@ -127,6 +109,8 @@ describe("egress-rules-service refuses to narrow a rule for every host", () => {
     };
     let written = false;
     const service = createEgressRulesService({
+      ...signedInOwner(),
+      copyHost: noHostCopy,
       repo: {
         getById: async () => rule,
         listForAgent: async () => [rule],

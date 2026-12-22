@@ -2,11 +2,7 @@
 import type { AddressInfo } from "node:net";
 import { createServer, type Server } from "node:http";
 import { serve } from "@hono/node-server";
-import {
-  OVERSIZED_ARRAY_MESSAGE,
-  type ApiContext,
-  type KbPublishGate,
-} from "api-server-api";
+import { OVERSIZED_ARRAY_MESSAGE, type ApiContext } from "api-server-api";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
@@ -18,8 +14,12 @@ import {
   MAX_TRPC_BATCH_SIZE,
   MAX_USER_REQUEST_BODY_BYTES,
 } from "../../core/request-body-bounds.js";
-import type { K8sClient } from "../../modules/agents/infrastructure/k8s.js";
 import { LABEL_OWNER } from "../../modules/agents/infrastructure/labels.js";
+import {
+  callerContext,
+  signedIn,
+  verified,
+} from "../helpers/caller-context.js";
 
 const servers: Server[] = [];
 const sockets: WebSocket[] = [];
@@ -45,7 +45,7 @@ async function userTrpc() {
     createTrpcHttpRoutes({
       composeApiContext: async () => {
         composed.count++;
-        return {} as ApiContext;
+        return callerContext({});
       },
     }),
   );
@@ -155,22 +155,14 @@ describe("request body bounds", () => {
       readAgent: async () => ({
         metadata: { labels: { [LABEL_OWNER]: "owner" } },
       }),
-      k8s: {
-        getCustomObject: async () => ({
-          metadata: { labels: { [LABEL_OWNER]: "owner" } },
-        }),
-      } as unknown as K8sClient,
       hello: {} as never,
       sessionTokens: {} as never,
-      invocationScripts: {} as never,
       spendCalls: {} as never,
       sessionDirectory: {} as never,
-      artifactTouchesFor: () => ({}) as never,
-      kbPublish: {} as KbPublishGate,
       toolApprovalsFor: () => ({}) as never,
     });
     const url = (size: number) =>
-      `http://h/api/agents/a1/trpc/${batchPath("kbPublish.request", size)}`;
+      `http://h/api/agents/a1/trpc/${batchPath("spend.v1.callCosts", size)}`;
 
     const over = await app.request(url(MAX_TRPC_BATCH_SIZE + 1), post("{}"));
     expect(over.status).toBe(400);
@@ -222,14 +214,7 @@ describe("request body bounds", () => {
       authenticate: async () => ({
         ok: true,
         principal: {
-          user: {
-            sub: "u1",
-            preferredUsername: "u1",
-            scopes: [],
-            agentIds: [],
-          },
-          azp: "ui",
-          roles: [],
+          ...verified(signedIn("u1"), "ui"),
           expiresAt: new Date(Date.now() + 60_000),
         },
       }),

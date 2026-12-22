@@ -113,11 +113,10 @@ type AgentSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="environmentOf cannot change"
 	EnvironmentOf string `json:"environmentOf,omitempty"`
 
-	// LinkFrom names the one Agent that may open the agent-to-agent link into
-	// this one's machine: an Environment's owning Agent, or a sub-agent's
-	// driver. Set at create, never changed; the guest reads it as
-	// PLATFORM_LINK_FROM. An Environment created before the field accepts from
-	// its EnvironmentOf.
+	// LinkFrom names the Agent that launched this one: an Environment's owning
+	// Agent. Set at create, never changed; the machine carries it as
+	// PLATFORM_LINK_FROM. It admits no link: a link between machines opens only
+	// on a ticket the api-server gives after its access decision.
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="linkFrom cannot change"
 	LinkFrom string `json:"linkFrom,omitempty"`
@@ -175,15 +174,9 @@ type AgentSpec struct {
 	// +kubebuilder:validation:items:Pattern=`^(\*\.)?([a-zA-Z0-9]([-a-zA-Z0-9]{0,61}[a-zA-Z0-9])?)(\.[a-zA-Z0-9]([-a-zA-Z0-9]{0,61}[a-zA-Z0-9])?)*$`
 	L7Hosts []string `json:"l7Hosts,omitempty"`
 
-	// TelemetryAttributionID is the agent id stamped as the trusted telemetry
-	// attribution (`x-platform-agent-id`) instead of this agent's own id. Set
-	// by the api-server for Invocation targets to their root Driver, so a
-	// target's spend credits the agent that drove it rather than the
-	// short-lived target. When set, the gateway also stamps
-	// `x-platform-invocation-id` with this agent's own id, keeping child rows
-	// distinguishable after their attribution is merged. Never user-settable —
-	// a user-supplied value would forge attribution onto an agent the caller
-	// does not drive; it is service-only input, like the pre-minted id.
+	// TelemetryAttributionID is no longer read: the gateway always stamps the
+	// agent's own id as its telemetry attribution. The field stays declared so
+	// an Agent stored with it still validates against this CRD.
 	// +optional
 	TelemetryAttributionID string `json:"telemetryAttributionId,omitempty"`
 	// RequireConnectionAddress tells the platform to offer the agent a browser
@@ -255,22 +248,15 @@ const (
 	// ConditionReconciled reports whether the controller accepted and rendered
 	// the spec; its message carries the last reconcile error, if any.
 	ConditionReconciled = "Reconciled"
-	// ConditionRuntimeMigrating reports a runtime migration from the
-	// container backend to the vm backend. It is absent when none runs.
-	// True while the migration is under way, its reason naming the phase;
-	// False with ReasonRuntimeMigrationFailed once it gave up. The api-server
-	// switches the Backend when the reason is ReasonRuntimeMigrationVerified.
-	ConditionRuntimeMigrating = "RuntimeMigrating"
 	// ConditionNestedVirtualization is present only on an Agent that asks for
 	// spec.backend.vm.nestedVirtualization, and says whether its machine got it.
 	ConditionNestedVirtualization = "NestedVirtualization"
-	// ConditionStartFailed is present only while the pod or machine that runs
-	// the spec its observedGeneration names keeps failing after it started:
-	// its container keeps exiting (ReasonCrashLoop), or it runs without
-	// becoming ready (ReasonNeverReady); or while admission refuses the agent
-	// StatefulSet that spec's image (ReasonAdmissionDenied). AgentPodReady's
-	// termination cause can come from the pod a roll replaces; this condition
-	// never does, so the api-server can roll an image update back on it.
+	// ConditionStartFailed is present only while the machine that runs the spec
+	// its observedGeneration names keeps failing after it started: its guest
+	// keeps exiting (ReasonCrashLoop), or it runs without becoming ready
+	// (ReasonNeverReady). AgentPodReady's termination cause can come from the
+	// pod a roll replaces; this condition never does, so the api-server can
+	// roll an image update back on it.
 	ConditionStartFailed = "StartFailed"
 	// ConditionRunnerCapacity is present only on a vm agent whose owner's
 	// runner pod the node cannot give what the owner's pool asks of it: an
@@ -296,31 +282,6 @@ const (
 	// ReasonNeverReady: the current pod's agent container, or the machine,
 	// has run for ten minutes on this spec without becoming ready.
 	ReasonNeverReady = "NeverReady"
-	// ReasonAdmissionDenied: an admission webhook or policy refused the agent
-	// StatefulSet with this spec's image, so the old pod keeps running.
-	ReasonAdmissionDenied = "AdmissionDenied"
-)
-
-// Reasons on ConditionRuntimeMigrating. Until Verified the container spec is
-// still the Agent's spec, so the migration can be aborted back to it.
-const (
-	// ReasonRuntimeMigrationRequested: the owner's runner and a stopped
-	// machine are being made while the container keeps running (preflight).
-	ReasonRuntimeMigrationRequested = "Requested"
-	// ReasonRuntimeMigrationStopping: preflight passed; the container is
-	// being stopped so its volumes can be copied.
-	ReasonRuntimeMigrationStopping = "Stopping"
-	// ReasonRuntimeMigrationCopying: the copy Job is streaming the volumes to
-	// the runner as the machine's seed.
-	ReasonRuntimeMigrationCopying = "Copying"
-	// ReasonRuntimeMigrationBooting: the machine boots from the seed.
-	ReasonRuntimeMigrationBooting = "Booting"
-	// ReasonRuntimeMigrationVerified: the guest answered after booting from
-	// the seed. The migration can no longer be aborted.
-	ReasonRuntimeMigrationVerified = "Verified"
-	// ReasonRuntimeMigrationFailed: the copy attempts or the time budget ran
-	// out. Terminal until an operator retries or aborts.
-	ReasonRuntimeMigrationFailed = "Failed"
 )
 
 // ReasonHibernated is stamped on the readiness conditions when the idle checker
@@ -453,11 +414,10 @@ type AgentStatus struct {
 	// pod's containers, for the pod currently backing this Agent. Published
 	// because a restart is otherwise invisible once the pod recovers: the
 	// readiness conditions report AgentPodReady=True again and the
-	// termination cause on that condition is cleared. The api-server's
-	// Invocation liveness sweep reads it to fail a one-shot target that
-	// crashed mid-turn, and it must not read pods to learn this — conditions
-	// and status are the whole of what it sees (see
-	// docs/architecture/platform-topology.md).
+	// termination cause on that condition is cleared. The api-server reads it
+	// to tell that a pod restarted, out of memory among other causes, and it
+	// must not read pods to learn this — conditions and status are the whole
+	// of what it sees (see docs/architecture/platform-topology.md).
 	//
 	// Counts container restarts within one pod, so it resets when the pod
 	// itself is replaced rather than restarted; the vm backend has no

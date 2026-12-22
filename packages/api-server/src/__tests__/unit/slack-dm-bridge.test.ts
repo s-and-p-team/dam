@@ -18,6 +18,8 @@ import {
   type SlackDmBridgeStore,
 } from "../../modules/channels/services/slack-dm-bridge-service.js";
 
+const MARKER = "provider-marker";
+
 const OWNER = "kc|owner";
 const OTHER_OWNER = "kc|other";
 const AGENT = "agent-1";
@@ -70,6 +72,7 @@ function createMemoryStore() {
     isDefault: boolean;
   }[] = [];
   const bridges = new Map<string, SlackDmBridge>();
+  const optOuts = new Set<string>();
   const calls: string[] = [];
   const threads: { agentId: string; teamId: string; channelId: string }[] = [];
   const failures = {
@@ -85,6 +88,11 @@ function createMemoryStore() {
   const store: SlackDmBridgeStore = {
     async settleConnect(input: SlackDmSettleInput) {
       calls.push("settleConnect");
+      /* UNIT_BOUNDARY_DESCRIPTION: Disconnect's mark is the store's own rule, as
+       * it is the database's: a marked person's pairing writes nothing, whatever
+       * link or binding a pairing would otherwise have settled. */
+      if (optOuts.has(`${input.teamId}|${input.slackUserId}`))
+        return { ok: false, code: "opted-out" as const };
       if (input.insertEmailLink && !links.has(input.slackUserId))
         links.set(input.slackUserId, {
           keycloakSub: input.ownerSub,
@@ -285,6 +293,9 @@ function createMemoryStore() {
         .filter((b) => b.teamId === teamId && b.slackChannelId === dmChannelId)
         .map((b) => ({ agentId: b.agentId, owner: b.owner }));
     },
+    async optedOut(teamId, slackUserId) {
+      return optOuts.has(`${teamId}|${slackUserId}`);
+    },
   };
 
   return {
@@ -292,6 +303,7 @@ function createMemoryStore() {
     links,
     bindings,
     bridges,
+    optOuts,
     calls,
     threads,
     failures,
@@ -318,6 +330,7 @@ interface HarnessOptions {
   linkDeleteFails?: boolean;
   helloFails?: "refused" | "unknown";
   lookup?: "throws" | "hangs";
+  openDmFails?: boolean;
 }
 
 function harness(opts: HarnessOptions = {}) {
@@ -372,7 +385,9 @@ function harness(opts: HarnessOptions = {}) {
           : gw.lookupUserByEmail(email, teamId),
     proofTimeoutMs: 50,
     openDirectMessage: async (slackUserId) =>
-      gw.openDirectMessage(slackUserId, TEAM),
+      opts.openDmFails
+        ? Promise.reject(new Error(`Slack said: ${MARKER}`))
+        : gw.openDirectMessage(slackUserId, TEAM),
     conversationInfo: async (channelId) =>
       opts.conversation ?? {
         kind: "found",
@@ -407,6 +422,7 @@ function harness(opts: HarnessOptions = {}) {
       });
     },
     brandShort: "dam",
+    webUrlOf: (agentId) => `http://ui/chat/${agentId}`,
   };
 
   return {
@@ -526,6 +542,20 @@ describe("slack dm bridge status", () => {
     });
   });
 
+  // TEST_SCENARIO: Slack refuses to open the 1:1 DM, and its refusal names what it refused and the call behind it. The connect answers with this platform's own line.
+  it("answers a failed direct message in its own words", async () => {
+    const h = harness({ openDmFails: true });
+
+    const result = await h.service.connect(OWNER, { agentId: AGENT });
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: "slack-failed",
+      message: "Slack could not open the direct message.",
+    });
+    expect(JSON.stringify(result)).not.toContain(MARKER);
+  });
+
   // TEST_SCENARIO: A proven link in a trusted, ready workspace is ready without any lookup, and the destination is the same one on every read.
   it("reports linked for an existing identity and picks it deterministically", async () => {
     const h = harness({
@@ -573,7 +603,7 @@ describe("slack dm bridge connect", () => {
     expect(h.hellos[0]).toContain("Hi, I'm Dammy from dam.");
     expect(h.hellos[0]).toContain("I'll send you your Friday draft here");
     expect(h.hellos[0]).toContain(
-      "You can ask me about your results here. To change what I do, ask me in dam.",
+      "You can ask me about your results here. To change what I do, ask me in dam: [open dam](http://ui/chat/agent-1).",
     );
     expect(h.hellos[0]).toContain("Type `/dam unbind` here.");
     expect(h.announced).toEqual([`U0OWNER|${OWNER}`]);
@@ -1112,5 +1142,73 @@ describe("the proof that the signed-in account is the Slack person", () => {
     });
     await no({ lookup: "throws" });
     await no({ lookup: "hangs" });
+  });
+});
+
+describe("a person who pressed Disconnect", () => {
+  const marked = (h: ReturnType<typeof harness>) =>
+    h.memory.optOuts.add(`${TEAM}|U0OWNER`);
+
+  // TEST_SCENARIO: AC-49 — the mark is written by Disconnect and read by the explicit connect under the settlement's own lock: nothing is settled, nothing is greeted, and the refusal says where the way back is.
+  it("is not connected again by an explicit connect", async () => {
+    const h = harness();
+    marked(h);
+    const result = await h.service.connect(OWNER, { agentId: AGENT });
+    expect(result).toMatchObject({ ok: false, code: "opted-out" });
+    expect(result.ok === false && result.message).toContain("Get started");
+    expect(h.memory.bindings).toEqual([]);
+    expect(h.memory.bridges.size).toBe(0);
+    expect(h.hellos).toEqual([]);
+  });
+
+  // TEST_SCENARIO: AC-49 — the silent pairing of a DM nobody answers refuses too, so writing to the bot again is not a second way back in.
+  it("is not paired again by writing first", async () => {
+    const h = harness();
+    marked(h);
+    expect(
+      await h.service.pairOnInbound({
+        teamId: TEAM,
+        dmChannelId: "D-U0OWNER",
+        slackUserId: "U0OWNER",
+        email: "owner@example.com",
+      }),
+    ).toBe(null);
+    expect(h.memory.bindings).toEqual([]);
+    expect(h.hellos).toEqual([]);
+  });
+
+  // TEST_SCENARIO: AC-49 — the one-click proof refuses while the mark stands, so no mailbox match stands in for a person who walked away; the completed Get started bind is what removes it, and the pairing then settles as before.
+  it("is not vouched for by the mailbox, until a bind clears the mark", async () => {
+    const h = harness();
+    marked(h);
+    expect(
+      await h.service.ownsSlackAccount(OWNER, {
+        teamId: TEAM,
+        slackUserId: "U0OWNER",
+      }),
+    ).toBe(false);
+
+    /* UNIT_BOUNDARY_DESCRIPTION: this is the one write the bind's own
+     * transaction makes, so what is checked here is that with the mark gone
+     * nothing else refuses. */
+    h.memory.optOuts.clear();
+    expect(
+      await h.service.ownsSlackAccount(OWNER, {
+        teamId: TEAM,
+        slackUserId: "U0OWNER",
+      }),
+    ).toBe(true);
+    expect(await h.service.connect(OWNER, { agentId: AGENT })).toMatchObject({
+      ok: true,
+    });
+  });
+
+  // TEST_SCENARIO: the mark is one person's in one workspace, so a mark written elsewhere refuses nothing here and the pairing behaves as it always did.
+  it("marks one person in one workspace", async () => {
+    const h = harness();
+    h.memory.optOuts.add(`${OTHER_TEAM}|U0OWNER`);
+    expect(await h.service.connect(OWNER, { agentId: AGENT })).toMatchObject({
+      ok: true,
+    });
   });
 });

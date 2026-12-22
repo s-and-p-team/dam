@@ -1,6 +1,7 @@
 import { isCancel, password, select, text } from "@clack/prompts";
 import { Command, Option } from "commander";
 import type {
+  ClusterCaProbe,
   ConnectionCreateInput,
   ConnectionTemplateInput,
   ConnectionTemplateView,
@@ -8,16 +9,22 @@ import type {
   SecretlessConnectionCreateInput,
   ToolMode,
 } from "api-server-api";
+import type { Result } from "../../../result.js";
+import type { AuthRequiredError, TransportError } from "../../shared/errors.js";
+import { trpcCall } from "../../shared/trpc/classify.js";
 import { exitOnServiceError } from "../../shared/trpc/print.js";
+import type { TrpcClient } from "../../shared/trpc/trpc-client.js";
 import type { BrowserOpener } from "../../auth/index.js";
-import type { CompatService, ConfigService } from "../../cli/index.js";
 import {
   EXIT_INVALID_INPUT,
   EXIT_RUNTIME_FAILURE,
   EXIT_SUCCESS,
 } from "../../shared/exit-codes.js";
-import { pollUntil } from "../../shared/poll.js";
-import { resolveActiveHost } from "../../shared/preflight.js";
+import { parseTimeout } from "../../shared/parse-timeout.js";
+import {
+  resolveActiveHost,
+  type TrpcCommandDeps,
+} from "../../shared/preflight.js";
 import { exitCancelled } from "../../shared/prompt.js";
 import {
   hostnameOf,
@@ -43,15 +50,16 @@ import {
   toolModeNote,
   LATER_GRANT_HELP,
 } from "../domain/tool-mode.js";
-import type { ConnectionService } from "../services/connection-service.js";
 import {
   emitAccount,
   readBackFailure,
   validateName,
 } from "./connect-account.js";
-import { enterSecretOnPage, PAGE_SECRET_FIELDS } from "./secret-page.js";
-
-const POLL_INTERVAL_MS = 2000;
+import {
+  authorizeConnectionOAuth,
+  enterSecretOnPage,
+  PAGE_SECRET_FIELDS,
+} from "./secret-page.js";
 const DEFAULT_TIMEOUT_SECONDS = 300;
 const SECRETS_GROUP = "Secrets (for scripts; agents leave these out):";
 const GIVE_TO_AGENT =
@@ -98,12 +106,11 @@ interface ConnectOpts {
   timeout?: string;
 }
 
-export function buildConnectCommand(deps: {
-  compatService: CompatService;
-  configService: ConfigService;
-  createConnectionService: (host: string) => ConnectionService;
-  browserOpener: BrowserOpener;
-}): Command {
+export function buildConnectCommand(
+  deps: TrpcCommandDeps & {
+    browserOpener: BrowserOpener;
+  },
+): Command {
   return new Command("connect")
     .description("Create a connection from a provider template or MCP server")
     .argument(
@@ -300,7 +307,11 @@ export function buildConnectCommand(deps: {
     .action(async (providerOrUrl: string | undefined, opts: ConnectOpts) => {
       const json = opts.json ?? false;
 
-      const timeoutSeconds = parseTimeout(opts.timeout);
+      const timeoutSeconds = parseTimeout(
+        opts.timeout,
+        DEFAULT_TIMEOUT_SECONDS,
+        { integer: true },
+      );
       if (timeoutSeconds === null) {
         process.stderr.write("error: --timeout must be a positive integer\n");
         process.exit(EXIT_INVALID_INPUT);
@@ -337,16 +348,18 @@ export function buildConnectCommand(deps: {
       const authOverride = parseAuthMode(opts.auth);
 
       const host = await resolveActiveHost(deps, opts.server);
-      const svc = deps.createConnectionService(host);
+      const trpc = deps.buildTrpc(host);
 
-      const templatesRes = await svc.listTemplates();
+      const templatesRes = await trpcCall(() =>
+        trpc.connections.listTemplates.query(),
+      );
       exitOnServiceError(templatesRes, host);
       const templates = templatesRes.value;
 
       const mcpUrl = parseHttpUrl(providerOrUrl);
       const resolved = mcpUrl
         ? await resolveMcpTemplate({
-            svc,
+            trpc,
             url: providerOrUrl,
             mcpUrl,
             templates,
@@ -364,7 +377,7 @@ export function buildConnectCommand(deps: {
       const { template, values, presetsApplied, secretOnPage } = resolved;
       const github = splitsIntoParent(template);
       const name = github
-        ? await gitHubName(svc, host, resolved.name, opts)
+        ? await gitHubName(trpc, host, resolved.name, opts)
         : resolved.name;
       checkToolMode(template, toolMode);
       if (template.toolAccess && !json) {
@@ -405,7 +418,12 @@ export function buildConnectCommand(deps: {
         payload.authKind === "header" &&
         !payload.caData &&
         values.host &&
-        !checkClusterTrust(await svc.probeClusterCa(values.host), values.host)
+        !checkClusterTrust(
+          await trpcCall(() =>
+            trpc.connections.probeClusterCa.mutate({ host: values.host! }),
+          ),
+          values.host,
+        )
       ) {
         process.exit(EXIT_INVALID_INPUT);
       }
@@ -419,45 +437,36 @@ export function buildConnectCommand(deps: {
           );
         }
         const entered = await enterSecretOnPage({
-          svc,
+          trpc,
           host,
           browserOpener: deps.browserOpener,
           input: { action: "create", connection: withoutSecret(payload) },
           noBrowser: opts.browser === false,
           timeoutSeconds,
         });
-        if (entered.kind === "saved") {
-          await emitCreated({
-            svc,
-            json,
-            github,
-            name,
-            id: entered.connectionId,
-            authKind: template.authKind,
-            presetsApplied: presetNames,
-            ...(entered.check ? { check: entered.check } : {}),
-            ...(entered.granted !== undefined
-              ? { granted: entered.granted }
-              : {}),
-          });
-          process.exit(EXIT_SUCCESS);
-        }
-        process.stderr.write(
-          "note: this server has no secret-entry page; asking here instead\n",
-        );
-        const typed = await promptMissing(
-          template,
-          secretInputsOf(template),
+        await emitCreated({
+          trpc,
           json,
-        );
-        Object.assign(payload, typed);
+          github,
+          name,
+          id: entered.connectionId,
+          authKind: template.authKind,
+          presetsApplied: presetNames,
+          ...(entered.check ? { check: entered.check } : {}),
+          ...(entered.granted !== undefined
+            ? { granted: entered.granted }
+            : {}),
+        });
+        process.exit(EXIT_SUCCESS);
       }
 
-      const createRes = await svc.createConnection(payload);
+      const createRes = await trpcCall(() =>
+        trpc.connections.create.mutate(payload),
+      );
       exitOnServiceError(createRes, host);
       const { id } = createRes.value;
 
-      if (!json && !secretOnPage && presetNames.length > 0) {
+      if (!json && presetNames.length > 0) {
         const fields = presetsApplied.map((i) => labelFor(i.name)).join(", ");
         process.stderr.write(
           `Using preset values (${fields}). Pass ${flagListFor(presetsApplied)} to use your own.\n`,
@@ -466,7 +475,7 @@ export function buildConnectCommand(deps: {
 
       if (template.authKind !== "oauth") {
         await emitCreated({
-          svc,
+          trpc,
           json,
           github,
           name,
@@ -477,35 +486,17 @@ export function buildConnectCommand(deps: {
         process.exit(EXIT_SUCCESS);
       }
 
-      const oauthRes = await svc.startOAuth(id);
-      exitOnServiceError(oauthRes, host);
-      const { authUrl } = oauthRes.value;
-
       const noBrowser = opts.browser === false;
-      if (noBrowser) {
-        process.stderr.write(`Open this URL to authorize:\n  ${authUrl}\n`);
-      } else {
-        const opened = await deps.browserOpener.open(authUrl);
-        if (!opened.ok) {
-          process.stderr.write(
-            `Couldn't open a browser. Open this URL to authorize:\n  ${authUrl}\n`,
-          );
-        }
-      }
-      process.stderr.write("Waiting for authorization…\n");
-
-      const active = await pollUntil(() => svc.getConnection(id), {
+      const authUrl = await authorizeConnectionOAuth({
+        trpc,
+        host,
+        connectionId: id,
+        browserOpener: deps.browserOpener,
+        noBrowser,
         timeoutSeconds,
-        intervalMs: POLL_INTERVAL_MS,
-        until: (res) => res.ok && res.value?.status === "active",
+        until: (c) => c.status === "active",
+        actionLabel: "connection",
       });
-      if (!active) {
-        process.stderr.write(
-          `error: couldn't confirm the connection finished within ${timeoutSeconds}s; ` +
-            "it may still complete — check `dam connection list`\n",
-        );
-        process.exit(EXIT_RUNTIME_FAILURE);
-      }
 
       if (!github) {
         emitSuccess({
@@ -521,7 +512,7 @@ export function buildConnectCommand(deps: {
       }
 
       await emitAccount({
-        svc,
+        trpc,
         json,
         verb: "Connected",
         account: { id, name, authKind: "oauth" },
@@ -635,7 +626,7 @@ async function chooseOfferedHost(
 }
 
 async function resolveMcpTemplate(args: {
-  svc: ConnectionService;
+  trpc: TrpcClient;
   url: string;
   mcpUrl: URL;
   templates: readonly ConnectionTemplateView[];
@@ -644,11 +635,13 @@ async function resolveMcpTemplate(args: {
   json: boolean;
   host: string;
 }): Promise<ResolvedConnection> {
-  const { svc, url, mcpUrl, templates, opts, authOverride, json, host } = args;
+  const { trpc, url, mcpUrl, templates, opts, authOverride, json, host } = args;
 
   let auth = authOverride;
   if (!auth) {
-    const res = await svc.discoverMcp(url);
+    const res = await trpcCall(() =>
+      trpc.connections.discoverMcp.mutate({ url }),
+    );
     exitOnServiceError(res, host);
     auth = res.value.auth;
   }
@@ -700,12 +693,12 @@ async function resolveMcpName(
 }
 
 async function gitHubName(
-  svc: ConnectionService,
+  trpc: TrpcClient,
   host: string,
   base: string,
   opts: ConnectOpts,
 ): Promise<string> {
-  const listed = await svc.list();
+  const listed = await trpcCall(() => trpc.connections.list.query());
   exitOnServiceError(listed, host);
   if (opts.name === undefined) {
     return freeConnectionName(new Set(listed.value.map((c) => c.name)), base);
@@ -793,13 +786,6 @@ function missesOnlyThePageSecret(
     pageFields.every((f) => names.has(f)) &&
     missing.every((i) => pageFields.includes(i.name))
   );
-}
-
-function secretInputsOf(
-  template: ConnectionTemplateView,
-): ConnectionTemplateInput[] {
-  const pageFields = PAGE_SECRET_FIELDS[template.authKind] ?? [];
-  return template.inputs.filter((i) => pageFields.includes(i.name));
 }
 
 const PAGE_PLACEHOLDER = "entered-on-the-page";
@@ -983,7 +969,7 @@ function buildPayload(
 }
 
 function checkClusterTrust(
-  probeRes: Awaited<ReturnType<ConnectionService["probeClusterCa"]>>,
+  probeRes: Result<ClusterCaProbe, TransportError | AuthRequiredError>,
   host: string,
 ): boolean {
   if (!probeRes.ok) return true;
@@ -1006,7 +992,7 @@ function checkClusterTrust(
 }
 
 async function emitCreated(args: {
-  svc: ConnectionService;
+  trpc: TrpcClient;
   json: boolean;
   github: boolean;
   name: string;
@@ -1018,14 +1004,14 @@ async function emitCreated(args: {
 }): Promise<void> {
   const created =
     args.github || args.check === undefined
-      ? await args.svc.getConnection(args.id)
+      ? await trpcCall(() => args.trpc.connections.get.query({ id: args.id }))
       : undefined;
   const view = created?.ok ? created.value : null;
   const check = view?.check ?? args.check;
   if (args.github) {
     const failure = created ? readBackFailure(created) : undefined;
     await emitAccount({
-      svc: args.svc,
+      trpc: args.trpc,
       json: args.json,
       verb: "Created",
       account: { id: args.id, name: args.name, authKind: args.authKind },
@@ -1080,12 +1066,6 @@ function emitSuccess(args: {
   }
   const warning = credentialCheckWarning(args.name, args.check);
   if (warning && !args.json) process.stderr.write(warning);
-}
-
-function parseTimeout(raw: string | undefined): number | null {
-  if (raw === undefined) return DEFAULT_TIMEOUT_SECONDS;
-  const n = Number(raw);
-  return Number.isInteger(n) && n > 0 ? n : null;
 }
 
 function slugifyTemplateName(templateName: string): string {

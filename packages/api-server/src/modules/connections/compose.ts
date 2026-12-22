@@ -1,8 +1,19 @@
 import { TRPCError } from "@trpc/server";
+import type { GrantCheck } from "./domain/grant-escalation.js";
+import {
+  restrictedConnectionOpens,
+  restrictedConnectionVerdict,
+  type RestrictedConnectionEntry,
+} from "./domain/restricted-connections.js";
 import type { Db } from "db";
 import {
+  canonicalEgressHost,
   CURVE_BENDER_DEPLOYMENT_TEMPLATE_ID,
+  createModelDiscovery,
   damKeyName,
+  displayNameForTemplate,
+  inHouseModels,
+  type AgentSecretRequestsService,
   type ApiKeysService,
   type Connection,
   type ConnectionsService,
@@ -11,11 +22,15 @@ import {
 } from "api-server-api";
 import { createXactLock } from "../../core/xact-lock.js";
 import { connectionEnv } from "./domain/connection-env.js";
-import { damKeyPortFor, type DamKeyLedger } from "./domain/dam-connection.js";
+import {
+  damKeyPortFor,
+  damTargetOf,
+  isDamConnection,
+  type DamKeyLedger,
+} from "./domain/dam-connection.js";
 import type { AgentKeyIssuer } from "../api-keys/index.js";
 import { derivedCredentialsOf } from "./domain/derived-credentials.js";
 import { getLogger } from "../../core/logger.js";
-import { createKbShareResolver } from "../kb-shares/index.js";
 import {
   createConnectionsRepository,
   type ConnectionsRepository,
@@ -26,6 +41,7 @@ import {
   listOwnersWithChildConnections,
 } from "./infrastructure/connections-repository.js";
 import { readConnectionTemplateIds } from "./infrastructure/connection-template-ids.js";
+import { outboundFetch } from "./infrastructure/outbound-fetch.js";
 import { createProviderBalanceSource } from "./infrastructure/provider-balance-source.js";
 import {
   createOAuthEngine,
@@ -42,6 +58,7 @@ import { createAcceptingS3CredentialProbe } from "./infrastructure/accepting-s3-
 import type { S3CredentialProbe } from "./domain/s3-credential-probe.js";
 import { createProviderKeyProbe } from "./infrastructure/provider-key-probe.js";
 import { createMcpToolLister } from "./infrastructure/mcp-tool-lister.js";
+import { createSlackChannelLister } from "./infrastructure/slack-channel-lister.js";
 import { createAcceptingProviderKeyProbe } from "./infrastructure/accepting-provider-key-probe.js";
 import type { ProviderKeyProbe } from "./domain/provider-key-probe.js";
 import { createCredentialProbe } from "./infrastructure/credential-probe.js";
@@ -64,7 +81,6 @@ import {
 import { Subject } from "rxjs";
 import {
   createConnectionsService,
-  REMOVED_PROVIDER_TEMPLATE_IDS,
   type DescriptionToolRules,
   type ManagedProviderConnections,
   type ToolRuleTarget,
@@ -73,6 +89,7 @@ import type { DescriptionRulesWrite } from "./infrastructure/connections-reposit
 import type { DescriptionToolRule } from "./infrastructure/tool-rule-rows.js";
 import {
   createProviderModelCatalog,
+  type InHouseVerdict,
   type ProviderModelCatalog,
 } from "./services/provider-model-catalog.js";
 import { loadShippedHarnessFacts } from "./infrastructure/shipped-harness-manifests.js";
@@ -110,6 +127,7 @@ import {
 import type { SecretStore } from "../secret-store/index.js";
 import type { RuntimeMutator } from "../runtime-delivery/index.js";
 import type { AgentsRepository } from "../agents/infrastructure/agents-repository.js";
+import { createAgentEditorsRepository } from "../agents/infrastructure/agent-editors-repository.js";
 import type { ConnectionRulesSync } from "../egress-rules/services/connection-rules-sync.js";
 import type { DamKeyPort, DamSkillFile } from "./domain/dam-connection.js";
 import {
@@ -143,7 +161,6 @@ export interface ComposeConnectionsAtBootOpts {
   pendingFlowStore: TtlStore<PendingFlow>;
   secretRequestStores: SecretRequestStores;
   operatorCredentials?: OperatorCredentials;
-  shareBaseUrl?: string;
   curveBenderDeployment?: boolean;
   damBaseUrl?: string;
   brandName?: string;
@@ -156,7 +173,6 @@ export function composeConnectionsAtBoot(
 ): ConnectionsBootCompose {
   const templates = createConnectionTemplateRegistry(
     buildCatalog(opts.operatorCredentials, {
-      ...(opts.shareBaseUrl ? { shareBaseUrl: opts.shareBaseUrl } : {}),
       ...(opts.damBaseUrl ? { damBaseUrl: opts.damBaseUrl } : {}),
       ...(opts.brandName ? { brandName: opts.brandName } : {}),
       ...(opts.damSkill ? { damSkill: opts.damSkill } : {}),
@@ -202,11 +218,27 @@ export function composeConnectionsAtBoot(
     accountLabelBackfill,
     providerModelCatalog: createProviderModelCatalog({
       secretStore: opts.secretStore,
+      discover: createModelDiscovery({
+        log: (m) => getLogger().info(m),
+        fetchImpl: outboundFetch,
+      }),
       shipped: loadShippedHarnessFacts({
         log: (m) => getLogger().warn(m),
       }),
     }),
   };
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: the harnesses whose manifest, as the api-server image ships it, offers them to a Restricted Agent.
+export function listRestrictedHarnesses(): ReadonlySet<string> {
+  const facts = loadShippedHarnessFacts({
+    log: (m) => getLogger().warn(m),
+  });
+  return new Set(
+    Object.values(facts).flatMap((f) =>
+      f.restricted === true ? [f.name] : [],
+    ),
+  );
 }
 
 export function createConnectionGrantsCleanupHook(
@@ -246,12 +278,7 @@ export async function convertGitHubChildConnections(opts: {
 
 export async function listManagedConnectionOwners(db: Db): Promise<string[]> {
   const repo = createConnectionsRepository(db);
-  const owners = await Promise.all(
-    [CURVE_BENDER_DEPLOYMENT_TEMPLATE_ID, ...REMOVED_PROVIDER_TEMPLATE_IDS].map(
-      (templateId) => repo.listOwnersOfTemplate(templateId),
-    ),
-  );
-  return [...new Set(owners.flat())];
+  return repo.listOwnersOfTemplate(CURVE_BENDER_DEPLOYMENT_TEMPLATE_ID);
 }
 
 export function listConnectionTemplateIds(db: Db): () => Promise<string[]> {
@@ -347,10 +374,110 @@ export function createProviderEgressScopes(db: Db): {
   };
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: answers the egress gate which grant limits the tool calls of a request of an Agent to a host, and the rule of each tool. Any MCP Connection with a Secret can limit its own MCP host, so it reads the Agent's granted Connections with each grant's tool access once for each request, with no cache, and the owner's change holds from the next request. For an Agent with Sentry on every grant limits, since the company security policy's rules may decide any of its calls. The one read answers every host the check looks up, and whether the Agent holds a limiting grant on any host, for a request whose real host the gateway did not say.
+const bareHost = (host: string): string =>
+  canonicalEgressHost(host).replace(/\.$/, "");
+
+/* UNIT_BOUNDARY_DESCRIPTION: answers the egress gate where the platform Connection points, and whether a Connection a request names is one: the one way a Restricted Agent's machine reaches the platform. */
+export function createPlatformConnectionCheck(
+  db: Db,
+  apiserverUrl: string | undefined,
+): {
+  apiHost: string | null;
+  isPlatformConnection(connectionId: string): Promise<boolean>;
+} {
+  const repo = createConnectionsRepository(db);
+  return {
+    apiHost:
+      apiserverUrl === undefined
+        ? null
+        : (damTargetOf(apiserverUrl)?.host ?? null),
+    isPlatformConnection: async (connectionId) => {
+      const connection = await repo.getById(connectionId);
+      return connection !== null && isDamConnection(connection.templateId);
+    },
+  };
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: answers the egress gate which provider Connection serving In-house Models a Restricted Agent's request goes to, and whether the models it names are in-house there. The gateway's address step names the agent's grant when the request carries its address; otherwise the request's host picks it, from the hosts each of the owner's such Connections reaches, granted or not, read from the Connection itself. So a request that another Connection adds a key to is still checked. The verdict comes from the same listing the model pickers read.
+export function createRestrictedModelConnections(
+  db: Db,
+  catalog: Pick<ProviderModelCatalog, "inHouse">,
+): {
+  providerConnection(
+    agentId: string,
+    request: { connectionId: string | null; host: string; ownerSub: string },
+  ): Promise<{
+    name: string;
+    inHouse(models: readonly string[]): Promise<InHouseVerdict>;
+  } | null>;
+} {
+  const repo = createConnectionsRepository(db);
+  const hostsOf = (connection: Connection): string[] =>
+    connection.contributions.flatMap((c) =>
+      c.kind === "egress-allow" ||
+      c.kind === "egress-inject" ||
+      c.kind === "egress-sign"
+        ? [bareHost(c.host)]
+        : [],
+    );
+  return {
+    async providerConnection(agentId, request) {
+      const servedBy = (c: Connection) => inHouseModels.servedBy(c.templateId);
+      const addressed =
+        request.connectionId !== null
+          ? (await repo.listConnectionsForAgent(agentId)).find(
+              (c) => c.id === request.connectionId && servedBy(c),
+            )
+          : undefined;
+      const host = bareHost(request.host);
+      const connection =
+        addressed ??
+        (await repo.listByOwner(request.ownerSub)).find(
+          (c) => servedBy(c) && hostsOf(c).includes(host),
+        );
+      if (!connection) return null;
+      return {
+        name: displayNameForTemplate(connection.templateId) ?? connection.name,
+        inHouse: (models) => catalog.inHouse(connection, models),
+      };
+    },
+  };
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: answers the egress gate which hosts the Connections of a Restricted Agent open, from the Connections the Agent holds now and the operator's list. A Connection the Agent no longer holds opens nothing.
+export function createRestrictedConnectionHosts(
+  db: Db,
+  entries: readonly RestrictedConnectionEntry[],
+  insideHosts: readonly string[],
+): {
+  forAgent(
+    agentId: string,
+  ): Promise<(connectionId: string, host: string) => boolean>;
+} {
+  const repo = createConnectionsRepository(db);
+  return {
+    async forAgent(agentId) {
+      const verdicts = new Map(
+        (await repo.listConnectionsForAgent(agentId)).map((c) => [
+          c.id,
+          restrictedConnectionVerdict(c, entries, insideHosts),
+        ]),
+      );
+      return (connectionId, host) => {
+        const verdict = verdicts.get(connectionId);
+        return (
+          verdict !== undefined && restrictedConnectionOpens(verdict, host)
+        );
+      };
+    },
+  };
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: answers the egress gate which grant limits the tool calls of a request of an Agent to a host, and the rule of each tool. Any MCP Connection with a Secret can limit its own MCP host, so it reads the Agent's granted Connections with each grant's tool access once for each request, with no cache, and the owner's change holds from the next request. For an Agent with Sentry on every grant limits, since the company security policy's rules may decide any of its calls. On a Restricted Agent every MCP server counts, with or without a Secret, and every write asks. The one read answers every host the check looks up, and whether the Agent holds a limiting grant on any host, for a request whose real host the gateway did not say.
 export function createToolAccessConnections(
   db: Db,
   templates: Pick<ConnectionTemplateRegistry, "get">,
+  isRestricted: (agentId: string) => Promise<boolean>,
   sentryOn: (agentId: string) => Promise<boolean> = async () => false,
 ): {
   forAgent(agentId: string): Promise<{
@@ -360,20 +487,27 @@ export function createToolAccessConnections(
     }): ToolAccessLimit | null;
     held(): LimitingConnection | null;
     granted(connectionId: string): boolean;
+    readonly restricted: boolean;
   }>;
 } {
   const repo = createConnectionsRepository(db);
   const templateOf = (templateId: string) => templates.get(templateId);
   return {
     async forAgent(agentId) {
-      const [granted, everyGrant] = await Promise.all([
+      const [granted, restricted, everyGrant] = await Promise.all([
         repo.listGrantedConnections(agentId),
+        isRestricted(agentId),
         sentryOn(agentId),
       ]);
       return {
+        restricted,
         limiting: (request) =>
-          toolAccessFor(granted, templateOf, request, { everyGrant }),
-        held: () => heldToolAccess(granted, templateOf, { everyGrant }),
+          toolAccessFor(granted, templateOf, request, {
+            everyGrant,
+            restricted,
+          }),
+        held: () =>
+          heldToolAccess(granted, templateOf, { everyGrant, restricted }),
         granted: (connectionId) =>
           granted.some((grant) => grant.connection.id === connectionId),
       };
@@ -411,9 +545,11 @@ function notifyingToolAccessChanges(
     ...repo,
     setToolMode: after(repo.setToolMode),
     setGrantToolAccess: after(repo.setGrantToolAccess),
+    setGrantChannels: after(repo.setGrantChannels),
     writeDescriptionToolRules: after(repo.writeDescriptionToolRules),
     resetToolAnswer: after(repo.resetToolAnswer),
     grant: after(repo.grant),
+    grantSet: after(repo.grantSet),
     revoke: after(repo.revoke),
     revokeAllForAgent: after(repo.revokeAllForAgent),
     delete: after(repo.delete),
@@ -526,6 +662,8 @@ export function composeToolDescriptionBackfill(opts: {
 
 export function composeConnectionsForOwner(opts: {
   ownerId: string;
+  /* UNIT_BOUNDARY_DESCRIPTION: whether the caller is a person signed in. Only they give any Agent a Slack Connection, so no key gives the Slack Account again without the channel limit its owner set. */
+  signedIn: boolean;
   db: Db;
   templates: ReturnType<typeof createConnectionTemplateRegistry>;
   oauthEngine: OAuthEngine;
@@ -535,10 +673,12 @@ export function composeConnectionsForOwner(opts: {
   secretStore: SecretStore;
   runtimeMutator: RuntimeMutator;
   agentsRepo: AgentsRepository;
+  /* UNIT_BOUNDARY_DESCRIPTION: the Connections the install's operator allows for Restricted Agents. */
+  restrictedConnections: readonly RestrictedConnectionEntry[];
+  insideHosts: readonly string[];
   connectionRulesSync: ConnectionRulesSync;
   oauthCallbackUrl: string;
   brandName: string;
-  maxSharedKbConnections?: number;
   damKey: DamKeyPort;
   mcpToolLister: McpToolLister;
   curveBenderDeploymentKey: string | null;
@@ -548,9 +688,9 @@ export function composeConnectionsForOwner(opts: {
     connectionId: string;
     harness: string;
   } | null>;
-  mirroredChildren?: (agentId: string) => Promise<string[]>;
-  connectionChildren?: (agentId: string) => Promise<string[]>;
   parentOf: (agentId: string) => Promise<string | null>;
+  /* UNIT_BOUNDARY_DESCRIPTION: who grants in this request, and what holds a grant to what its granting principal holds. */
+  grantCheck: GrantCheck;
   toolAccessChanged: () => void;
   resolveUserEmail?: (sub: string) => Promise<string | null>;
 }): ConnectionsService & ManagedProviderConnections & DescriptionToolRules {
@@ -560,6 +700,7 @@ export function composeConnectionsForOwner(opts: {
   );
   const derivedKeys = listDerivedKeys(opts.db);
   const connectionLock = createXactLock(opts.db);
+  const editors = createAgentEditorsRepository(opts.db);
 
   const port: FanOutPort = {
     async setConnectionGrants(agentId, connectionIds): Promise<void> {
@@ -596,13 +737,9 @@ export function composeConnectionsForOwner(opts: {
 
   return createConnectionsService({
     ownerId: opts.ownerId,
-    ...(opts.mirroredChildren
-      ? { mirroredChildren: opts.mirroredChildren }
-      : {}),
-    ...(opts.connectionChildren
-      ? { connectionChildren: opts.connectionChildren }
-      : {}),
+    signedIn: opts.signedIn,
     parentOf: opts.parentOf,
+    grantCheck: opts.grantCheck,
     templates: opts.templates,
     repo,
     secretStore: opts.secretStore,
@@ -621,16 +758,19 @@ export function composeConnectionsForOwner(opts: {
     ...(opts.resolveUserEmail
       ? { resolveUserEmail: opts.resolveUserEmail }
       : {}),
+    slackChannelLister: createSlackChannelLister(),
     connectionLock,
     isOwnedAgent: (agentId) => opts.agentsRepo.isOwnedBy(agentId, opts.ownerId),
-    resolveKbShare: createKbShareResolver(opts.db),
+    isRestrictedAgent: async (agentId) =>
+      (await opts.agentsRepo.get(agentId))?.restricted === true,
+    restrictedConnections: opts.restrictedConnections,
+    insideHosts: opts.insideHosts,
+    agentHasEditors: async (agentId) =>
+      (await editors.list(agentId)).length > 0,
     curveBenderDeploymentKey: opts.curveBenderDeploymentKey,
     harnesses: opts.harnesses,
     providerModelCatalog: opts.providerModelCatalog,
     newAgentProvider: opts.newAgentProvider,
-    ...(opts.maxSharedKbConnections !== undefined
-      ? { maxSharedKbConnections: opts.maxSharedKbConnections }
-      : {}),
   });
 }
 
@@ -681,6 +821,29 @@ export function composeAgentSecretRequests(opts: {
   });
 }
 
+/* UNIT_BOUNDARY_DESCRIPTION: the Secret Requests made for the owner's Agents through the API, each for the one Agent the call names, after the enforcement point decided the call on that Agent. Each request is narrowed as an Agent's own is, and nothing here returns a secret. */
+export function composeAgentSecretRequestsForOwner(opts: {
+  ownerId: string;
+  db: Db;
+  uiBaseUrl: string;
+  stores: SecretRequestStores;
+  templates: ReturnType<typeof createConnectionTemplateRegistry>;
+}): AgentSecretRequestsService {
+  const forAgent = (agentId: string) =>
+    composeAgentSecretRequests({ ...opts, agentId });
+  return {
+    options: (agentId) => forAgent(agentId).options(),
+    request: (agentId, input) =>
+      "connectionId" in input
+        ? forAgent(agentId).request({
+            action: "update",
+            connectionId: input.connectionId,
+          })
+        : forAgent(agentId).requestNew(input),
+    status: (agentId, requestId) => forAgent(agentId).status(requestId),
+  };
+}
+
 /* UNIT_BOUNDARY_DESCRIPTION: the platform Connection's key port for one owner: the owner's own key it is minted with, and the keys it issues for that owner's Agents as the derived credentials of their scoped grants, each named after its Agent. Both are the owner's API keys, so the owner sees and can revoke them. */
 export function damKeyPortOf(
   apiKeys: {
@@ -707,6 +870,15 @@ export function damKeyPortOf(
           name: `${damKeyName(brandName)} · ${agentId}`,
         });
         return issued.ok ? issued.value : null;
+      },
+      issueForNewAgent: (agentId) =>
+        apiKeys.agentKeys.issueForNewAgent({
+          ownerSub,
+          agentId,
+          name: `${damKeyName(brandName)} · ${agentId}`,
+        }),
+      grantSwitches: async (id, switches) => {
+        await apiKeys.agentKeys.grantSwitches({ ownerSub, id, switches });
       },
     },
   );

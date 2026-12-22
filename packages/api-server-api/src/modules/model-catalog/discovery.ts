@@ -102,6 +102,7 @@ export interface DiscoveredModel {
   name: string;
   info?: DiscoveredModelInfo;
   priceConflict?: boolean;
+  vllmUpstream?: boolean;
 }
 
 export type ModelDiscoveryOutcome =
@@ -145,6 +146,23 @@ function liteLlmModelName(
     return null;
   const name = entry.model_name;
   return typeof name === "string" && name.length > 0 ? name : null;
+}
+
+/**
+ * UNIT_BOUNDARY_DESCRIPTION: whether a LiteLLM deployment names a vLLM
+ * server as its upstream, which is what makes a model in-house: its
+ * `litellm_params.model` carries the `hosted_vllm/` prefix, or its
+ * `model_info.litellm_provider` is `hosted_vllm`. The served host is not
+ * read, because the proxy's operators move models between hosts.
+ */
+function liteLlmVllmUpstream(entry: Record<string, unknown>): boolean {
+  const params = entry.litellm_params as Record<string, unknown> | null;
+  const info = entry.model_info as Record<string, unknown> | null;
+  const model = params?.model;
+  return (
+    (typeof model === "string" && model.startsWith("hosted_vllm/")) ||
+    info?.litellm_provider === "hosted_vllm"
+  );
 }
 
 function activeInferenceProfileId(
@@ -230,12 +248,14 @@ const listReaders: Record<
     listKey: string;
     id: (entry: Record<string, unknown>, allModes: boolean) => string | null;
     info?: (entry: Record<string, unknown>) => DiscoveredModelInfo | undefined;
+    vllmUpstream?: (entry: Record<string, unknown>) => boolean;
   }
 > = {
   "litellm-model-info": {
     listKey: "data",
     id: liteLlmModelName,
     info: liteLlmModelInfo,
+    vllmUpstream: liteLlmVllmUpstream,
   },
   "openai-models": {
     listKey: "data",
@@ -265,9 +285,11 @@ function modelIdOf(
   return id && (allModes || !/embed/i.test(id)) ? id : null;
 }
 
+class InvalidDiscoveryJson extends Error {}
+
 export function createModelDiscovery(deps: {
   log: (msg: string) => void;
-  fetchImpl?: typeof globalThis.fetch;
+  fetchImpl?: (url: string | URL, init?: RequestInit) => Promise<Response>;
 }): ModelDiscovery {
   const doFetch = deps.fetchImpl ?? globalThis.fetch;
 
@@ -286,17 +308,31 @@ export function createModelDiscovery(deps: {
           signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
         });
         if (!res.ok) {
-          deps.log(`[harness-config] model discovery ${url} → ${res.status}`);
+          deps.log(
+            `[harness-config] model discovery ${via} → HTTP ${res.status}`,
+          );
           return { refused: res.status };
         }
-        const body = (await res.json()) as Record<string, unknown>;
+        const parsed = await res.json().catch(() => null);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new InvalidDiscoveryJson();
+        }
+        const body = parsed as Record<string, unknown>;
         const raw = body[listReaders[shape].listKey];
         const data = Array.isArray(raw) ? raw : null;
         if (!data) return { status: "unavailable" };
         const byId = new Map<string, DiscoveredModel>();
+        const vllmById = new Map<string, boolean>();
+        const readVllm = listReaders[shape].vllmUpstream;
         for (const m of data) {
           const id = modelIdOf(m, shape, spec.allModes ?? false);
           if (!id) continue;
+          if (readVllm)
+            vllmById.set(
+              id,
+              (vllmById.get(id) ?? true) &&
+                readVllm(m as Record<string, unknown>),
+            );
           const info = listReaders[shape].info?.(m as Record<string, unknown>);
           const kept = byId.get(id);
           if (kept) {
@@ -310,12 +346,13 @@ export function createModelDiscovery(deps: {
             ...(kept && { priceConflict: true }),
           });
         }
+        for (const [id, vllm] of vllmById) byId.get(id)!.vllmUpstream = vllm;
         const entries = [...byId.values()].sort((a, b) =>
           a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
         );
         if (entries.length === 0) {
           deps.log(
-            `[harness-config] model discovery ${url} → empty model list`,
+            `[harness-config] model discovery ${via} → empty model list`,
           );
           return { status: "unavailable" };
         }
@@ -326,8 +363,14 @@ export function createModelDiscovery(deps: {
           via,
         };
       } catch (err) {
+        const reason =
+          err instanceof Error && err.name === "TimeoutError"
+            ? "timed out"
+            : err instanceof InvalidDiscoveryJson
+              ? "invalid JSON"
+              : "request failed";
         deps.log(
-          `[harness-config] model discovery failed for ${url}: ${(err as Error).message}${last ? "" : " — retrying"}`,
+          `[harness-config] model discovery failed for ${via}: ${reason}${last ? "" : " — retrying"}`,
         );
         if (last) return { status: "unavailable" };
       }

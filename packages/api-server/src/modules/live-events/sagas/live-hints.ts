@@ -38,13 +38,6 @@ export function hintFor(event: DomainEvent): {
       };
     case EventType.ApprovalRequested:
     case EventType.ApprovalResolved:
-      return {
-        ownerSub: event.ownerSub,
-        hint: {
-          topic: "approvals",
-          agentId: event.forAgentId ?? event.agentId,
-        },
-      };
     case EventType.ApprovalRouteRaised:
     case EventType.ApprovalWaitChanged:
       return {
@@ -97,12 +90,6 @@ export function hintFor(event: DomainEvent): {
       };
     case EventType.ArtifactFolderChanged:
       return { ownerSub: event.ownerSub, hint: { topic: "artifacts" } };
-    case EventType.KbSharePublished:
-    case EventType.KbSharePublishFailed:
-      return {
-        ownerSub: event.ownerSub,
-        hint: { topic: "kbShares", agentId: event.agentId },
-      };
     case EventType.AvatarUnlocked:
     case EventType.GettingStartedReset:
       return { ownerSub: event.ownerSub, hint: { topic: "gettingStarted" } };
@@ -115,7 +102,6 @@ export function hintFor(event: DomainEvent): {
       };
     case EventType.UserAuthenticated:
     case EventType.AgentRestarted:
-    case EventType.AgentWoken:
     case EventType.ChannelTurnRelayed:
     case EventType.ChannelMessageSent:
     case EventType.ConnectionCreated:
@@ -136,7 +122,6 @@ export function hintFor(event: DomainEvent): {
     case EventType.SkillSetDeleted:
     case EventType.SkillSourceChanged:
     case EventType.StarterKitApplied:
-    case EventType.InvocationSpawned:
     case EventType.FeatureFlagChanged:
     case EventType.ApiKeyChanged:
     case EventType.EntryPointChosen:
@@ -150,8 +135,6 @@ export function hintFor(event: DomainEvent): {
     case EventType.ProviderStatusEvaluated:
     case EventType.CostReviewStarted:
     case EventType.CostReviewDismissed:
-    case EventType.OwnerQuestionAsked:
-    case EventType.OwnerQuestionClosed:
       return null;
     default: {
       const unhandled: never = event;

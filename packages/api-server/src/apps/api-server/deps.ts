@@ -1,4 +1,8 @@
-import type { ChildInheritance, CompanyRulesReader } from "api-server-api";
+import type { FeaturedKitAddress } from "api-server-api";
+import type { RestrictedEgress } from "../../modules/egress-rules/compose.js";
+import type { RestrictedConnectionEntry } from "../../modules/connections/domain/restricted-connections.js";
+import type { SessionMessages } from "../../modules/runtime-delivery/index.js";
+import type { CompanyRulesReader } from "api-server-api";
 import type { CompanyPolicyForOperator } from "../../modules/company-policy/index.js";
 import type { AgentPolicyForUser } from "../../modules/agent-policy/index.js";
 import type { ActingFor } from "../../modules/tool-policy/domain/acting-for.js";
@@ -33,16 +37,15 @@ import type {
   AgentCleanupHook,
   AgentsRepository,
   ContributionsProgressPort,
-  OnboardingChecklistReader,
   PresetSeeder,
 } from "../../modules/agents/index.js";
 import type { K8sClient } from "../../modules/agents/infrastructure/k8s.js";
+import type { OnboardingChecklistRepository } from "../../modules/starter-kits/index.js";
 import type { AgentStateCache } from "../../modules/agents/infrastructure/agent-state-cache.js";
 import type { KeycloakUserDirectory } from "../../modules/agents/infrastructure/keycloak-user-directory.js";
 import type { PublicAgentPageService } from "../../modules/agents/index.js";
 import type { composeApiKeysModule } from "../../modules/api-keys/index.js";
 import type { ArtifactService } from "../../modules/artifacts/services/artifact-service.js";
-import type { DelegationFramesPort } from "../../modules/invocations/index.js";
 import type { ArtifactLibraryFor } from "../../modules/artifact-library/index.js";
 import type {
   ApprovalsRelayService,
@@ -68,9 +71,10 @@ import type {
 import type { SchedulesBoot } from "../../modules/schedules/index.js";
 import type { SecretStore } from "../../modules/secret-store/index.js";
 import type { SkillSourceSeed } from "../../modules/skills/index.js";
-import type { MetricsReader } from "../../modules/metrics/index.js";
-import type { TelemetryReader } from "../../modules/telemetry/index.js";
-import type { SessionDirectory } from "../../modules/session-directory/index.js";
+import type {
+  MetricsReader,
+  TelemetryReader,
+} from "../../modules/telemetry/index.js";
 import type { TemplatesRepository } from "../../modules/templates/infrastructure/templates-repository.js";
 import type {
   KitUpstream,
@@ -118,7 +122,6 @@ export interface ApiServerDeps {
     | { kind: "unreachable" }
     | { kind: "none" }
   >;
-  slackInstallCallbackUrl: string;
   telegramBindFlows?: TelegramBindFlowStore;
   slackBindFlows: SlackBindFlowStore;
   seedSources: SkillSourceSeed[];
@@ -146,36 +149,34 @@ export interface ApiServerDeps {
   approvalsRelay: ApprovalsRelayService;
   wrapperFrameSender: WrapperFrameSender;
   presetSeeder: PresetSeeder;
-  childEgressSeeder?: {
-    seed(agentId: string, inheritance: ChildInheritance): Promise<void>;
-  };
   // UNIT_BOUNDARY_DESCRIPTION: what follows the platform's Environments egress rule: the Agent's key.
   platformAccess: AgentAccess;
   trustedHosts: readonly string[];
+  insideHosts: readonly string[];
+  // UNIT_BOUNDARY_DESCRIPTION: what says an Agent is a Restricted Agent, for the rule a proposal is checked against and for its refusal.
+  restrictedEgress: RestrictedEgress;
+  // UNIT_BOUNDARY_DESCRIPTION: the Connections the install's operator allows for Restricted Agents.
+  restrictedConnections: readonly RestrictedConnectionEntry[];
   agentCleanupHooks: readonly AgentCleanupHook[];
   environmentsFor: (owner: string) => EnvironmentsServiceImpl;
   secretStore: SecretStore;
   runtimeMutator: RuntimeMutator;
   outboxRepo: OutboxRepo;
   contributionsProgress: ContributionsProgressPort;
-  onboardingChecklists: OnboardingChecklistReader;
+  onboardingChecklists: OnboardingChecklistRepository;
   getAgentCapabilities: (agentId: string) => Promise<unknown>;
   schedulesBoot: SchedulesBoot;
   mountTelemetryRoutes: (app: Hono<{ Variables: ApiVariables }>) => void;
   mountUsageRoutes: (app: Hono<{ Variables: ApiVariables }>) => void;
-  mountCaseStudiesRoutes: (app: Hono<{ Variables: ApiVariables }>) => void;
   listRegisteredAgentIds: (rawSub: string) => Promise<string[]>;
   /* UNIT_BOUNDARY_DESCRIPTION: `agents` keeps its owner pseudonymised, so a
    * module that joins it by owner hashes the caller's subject the same way. */
   subPseudonymizer: SubPseudonymizer;
-  metricsReader: MetricsReader | null;
-  telemetryReader: TelemetryReader | null;
-  sessionDirectory: SessionDirectory;
+  telemetryReader: (TelemetryReader & MetricsReader) | null;
   terms: TermsService;
   isTermsAccepted: IsAcceptedPort;
   e2e: E2eService;
   artifacts: ArtifactService;
-  delegationFrames: DelegationFramesPort;
   liveEvents: LiveEventsService;
   userDirectory: Pick<
     KeycloakUserDirectory,
@@ -194,12 +195,12 @@ export interface ApiServerDeps {
   starterKitsRepo: StarterKitsRepository;
   kitUpstream: KitUpstream;
   linkedKits: LinkedKits;
+  featuredKits: readonly FeaturedKitAddress[];
   apiKeysModule: ReturnType<typeof composeApiKeysModule>;
   satellitesBoot: SatellitesComposition;
   auth: ReturnType<typeof createAuth>;
   jwksWarmup: ReturnType<typeof startJwksWarmup>;
   surfaceAttribution: SurfaceAttribution;
-  slackOauthCallbackUrl: string;
   addresses: AddressSets;
   shareHostGate: MiddlewareHandler;
   environmentGate: EnvironmentGate;
@@ -211,4 +212,5 @@ export interface ApiServerDeps {
   sessionPresence: SessionPresence;
   wakeAgent: (agentId: string) => Promise<void>;
   artifactLibraryFor: ArtifactLibraryFor;
+  sessionMessages: SessionMessages;
 }

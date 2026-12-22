@@ -5,17 +5,20 @@ import {
   VIEWER_ALLOWLIST_MAX,
   ARTIFACT_ICON_RULE,
   isArtifactIcon,
+  pageConversationKey,
 } from "api-server-api";
 import { artifactApiCallerEmail } from "agent-runtime-api";
 import { TRPCError } from "@trpc/server";
 import type {
   ArtifactCallAgentApiResult,
   ArtifactContent,
-  ArtifactCreateInput,
+  ArtifactPreview,
   ArtifactFolder,
   ArtifactKind,
   ArtifactLibraryService,
+  ArtifactListConversationsResult,
   ArtifactListFilter,
+  ArtifactOpenConversationResult,
   ArtifactPromptChoiceInput,
   ArtifactSendPromptResult,
   ArtifactSharingInput,
@@ -26,11 +29,16 @@ import type {
   ArtifactWriteAttribution,
   FolderUpdateInput,
   LibraryArtifact,
+  PageConversationName,
+  PageConversationStart,
+  Principal,
   SessionChoiceReferences,
   SessionChoiceSlots,
   SessionPair,
 } from "api-server-api";
 
+import { formatError } from "../../../core/format-error.js";
+import { getLogger } from "../../../core/logger.js";
 import {
   securityLog,
   type SecuritySurface,
@@ -57,6 +65,15 @@ import {
   viewerSessionKey,
 } from "../domain/viewer-bridge.js";
 import {
+  findPageConversation,
+  pageConversationAccess,
+  pageConversationsOf,
+  pageConversationStart,
+  pageConversationTitle,
+  type ListedSession,
+  type PageConversationAccess,
+} from "../domain/page-conversation.js";
+import {
   isOwnStagingKey,
   stagingKey,
   versionKey,
@@ -69,9 +86,21 @@ import type {
   SharingPatch,
 } from "../infrastructure/artifact-library-repository.js";
 import type { AgentApiClient } from "../infrastructure/agent-api-client.js";
+import type { PageConversationAgent } from "../infrastructure/page-conversation-agent.js";
 import type { ArtifactPromptChoices } from "../infrastructure/artifact-prompt-profile.js";
-import { renderTextKindInner } from "../viewer/renderer.js";
+import { renderSealedShell, renderTextKindInner } from "../viewer/renderer.js";
+import type { PageAgentState } from "../domain/page-data.js";
+import { pieceContentType } from "../domain/page-data.js";
+import {
+  checkInteractivePage,
+  pageCheckMessage,
+  type PageScriptFacts,
+} from "../domain/page-check.js";
 import type { ViewerPromptDelivery } from "./share-bridge-service.js";
+import type {
+  PageDataService,
+  PageDataWriteInput,
+} from "./page-data-service.js";
 import { emit, EventType } from "../../../events.js";
 
 const LIST_LIMIT = 500;
@@ -85,15 +114,6 @@ function storedIcon(raw: string): string {
 
 export type ArtifactSurface = "ui" | "cli" | "mcp" | "system" | "other";
 
-export interface ArtifactAgentDownloadTicket {
-  url: string;
-  fileName: string;
-  contentType: string;
-  sizeBytes: number;
-  version: number;
-  expiresSeconds: number;
-}
-
 interface ContentRef {
   storageRef: string;
   fileName: string;
@@ -103,35 +123,20 @@ interface ContentRef {
 }
 
 export interface ArtifactLibraryServiceImpl extends ArtifactLibraryService {
-  create(
-    input: ArtifactCreateInput,
-    attribution?: {
-      author: ArtifactVersionAuthor;
-      agentId?: string;
-    },
-  ): Promise<LibraryArtifact>;
   resolveContentRef(id: string, version?: number): Promise<ContentRef | null>;
-  createAgentDownloadUrl(
-    id: string,
-    version?: number,
-  ): Promise<ArtifactAgentDownloadTicket>;
-  recordTouch(input: {
-    agentId: string;
-    sessionId: string;
-    artifactId: string;
-    version: number;
-  }): Promise<boolean>;
 }
 
 export type ArtifactScope =
-  | { kind: "library" }
+  | { kind: "library"; withheld?: readonly string[] }
   | { kind: "agent"; agentId: string }
   | { kind: "agents"; agentIds: readonly string[] };
 
-/* UNIT_BOUNDARY_DESCRIPTION: the part of the owner's library a caller bound to some Agents reads: that one Agent's artifacts, or those of the Agents it is bound to; a caller bound to every Agent reads the whole library. */
+/* UNIT_BOUNDARY_DESCRIPTION: the part of the owner's library a caller bound to some Agents reads: that one Agent's artifacts, or those of the Agents it is bound to; a caller bound to every Agent reads the whole library, but for the artifacts of the Restricted Agents a user's key is withheld from. */
 export function artifactScopeOf(
   agentIds: readonly string[] | "*",
+  withheld?: readonly string[],
 ): ArtifactScope | undefined {
+  if (withheld !== undefined) return { kind: "library", withheld };
   if (agentIds === "*") return undefined;
   return agentIds.length === 1
     ? { kind: "agent", agentId: agentIds[0]! }
@@ -149,13 +154,28 @@ export interface ArtifactLibraryDeps {
   ensureReady: (agentId: string) => Promise<void>;
   agentApi: AgentApiClient;
   prompts: ViewerPromptDelivery;
+  pageData: PageDataService;
+  scanPage: (html: string) => PageScriptFacts;
+  agentState?: (agentId: string) => Promise<PageAgentState>;
   promptChoices?: ArtifactPromptChoices;
+  /* UNIT_BOUNDARY_DESCRIPTION: whether an Agent carries the restricted mark. A key never makes a Restricted Agent's artifact public: only a person signed in lets it leave the Agent. */
+  isRestrictedAgent: (agentId: string) => Promise<boolean>;
+  /* UNIT_BOUNDARY_DESCRIPTION: whether an owner's artifacts are shown as sealed pages, read for the artifact's owner and never for the caller. */
+  sealed: (ownerSub: string) => Promise<boolean>;
+  conversations: PageConversationAgent;
+  /* UNIT_BOUNDARY_DESCRIPTION: whether an Agent's runtime reported holding this Session in its session directory; a version is tied only to a Session its own Agent holds, never to one a caller merely names. */
+  sessionHeld?: (agentId: string, sessionId: string) => Promise<boolean>;
   validateChoice?: (
     agentId: string,
     pair: SessionPair | null,
     references: SessionChoiceReferences,
   ) => Promise<void>;
 }
+
+type ConversationCaller = {
+  agentIds: readonly string[] | "*";
+  actor: Principal;
+};
 
 type AgentApiAccess =
   | { allowed: true; agentId: string }
@@ -165,7 +185,6 @@ type AgentApiAccess =
         | "missing"
         | "not-html"
         | "not-interactive"
-        | "public"
         | "not-agent-published"
         | "agent-not-bound";
     };
@@ -187,7 +206,6 @@ function agentApiAccess(
   if (!row) return { allowed: false, denial: "missing" };
   if (row.kind !== "html") return { allowed: false, denial: "not-html" };
   if (!row.interactive) return { allowed: false, denial: "not-interactive" };
-  if (row.visibility === "public") return { allowed: false, denial: "public" };
   if (row.agentId === null)
     return { allowed: false, denial: "not-agent-published" };
   if (agentIds !== "*" && !agentIds.includes(row.agentId))
@@ -289,7 +307,11 @@ export function createArtifactLibraryService(
 
   function inScope(row: ArtifactRow): boolean {
     return match(scope)
-      .with({ kind: "library" }, () => true)
+      .with(
+        { kind: "library" },
+        ({ withheld }) =>
+          row.agentId === null || !withheld?.includes(row.agentId),
+      )
       .with({ kind: "agent" }, ({ agentId }) => row.agentId === agentId)
       .with(
         { kind: "agents" },
@@ -299,7 +321,7 @@ export function createArtifactLibraryService(
       .exhaustive();
   }
 
-  /* UNIT_BOUNDARY_DESCRIPTION: a page whose prompts open Sessions, the ones a model pick applies to: the caller's own interactive HTML that an Agent published, never public, within an API key's agent binding. */
+  /* UNIT_BOUNDARY_DESCRIPTION: a page whose prompts open Sessions, the ones a model pick applies to: the caller's own interactive HTML that an Agent published, within an API key's agent binding. */
   async function promptPage(
     id: string,
     agentIds: readonly string[] | "*",
@@ -327,17 +349,60 @@ export function createArtifactLibraryService(
     return deps.promptChoices;
   }
 
+  async function shownAs(
+    row: ArtifactRow,
+    render: (sealed: boolean) => string,
+  ): Promise<ArtifactPreview> {
+    const sealed = await deps.sealed(row.owner);
+    const page = render(sealed);
+    return { html: sealed ? renderSealedShell(page) : page, sealed };
+  }
+
   async function findArtifact(id: string): Promise<ArtifactRow | null> {
     const row = await repo.getArtifact(id, owner);
     return row && inScope(row) ? row : null;
   }
 
+  /* UNIT_BOUNDARY_DESCRIPTION: ties a published version to the Session that published it, only when the artifact belongs to an Agent whose runtime reported holding that Session; otherwise the version stays unattributed. The version is already stored, so a failure here is logged and never undoes the publish. */
+  async function attributeToSession(
+    row: { id: string; version: number; agentId: string | null },
+    sessionId: string | undefined,
+  ): Promise<void> {
+    if (sessionId === undefined || row.agentId === null || !deps.sessionHeld)
+      return;
+    try {
+      if (!(await deps.sessionHeld(row.agentId, sessionId))) return;
+      await repo.attributeVersion({
+        artifactId: row.id,
+        version: row.version,
+        owner,
+        sessionId,
+      });
+    } catch (error) {
+      getLogger().warn(
+        {
+          artifactId: row.id,
+          version: row.version,
+          error: formatError(error),
+        },
+        "artifact_library.session_attribution_failed",
+      );
+    }
+  }
+
   function inAgentScope(agentId: string): boolean {
     return match(scope)
-      .with({ kind: "library" }, () => true)
+      .with({ kind: "library" }, ({ withheld }) => !withheld?.includes(agentId))
       .with({ kind: "agent" }, (s) => s.agentId === agentId)
       .with({ kind: "agents" }, (s) => s.agentIds.includes(agentId))
       .exhaustive();
+  }
+
+  /* UNIT_BOUNDARY_DESCRIPTION: who a security record names when its caller is not passed: the Agent a library is scoped to, else the owner. */
+  function scopeActor(): { id: string; kind: "agent" | "user" } {
+    return scope.kind === "agent"
+      ? { id: scope.agentId, kind: "agent" }
+      : { id: owner, kind: "user" };
   }
 
   /* UNIT_BOUNDARY_DESCRIPTION: the Agent whose folders a scoped caller reads and changes. Folders hold the artifacts of one Agent or of the owner, so a caller scoped to several Agents has no one folder set, and is refused. */
@@ -452,6 +517,26 @@ export function createArtifactLibraryService(
       .exhaustive();
   }
 
+  /* UNIT_BOUNDARY_DESCRIPTION: a Restricted Agent's artifact is made public only from the web app or the signed-in CLI, the two surfaces a person signed in uses; every other surface, a key's and the Agent's own tools included, is refused. */
+  async function refusePublicByKey(
+    agentId: string | null | undefined,
+    visibility: ArtifactVisibility | undefined,
+  ): Promise<void> {
+    if (
+      visibility !== "public" ||
+      surface === "ui" ||
+      surface === "cli" ||
+      !agentId ||
+      !(await deps.isRestrictedAgent(agentId))
+    )
+      return;
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message:
+        "This artifact belongs to a restricted agent: only a person signed in makes it public, in the app's Share dialog or with `dam artifact share` after `dam login`.",
+    });
+  }
+
   function viewerAllowlistFor(
     existing: readonly string[],
     change: ViewerAllowlistChange,
@@ -494,6 +579,186 @@ export function createArtifactLibraryService(
       sizeBytes: past.sizeBytes,
       version: past.version,
     };
+  }
+
+  async function pageAgent(row: ArtifactRow): Promise<PageAgentState> {
+    if (!row.interactive || row.kind !== "html") return "live";
+    if (row.agentId === null) return "deleted";
+    return deps.agentState ? deps.agentState(row.agentId) : "live";
+  }
+
+  /* UNIT_BOUNDARY_DESCRIPTION: whether the caller may open or list the conversations of a page. The library finds only the artifacts of the account the call runs in, and a page's chat is its owner's alone, so the person acting must be the page's owner too: an Agent Editor whose call runs in the owner's account, or an Agent's own key, is refused. Anyone but the owner, and a key bound to another Agent, gets the same `invalid-request` as a page that is not there, and learns nothing more. */
+  async function conversationAccess(
+    row: ArtifactRow | null,
+    version: number | undefined,
+    { agentIds, actor }: ConversationCaller,
+  ): Promise<
+    | { allowed: true; agentId: string; row: ArtifactRow }
+    | Extract<PageConversationAccess, { allowed: false }>
+  > {
+    if (
+      row === null ||
+      (agentIds !== "*" &&
+        row.agentId !== null &&
+        !agentIds.includes(row.agentId))
+    )
+      return { allowed: false, reason: "invalid-request" };
+    const decided = pageConversationAccess({
+      kind: row.kind,
+      interactive: row.interactive,
+      agentId: row.agentId,
+      latestVersion: version === undefined || version === row.version,
+      callerIsOwner: actor.kind === "user" && actor.id === row.owner,
+      pageAgent: await pageAgent(row),
+    });
+    return decided.allowed ? { ...decided, row } : decided;
+  }
+
+  /* UNIT_BOUNDARY_DESCRIPTION: an open or a list as the security log records it, after it is decided: allowed, or refused with the reason the page is told. It names the conversation, and never any message text. */
+  function logConversationCall(
+    call: "open" | "list",
+    artifactId: string,
+    row: ArtifactRow | null,
+    outcome: { ok: true } | { ok: false; reason: string },
+    actor: Principal,
+    conversation?: string,
+  ): void {
+    securityLog(outcome.ok ? "info" : "warn", `artifact.conversation_${call}`, {
+      category: "authz",
+      actor: actor.id,
+      actorKind: actor.kind,
+      surface: securitySurface(surface),
+      decision: outcome.ok ? "allow" : "deny",
+      target: artifactId,
+      ...(row?.agentId ? { agentId: row.agentId } : {}),
+      ...(outcome.ok ? {} : { reason: outcome.reason }),
+      ...(conversation === undefined ? {} : { detail: { conversation } }),
+    });
+  }
+
+  async function awakeSessions(
+    agentId: string,
+  ): Promise<ListedSession[] | null> {
+    try {
+      await deps.ensureReady(agentId);
+    } catch {
+      return null;
+    }
+    return deps.conversations.sessions(agentId);
+  }
+
+  /* UNIT_BOUNDARY_DESCRIPTION: how the browser starts a conversation that has no Session yet: on the page's own pick, else on the agent's channel pair, which the Session then follows. The channel pair is read only here, when no Session was found. */
+  async function conversationStart(
+    agentId: string,
+    key: string,
+    title: string,
+    pick: SessionPair | null,
+  ): Promise<PageConversationStart | null> {
+    const chosen = pick ?? (await deps.conversations.channelPair(agentId));
+    return pageConversationStart({
+      key,
+      title,
+      pair: chosen ? await deps.conversations.settled(agentId, chosen) : chosen,
+      followsChannel: pick === null,
+    });
+  }
+
+  /* UNIT_BOUNDARY_DESCRIPTION: a page's conversation as its owner opens it, refused in this order: the page and the caller, a spend limit, the page's profile, an Agent that does not wake or answer; a profile that cannot run refuses before the Agent wakes, as a page's prompt does. It never makes a Session. */
+  async function openedConversation(
+    row: ArtifactRow | null,
+    conversation: PageConversationName,
+    version: number | undefined,
+    caller: ConversationCaller,
+  ): Promise<ArtifactOpenConversationResult> {
+    const access = await conversationAccess(row, version, caller);
+    if (!access.allowed) return { ok: false, reason: access.reason };
+    const { agentId, row: page } = access;
+    if (await deps.conversations.spendHeld(agentId))
+      return { ok: false, reason: "spend-limit" };
+    const choice = await deps.conversations.pagePick(agentId, page.id);
+    if ("refused" in choice) {
+      getLogger().warn(
+        { agentId, artifactId: page.id, ...choice.refused },
+        "artifact.prompt.profile_refused",
+      );
+      return { ok: false, reason: "profile-unavailable" };
+    }
+    const sessions = await awakeSessions(agentId);
+    if (sessions === null) return { ok: false, reason: "agent-unreachable" };
+    const key = pageConversationKey(page.id, conversation, owner);
+    const found = findPageConversation(sessions, key, owner);
+    if (found !== null)
+      return { ok: true, agentId, sessionId: found.sessionId };
+    const start = await conversationStart(
+      agentId,
+      key,
+      pageConversationTitle(page.title, conversation),
+      choice.pair,
+    );
+    return start === null
+      ? { ok: false, reason: "profile-unavailable" }
+      : { ok: true, agentId, sessionId: null, start };
+  }
+
+  async function listedConversations(
+    row: ArtifactRow | null,
+    version: number | undefined,
+    caller: ConversationCaller,
+  ): Promise<ArtifactListConversationsResult> {
+    const access = await conversationAccess(row, version, caller);
+    if (!access.allowed) return { ok: false, reason: access.reason };
+    const { agentId, row: page } = access;
+    if (await deps.conversations.spendHeld(agentId))
+      return { ok: false, reason: "spend-limit" };
+    const sessions = await awakeSessions(agentId);
+    if (sessions === null) return { ok: false, reason: "agent-unreachable" };
+    return {
+      ok: true,
+      agentId,
+      conversations: pageConversationsOf(sessions, page.id, owner),
+    };
+  }
+
+  async function pageSnapshot(row: ArtifactRow) {
+    return (
+      (await deps.pageData.snapshot(row)) ??
+      (await deps.pageData.snapshotNow(row))
+    );
+  }
+
+  function pieceNamesAfter(
+    current: readonly string[],
+    data: PageDataWriteInput | undefined,
+  ): string[] {
+    const deleted = (name: string) =>
+      (data?.deleteNames ?? []).includes(name) ||
+      (data?.deletePrefixes ?? []).some((prefix) => name.startsWith(prefix));
+    return [
+      ...current.filter((name) => !deleted(name)),
+      ...(data?.pieces ?? []).map((p) => p.name),
+    ];
+  }
+
+  async function checkPublishedPage(
+    storageRef: string,
+    pieceNames: readonly string[],
+  ): Promise<string[]> {
+    const blob = await artifacts.get(storageRef);
+    if (!blob) return [];
+    const result = checkInteractivePage(
+      deps.scanPage(blob.content.toString("utf8")),
+      pieceNames,
+    );
+    if (result.blocking.length > 0) {
+      await artifacts.delete(storageRef).catch(() => {});
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: pageCheckMessage(result),
+      });
+    }
+    return result.warnings.map(
+      (w) => `${w.line !== null ? `line ${w.line}: ` : ""}${w.message}`,
+    );
   }
 
   async function ingestBytes(input: {
@@ -555,6 +820,7 @@ export function createArtifactLibraryService(
         )
       )
         .flat()
+        .filter(inScope)
         .slice(0, LIST_LIMIT);
       const viewers = await repo.listViewersForMany(rows.map((r) => r.id));
       return rows.map((r) =>
@@ -598,23 +864,110 @@ export function createArtifactLibraryService(
       } satisfies ArtifactContent;
     },
 
-    async getPreviewHtml(id, version) {
+    async getPreview(id, version) {
       const row = await findArtifact(id);
       if (!row || row.kind === "binary") return null;
+      if (
+        (version === undefined || version === row.version) &&
+        (await pageAgent(row)) !== "live"
+      ) {
+        const snapshot = await pageSnapshot(row);
+        const blob = snapshot ? await artifacts.get(snapshot.storageRef) : null;
+        if (!blob) return null;
+        return shownAs(row, (sealed) =>
+          renderTextKindInner("html", blob.content.toString("utf8"), {
+            title: row.title,
+            icon: row.icon,
+            fileName: row.fileName,
+            bridge: "snapshot",
+            sealed,
+          }),
+        );
+      }
       const ref = await refFor(row, version);
       if (!ref || ref.sizeBytes > PREVIEW_MAX_BYTES) return null;
       const blob = await artifacts.get(ref.storageRef);
       if (!blob) return null;
-      return renderTextKindInner(
-        row.kind as Exclude<ArtifactKind, "binary">,
-        blob.content.toString("utf8"),
-        {
+      return shownAs(row, (sealed) =>
+        renderTextKindInner(
+          row.kind as Exclude<ArtifactKind, "binary">,
+          blob.content.toString("utf8"),
+          {
+            title: row.title,
+            icon: row.icon,
+            fileName: ref.fileName,
+            sealed,
+            ...(row.interactive ? { bridge: "owner" as const } : {}),
+          },
+        ),
+      );
+    },
+
+    async writePageData(id, input) {
+      return deps.pageData.write(await requireArtifact(id), input);
+    },
+
+    async listPageData(id, prefix) {
+      return deps.pageData.list(await requireArtifact(id), prefix);
+    },
+
+    async readPiece(id, name) {
+      const row = await findArtifact(id);
+      if (!row) return { ok: false, reason: "not-found" };
+      if ((await pageAgent(row)) !== "live") {
+        const snapshot = await pageSnapshot(row);
+        return snapshot
+          ? deps.pageData.readSnapshotPiece(snapshot, name)
+          : { ok: false, reason: "unavailable" };
+      }
+      return deps.pageData.read(row, name);
+    },
+
+    async listPieceNames(id, prefix) {
+      const row = await findArtifact(id);
+      if (!row) return { ok: false, reason: "not-allowed" };
+      if ((await pageAgent(row)) !== "live") {
+        const snapshot = await pageSnapshot(row);
+        return snapshot
+          ? deps.pageData.listSnapshotNames(snapshot, prefix)
+          : { ok: false, reason: "unavailable" };
+      }
+      return deps.pageData.listNames(row, prefix);
+    },
+
+    async pageState(id) {
+      const row = await findArtifact(id);
+      if (!row || !row.interactive || row.kind !== "html") return null;
+      const agent = await pageAgent(row);
+      const snapshot = await deps.pageData.snapshot(row);
+      return {
+        agent,
+        snapshotTakenAt: snapshot ? snapshot.takenAt.toISOString() : null,
+      };
+    },
+
+    async refreshSnapshot(id) {
+      const row = await requireArtifact(id);
+      if (row.interactive && row.visibility === "public")
+        await deps.pageData.snapshotNow(row);
+    },
+
+    async getSnapshotCheckHtml(id) {
+      const row = await findArtifact(id);
+      if (!row || row.kind !== "html" || !row.interactive) return null;
+      if (row.sizeBytes > PREVIEW_MAX_BYTES) return null;
+      const blob = await artifacts.get(row.storageRef);
+      if (!blob) return null;
+      const shown = await shownAs(row, (sealed) =>
+        renderTextKindInner("html", blob.content.toString("utf8"), {
           title: row.title,
           icon: row.icon,
-          fileName: ref.fileName,
-          ...(row.interactive ? { bridge: "owner" as const } : {}),
-        },
+          fileName: row.fileName,
+          bridge: "snapshot-check",
+          sealed,
+        }),
       );
+      return shown.html;
     },
 
     async listVersions(id) {
@@ -629,7 +982,7 @@ export function createArtifactLibraryService(
       }));
     },
 
-    async create(input, attribution) {
+    async create(input, attribution, data) {
       if (input.folderId) await requireOwnedFolder(input.folderId);
       if (attribution?.agentId) await ensureAgent(attribution.agentId);
       const icon = input.icon === undefined ? null : storedIcon(input.icon);
@@ -658,6 +1011,7 @@ export function createArtifactLibraryService(
             "an interactive artifact can talk to your agent, so it cannot be public",
         });
       }
+      await refusePublicByKey(attribution?.agentId, input.visibility);
       const id = randomUUID();
       const key = versionKey(owner, id, 1, fileName);
       const stored = await ingestBytes({
@@ -667,29 +1021,77 @@ export function createArtifactLibraryService(
         contentType,
       });
 
+      if (data && !(interactive && kind === "html")) {
+        await artifacts.delete(stored.storageRef).catch(() => {});
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message:
+            "only an interactive HTML artifact has page data — publish the page with interactive: true",
+        });
+      }
+      const prepared = data
+        ? await deps.pageData.prepare(id, data).catch(async (error) => {
+            await artifacts.delete(stored.storageRef).catch(() => {});
+            throw error;
+          })
+        : null;
+      const discardPrepared = async () => {
+        if (prepared) await deps.pageData.discard(prepared);
+      };
+      const pageWarnings =
+        interactive && kind === "html"
+          ? await checkPublishedPage(
+              stored.storageRef,
+              pieceNamesAfter([], data),
+            ).catch(async (error) => {
+              await discardPrepared();
+              throw error;
+            })
+          : [];
       const agentId = attribution?.agentId ?? null;
-      const row = await repo.insertArtifact(
-        {
-          id,
-          owner,
-          agentId,
-          folderId: input.folderId ?? null,
-          title: input.title,
-          icon,
-          slug: generateSlug(),
-          kind,
-          contentType: stored.contentType,
-          fileName,
-          storageRef: stored.storageRef,
-          sizeBytes: stored.sizeBytes,
-          version: 1,
-          visibility: input.visibility ?? "private",
-          interactive,
-          expiresAt: expiresAtFrom(input.expiresInHours),
-          sourcePath: input.sourcePath ?? null,
-        },
-        attribution?.author ?? "user",
-      );
+      const row = await repo
+        .insertArtifact(
+          {
+            id,
+            owner,
+            agentId,
+            folderId: input.folderId ?? null,
+            title: input.title,
+            icon,
+            slug: generateSlug(),
+            kind,
+            contentType: stored.contentType,
+            fileName,
+            storageRef: stored.storageRef,
+            sizeBytes: stored.sizeBytes,
+            version: 1,
+            visibility: input.visibility ?? "private",
+            interactive,
+            expiresAt: expiresAtFrom(input.expiresInHours),
+            sourcePath: input.sourcePath ?? null,
+          },
+          attribution?.author ?? "user",
+        )
+        .catch(async (error) => {
+          await discardPrepared();
+          await artifacts.delete(stored.storageRef).catch(() => {});
+          throw error;
+        });
+      if (prepared) {
+        try {
+          await deps.pageData.commit(prepared);
+        } catch (error) {
+          const removed = await repo.deleteArtifactWithVersions(id, owner);
+          await Promise.allSettled(
+            [stored.storageRef, ...(removed?.dataRefs ?? [])].map((ref) =>
+              artifacts.delete(ref),
+            ),
+          );
+          throw error;
+        }
+      }
+      await deps.pageData.published(row);
+      await attributeToSession(row, input.sessionId);
       emit({
         type: EventType.ArtifactCreated,
         artifactId: id,
@@ -705,13 +1107,17 @@ export function createArtifactLibraryService(
         visibility: row.visibility,
         surface,
       });
-      return toLibraryArtifact(row, shareBaseUrl, []);
+      return {
+        ...toLibraryArtifact(row, shareBaseUrl, []),
+        ...(pageWarnings.length > 0 ? { pageWarnings } : {}),
+      };
     },
 
     async update(
       id,
       input: ArtifactUpdateInput,
       attribution?: ArtifactWriteAttribution,
+      data?: PageDataWriteInput,
     ) {
       const row = await requireArtifact(id);
       if (
@@ -757,6 +1163,36 @@ export function createArtifactLibraryService(
           key,
           contentType,
         });
+        if (data && !(row.interactive && kind === "html")) {
+          await artifacts.delete(stored.storageRef).catch(() => {});
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message:
+              "only an interactive HTML artifact has page data — publish the page with interactive: true",
+          });
+        }
+        const prepared = data
+          ? await deps.pageData.prepare(id, data).catch(async (error) => {
+              await artifacts.delete(stored.storageRef).catch(() => {});
+              throw error;
+            })
+          : null;
+        const discardPrepared = async () => {
+          if (prepared) await deps.pageData.discard(prepared);
+        };
+        const pageWarnings =
+          row.interactive && kind === "html"
+            ? await checkPublishedPage(
+                stored.storageRef,
+                pieceNamesAfter(
+                  (await deps.pageData.list(row)).map((p) => p.name),
+                  data,
+                ),
+              ).catch(async (error) => {
+                await discardPrepared();
+                throw error;
+              })
+            : [];
         patch.version = nextVersion;
         patch.storageRef = stored.storageRef;
         patch.sizeBytes = stored.sizeBytes;
@@ -770,20 +1206,37 @@ export function createArtifactLibraryService(
           author,
         );
         if (!advanced) {
+          await discardPrepared();
           await artifacts.delete(stored.storageRef).catch(() => {});
           throw new TRPCError({
             code: "CONFLICT",
             message: "The artifact was updated concurrently. Retry the update.",
           });
         }
+        if (prepared) {
+          try {
+            await deps.pageData.commit(prepared);
+          } catch (error) {
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: `Version ${advanced.version} is published, but its page data was not saved: ${error instanceof Error ? error.message : String(error)}. Write it again with \`dam artifact data set\`.`,
+            });
+          }
+        }
+        await deps.pageData.published(advanced);
+        await attributeToSession(advanced, input.sessionId);
         emit({
           type: EventType.ArtifactUpdated,
           artifactId: id,
           ownerSub: owner,
           ...(row.agentId ? { agentId: row.agentId } : {}),
         });
-        return withViewers(advanced);
+        return {
+          ...(await withViewers(advanced)),
+          ...(pageWarnings.length > 0 ? { pageWarnings } : {}),
+        };
       }
+      if (data) await deps.pageData.write(row, data);
       if (input.fileName !== undefined) patch.fileName = input.fileName;
       if (input.contentType !== undefined)
         patch.contentType = input.contentType;
@@ -805,6 +1258,11 @@ export function createArtifactLibraryService(
       if (parsed.visibility !== undefined) patch.visibility = parsed.visibility;
       if (parsed.expiresInHours !== undefined)
         patch.expiresAt = expiresAtFrom(parsed.expiresInHours);
+      if (parsed.visibility === "public")
+        await refusePublicByKey(
+          (await findArtifact(id))?.agentId,
+          parsed.visibility,
+        );
       const change = await repo.updateSharing(
         id,
         owner,
@@ -817,11 +1275,15 @@ export function createArtifactLibraryService(
             });
           const next = viewerAllowlistFor(existing, parsed);
           requireSharingPermission(before, parsed.visibility, existing, next);
-          if (before.interactive && parsed.visibility === "public") {
+          if (
+            before.interactive &&
+            parsed.visibility === "public" &&
+            sharingAuthority(surface) !== "share-dialog"
+          ) {
             throw new TRPCError({
-              code: "PRECONDITION_FAILED",
+              code: "FORBIDDEN",
               message:
-                "this page can talk to your agent, so it cannot be public — share it with named people in the app instead",
+                "Only the owner makes an interactive page public, in the app's Share dialog. Anyone with the link then gets a snapshot of the page, never the live page.",
             });
           }
           return next;
@@ -829,6 +1291,8 @@ export function createArtifactLibraryService(
       );
       if (!change) throw new TRPCError({ code: "NOT_FOUND" });
       const { before, after, viewers } = change;
+      if (after.interactive && after.visibility === "public")
+        await deps.pageData.snapshotNow(after);
       emit({
         type: EventType.ArtifactUpdated,
         artifactId: id,
@@ -866,6 +1330,7 @@ export function createArtifactLibraryService(
           ...new Set([
             deleted.artifact.storageRef,
             ...deleted.versions.map((v) => v.storageRef),
+            ...deleted.dataRefs,
           ]),
         ].map((ref) => artifacts.delete(ref)),
       );
@@ -884,6 +1349,7 @@ export function createArtifactLibraryService(
       return {
         url: ticket.url,
         uploadRef: key,
+        contentType: pieceContentType(fileName, undefined, false),
         expiresSeconds: ticket.expiresSeconds,
         maxBytes: artifacts.maxBytes,
       };
@@ -943,25 +1409,54 @@ export function createArtifactLibraryService(
 
     resolveContentRef: resolveRef,
 
-    async createAgentDownloadUrl(id, version) {
+    async createAgentDownloadUrl(id, version, actor) {
+      const who = actor ?? scopeActor();
+      const audit = (
+        result: "success" | "failure",
+        detail: Record<string, unknown>,
+        reason?: string,
+      ) =>
+        securityLog(
+          result === "success" ? "info" : "warn",
+          "artifact_library.download",
+          {
+            category: "resource",
+            actor: who.id,
+            actorKind: who.kind,
+            surface: securitySurface(surface),
+            ...(who.kind === "agent" ? { agentId: who.id } : {}),
+            target: id,
+            result,
+            ...(reason ? { reason } : {}),
+            detail: { mode: "direct", ...detail },
+          },
+        );
       const ref = await resolveRef(id, version);
-      if (!ref)
+      if (!ref) {
+        audit(
+          "failure",
+          version ? { version } : {},
+          "artifact or version not found",
+        );
         throw new TRPCError({
           code: "NOT_FOUND",
           message: "artifact or version not found",
         });
+      }
       const fileName = downloadFileName(ref.fileName);
       const link = await artifacts.createAgentDownloadUrl(
         ref.storageRef,
         fileName,
       );
       if (!link) {
+        audit("failure", { version: ref.version }, "no object store");
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
           message:
             "No object store is configured — the artifact library requires one.",
         });
       }
+      audit("success", { version: ref.version, sizeBytes: ref.sizeBytes });
       return {
         url: link.url,
         fileName,
@@ -1041,6 +1536,38 @@ export function createArtifactLibraryService(
         : outcome;
     },
 
+    async openConversation(
+      { artifactId, conversation, version },
+      caller,
+    ): Promise<ArtifactOpenConversationResult> {
+      const row = await findArtifact(artifactId);
+      const opened = await openedConversation(
+        row,
+        conversation,
+        version,
+        caller,
+      );
+      logConversationCall(
+        "open",
+        artifactId,
+        row,
+        opened,
+        caller.actor,
+        conversation,
+      );
+      return opened;
+    },
+
+    async listConversations(
+      { artifactId, version },
+      caller,
+    ): Promise<ArtifactListConversationsResult> {
+      const row = await findArtifact(artifactId);
+      const listed = await listedConversations(row, version, caller);
+      logConversationCall("list", artifactId, row, listed, caller.actor);
+      return listed;
+    },
+
     async promptChoice(id, { agentIds }): Promise<SessionChoiceSlots> {
       await promptPage(id, agentIds);
       const slots = await choiceStore().slots(id, owner);
@@ -1076,29 +1603,5 @@ export function createArtifactLibraryService(
         agentId,
       });
     },
-
-    async recordTouch({ agentId, sessionId, artifactId, version }) {
-      const artifact = await findArtifact(artifactId);
-      if (!artifact || artifact.agentId !== agentId) return false;
-      return repo.attributeVersion({ artifactId, version, owner, sessionId });
-    },
-
-    listTouches: ({ agentId, sessionIds, limit }) =>
-      repo
-        .listTouches({
-          owner,
-          agentId,
-          sessionIds,
-          ...(limit === undefined ? {} : { limit }),
-        })
-        .then((rows) =>
-          rows.map((row) => ({
-            artifactId: row.artifactId,
-            version: row.version,
-            sessionId: row.sessionId,
-            touchedAt: row.touchedAt.toISOString(),
-            fileName: row.fileName,
-          })),
-        ),
   };
 }

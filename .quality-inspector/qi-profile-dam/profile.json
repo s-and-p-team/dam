@@ -114,6 +114,8 @@
     { "host": "github.com", "method": "POST", "path": "/session", "why": "sandbox: the test user's password" },
     { "host": "github.com", "method": "GET", "path": "/sessions/two-factor/app", "why": "sandbox: the TOTP page" },
     { "host": "github.com", "method": "POST", "path": "/sessions/two-factor", "why": "sandbox: the TOTP code" },
+    { "host": "github.com", "method": "GET", "path": "/settings/two_factor_checkup", "why": "sandbox: GitHub's one-time 2FA checkup, which stands in for the sign-in's pages until it takes a new TOTP code on its own page" },
+    { "host": "github.com", "method": "POST", "path": "/settings/two_factor_checkup", "why": "sandbox: the checkup's TOTP code" },
     { "host": "github.com", "method": "GET", "path": "/login/oauth/authorize?*", "why": "sandbox: the OAuth App's authorize page" },
     { "host": "github.com", "method": "POST", "path": "/login/oauth/authorize", "why": "sandbox: the test user's consent" },
     { "host": "github.com", "method": "POST", "path": "/login/oauth/access_token", "why": "sandbox: DAM's api-server exchanges the code for the user's token" },
@@ -128,8 +130,16 @@
   ],
   "design": {
     "retired_words": [
-      { "word": "Experiment", "say": "Invocations written from a Driver script; the Driver SDK" },
-      { "word": "Experiments", "say": "Invocations written from a Driver script; the Driver SDK" },
+      { "word": "Experiment", "say": "a sub-agent, driven with the dam CLI" },
+      { "word": "Experiments", "say": "a sub-agent, driven with the dam CLI" },
+      { "word": "Invocation", "say": "sub-agent" },
+      { "word": "Invocations", "say": "sub-agents" },
+      { "word": "temporary agent", "say": "sub-agent" },
+      { "word": "temporary agents", "say": "sub-agents" },
+      { "word": "kept sub-agent", "say": "sub-agent" },
+      { "word": "kept sub-agents", "say": "sub-agents" },
+      { "word": "delegation", "say": "sub-agent" },
+      { "word": "Driver SDK", "say": "the dam CLI" },
       { "word": "your sandbox", "say": "your agent" },
       { "word": "your sandboxes", "say": "your agents" },
       { "word": "Delete sandbox", "say": "Delete agent" },
@@ -138,7 +148,13 @@
       { "word": "Update sandboxes", "say": "Update agents" },
       { "word": "Configure sandbox", "say": "Configure agent" },
       { "word": "Sandbox actions", "say": "Agent actions" },
-      { "word": "temporary sandbox", "say": "temporary agent" }
+      { "word": "temporary sandbox", "say": "sub-agent" },
+      { "word": "Environments", "say": "Apps" },
+      { "word": "Delete Environment", "say": "Delete App" },
+      { "word": "Environment members", "say": "App members" },
+      { "word": "No such Environment", "say": "No such App" },
+      { "word": "from Environment", "say": "from App" },
+      { "word": "Choose who may open Environments", "say": "Choose who may open Apps" }
     ],
     "tokens": { "prefixes": ["--color-", "--text-", "--radius-"], "spacing_step": "--spacing" }
   },

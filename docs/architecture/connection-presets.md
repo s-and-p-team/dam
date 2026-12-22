@@ -1,6 +1,6 @@
 # Connection presets
 
-Last verified: 2026-12-03
+Last verified: 2026-12-08
 
 A **preset** is a shipped Connection Template: what it asks for, which hosts it reaches, how the gateway adds its credential, and what a grant puts into the agent.
 This page goes through the presets whose shape needs explaining.
@@ -27,16 +27,6 @@ With OAuth, the entry carries a placeholder in its authorization header.
 With a static header credential, the gateway adds the header instead, as for a Custom Header credential.
 How the OAuth client and scopes are found is on [connections](connections.md#mcp-servers).
 
-### Shared knowledge base
-
-A hidden template behind [knowledge-base sharing](knowledge-bases.md#sharing-a-snapshot), shown only in an agent's Knowledge settings.
-The owner pastes a share string, and the platform checks it against a live share.
-The Connection is identified by the knowledge base it reaches, not by the link it came from.
-So a fresh link to a knowledge base already connected updates the existing Connection, one per knowledge base per owner.
-These Connections add no MCP entry of their own.
-One built-in entry serves all of an agent's shares, and the platform serves the reads inside the cluster, so the agent needs no egress for them.
-An owner may hold only a limited number of them.
-
 ### App preset: Kubernetes / OpenShift
 
 The owner supplies the cluster's API endpoint, a service account token and, only when the cluster's certificate is not publicly trusted, its CA.
@@ -59,7 +49,8 @@ So the route needs no public address and works on every install.
 No other Connection may name that host.
 A grant also delivers the `dam` skill as files, so only an agent that holds the Connection reads it.
 
-Every Agent with a harness holds this Connection **as itself**, with a key of its own that opens nothing ([grant-scopes](grant-scopes.md#the-dam-connection)).
+Every Agent with a harness holds this Connection **as itself**, with a key of its own.
+The key acts only inside the `agent` role on the Agent and the `parentAgent` role on its sub-agents ([grant-scopes](grant-scopes.md#the-dam-connection)).
 The owner may let one Agent act **as its owner** instead, with the CLI alone, and then anyone who can drive that agent acts as the owner too.
 
 ### App preset: IBM LiteLLM proxy
@@ -125,7 +116,7 @@ It sets no env, so the agent holds no placeholder for it ([connections](connecti
 
 - No preset puts a real credential into the machine; the agent holds placeholders only.
 - A DAM Connection's key is revoked when the Connection is deleted.
-- An Agent acts as its owner on this install only where the owner chose it, as the assistant's agent, or as a child of such an Agent.
+- An Agent acts as its owner on this install only where the owner chose it, or as the assistant's agent; a child of such an Agent acts as itself.
 - The deployment's shared CurveBender key reaches only the inference paths.
 - A storage key pair is proven by use before it replaces a working one.
 - A cluster CA configures the gateway only and never reaches the agent.
@@ -137,4 +128,3 @@ It sets no env, so the agent holds no placeholder for it ([connections](connecti
 - [github-connections](github-connections.md): the GitHub presets.
 - [credential-gateway](credential-gateway.md): header injection, request signing and the chain to the install's own Service.
 - [harness-config](harness-config.md): the model catalog and the Model Router.
-- [knowledge-bases](knowledge-bases.md): sharing a knowledge base.

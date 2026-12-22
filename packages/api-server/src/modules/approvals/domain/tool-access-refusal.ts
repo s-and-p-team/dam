@@ -16,9 +16,13 @@ const REFUSAL = "connection-tool-access";
 const TOOL_ACCESS_ERROR_CODE = -32003;
 const MAX_SHOWN_NAME = 100;
 const MAX_SHOWN_REASON = 400;
+const MAX_SHOWN_TOOLS = 5;
 
 function shown(name: string): string {
-  return name.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, MAX_SHOWN_NAME);
+  const cleaned = name
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .slice(0, MAX_SHOWN_NAME);
+  return cleaned === "" ? "no method" : cleaned;
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: where the rule that refused a call came from, as a refusal names it: the Agent's description, with its own words, or a setting of the Connection's owner, which also covers a rule copied from the release before.
@@ -227,6 +231,33 @@ export function undecidedToolCalls(
   return jsonRpcErrors(message, input.ids, input.batch);
 }
 
+function toolList(refused: readonly string[]): string {
+  return refused.map((name) => `"${shown(name)}"`).join(", ");
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: the answer to a request of a grant that its owner limited to some Slack channels. A tool call that is not a read of one of those channels, and any JSON-RPC method the limit does not send, is refused under the limit: the text says the platform's gateway refused it, names the Connection, says that only the channels its owner picked are readable, names at most five refused tools or methods and then how many more there are, and says who can change the channels and where.
+export function channelLimitRefusal(
+  limit: ToolAccessLimit,
+  input: {
+    refused: readonly string[];
+    ids: readonly JsonRpcId[];
+    batch: boolean;
+  },
+): ToolAccessRefusal {
+  const atMost = input.refused.slice(0, MAX_SHOWN_TOOLS);
+  const more = input.refused.length - atMost.length;
+  const named = `${toolList(atMost)}${more > 0 ? ` and ${more} more` : ""}`;
+  const refused =
+    input.refused.length === 1
+      ? `"${shown(input.refused[0]!)}" is`
+      : `${named} are`;
+  const unsent = input.batch
+    ? " No request of this batch was sent."
+    : " So it was not sent.";
+  const message = `Refused by the platform's egress gateway, not by ${limit.host}: the Connection "${limit.connectionName}" lets this agent read only the Slack channels its owner picked, and ${refused} not a read of one of those channels.${unsent} Only the owner can change the channels, signed in, in this agent's Connections.`;
+  return jsonRpcErrors(message, input.ids, input.batch);
+}
+
 // UNIT_BOUNDARY_DESCRIPTION: the answer to a batch that holds a call of a tool that needs approval for this agent. The gateway holds one call at a time, as one approval, so it sends no part of the batch and asks the agent to send each call in a request of its own. It answers every request of the batch, in the same shape as a refusal of a blocked tool.
 export function batchedToolCalls(
   limit: ToolAccessLimit,
@@ -246,7 +277,7 @@ export function unnamedToolCall(
 }
 
 export type HeldToolCallEnd =
-  "unattended" | "denied" | "expired" | "child" | "used-up" | "released";
+  "unattended" | "denied" | "expired" | "used-up" | "released";
 
 function holdWindow(seconds: number): string {
   if (seconds % 60 !== 0) return `${seconds} seconds`;
@@ -254,7 +285,7 @@ function holdWindow(seconds: number): string {
   return minutes === 1 ? "1 minute" : `${minutes} minutes`;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the answer to a held tool call that will not be made: nobody attends the run to approve it now, the owner denied it, nobody answered within the hold window, it came from a sub-agent with network access of its own, which cannot ask the owner, the owner approved it once and the same call, sent again, used that approval first, or the person who asked in Slack chose not to wait. A call held for a rule of one operation names the operation beside the tool. It is a JSON-RPC error for the call's id on a successful HTTP reply, so the agent reads why and its session goes on.
+// UNIT_BOUNDARY_DESCRIPTION: the answer to a held tool call that will not be made: nobody attends the run to approve it now, the owner denied it, nobody answered within the hold window, the owner approved it once and the same call, sent again, used that approval first, or the person who asked in Slack chose not to wait. A call held for a rule of one operation names the operation beside the tool. It is a JSON-RPC error for the call's id on a successful HTTP reply, so the agent reads why and its session goes on.
 export function heldToolCallRefusal(
   limit: ToolAccessLimit,
   call: { tool: string; operation?: string; id: JsonRpcId | undefined },
@@ -270,7 +301,6 @@ export function heldToolCallRefusal(
     unattended: `${gateway} a call of ${tool} on the Connection "${limit.connectionName}" needs approval for this agent, and nobody is in the app to approve the call now, so it was not made. The owner was asked to approve it in the app.`,
     denied: `${gateway} the owner denied this call of ${tool} on the Connection "${limit.connectionName}", so it was not made.`,
     expired: `${gateway} a call of ${tool} on the Connection "${limit.connectionName}" needs approval for this agent, and nobody answered within ${holdWindow(holdSeconds)}, so the call was not made.`,
-    child: `${gateway} a call of ${tool} on the Connection "${limit.connectionName}" needs approval for this agent, and an agent with network access of its own cannot ask the owner for one, so the call was not made.`,
     "used-up": `${gateway} the owner approved one call of ${tool} on the Connection "${limit.connectionName}", and the same call, sent again, was made with that approval, so this one was not made.`,
     released: `${gateway} the person who asked chose in Slack not to wait for the owner's answer about a call of ${tool} on the Connection "${limit.connectionName}", so it was not made. It was not denied: it still waits for the agent's owner, and the person who asked can ask again once the owner allows it.`,
   }[end];

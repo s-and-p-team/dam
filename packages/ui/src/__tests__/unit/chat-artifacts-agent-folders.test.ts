@@ -23,7 +23,6 @@ vi.mock("../../store.js", () => ({
       dock: null,
       artifactFolderCollapse: {},
       setArtifactFolderCollapsed: () => {},
-      setSidePanelTab: () => {},
     }),
 }));
 vi.mock("../../modules/artifacts/api/queries.js", () => ({
@@ -41,9 +40,6 @@ vi.mock("../../modules/artifacts/api/queries.js", () => ({
     isPending: false,
     refetch: async () => {},
   }),
-}));
-vi.mock("../../modules/invocations/api/queries.js", () => ({
-  useKeptSubAgents: () => ({ data: { subAgents: [] } }),
 }));
 
 vi.mock("../../modules/environments/api/queries.js", () => ({

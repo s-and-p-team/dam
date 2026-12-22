@@ -15,15 +15,13 @@ e2e:
 # Two accounts of its own, so they are fresh on the first run and on every
 # rerun against the same cluster: nothing else signs in as them.
 # Only the mock image is built for the e2e cluster — disable the agent
-# templates values-local.yaml leaves enabled (default and nous). Any
+# template values-local.yaml leaves enabled (default). Any
 # enabled template is rendered, and cluster:install then imports its
 # dist/oci tar; in CI that image is neither pulled (only
 # controller/api-server/keycloak/mock are) nor built (SKIP_IMAGE_BUILD=1),
 # so a stray enabled template fails the load on the missing tar.
 harnessTemplates:
   default:
-    enabled: false
-  nous:
     enabled: false
 
 # Each gateway writes one line per request to its log, so a failed lane's
@@ -126,3 +124,19 @@ agentStore:
   cutover:
     acknowledged: true
   previewReport: false
+
+# Two sub-agents per agent, not the chart's ten: no Example makes more than
+# two under one agent, so the limit's own Example starts three machines
+# instead of eleven (sub-agents.feature).
+apiServer:
+  # The acceptance suite's host inside the organization: a Restricted Agent
+  # reaches it without asking, and httpbin.org stays outside.
+  insideHosts:
+    - postman-echo.com
+  # The acceptance suite's connection allowed for a Restricted Agent: a custom
+  # header connection to api.weather.test, and none to api.news.test.
+  restrictedConnections:
+    - template: custom-header
+      hosts: [api.weather.test]
+  subAgents:
+    maxPerAgent: 2

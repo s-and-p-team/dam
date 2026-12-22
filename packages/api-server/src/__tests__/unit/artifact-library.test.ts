@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   DEFAULT_CONTENT_TYPE,
@@ -13,6 +13,15 @@ import {
   stagingKey,
   versionKey,
 } from "../../modules/artifact-library/domain/storage-key.js";
+import {
+  artifactScopeOf,
+  createArtifactLibraryService,
+} from "../../modules/artifact-library/services/artifact-library-service.js";
+import type { PageConversationAgent } from "../../modules/artifact-library/infrastructure/page-conversation-agent.js";
+import {
+  renderSealedShell,
+  renderTextKindInner,
+} from "../../modules/artifact-library/viewer/renderer.js";
 import { createShareViewerService } from "../../modules/artifact-library/services/share-viewer-service.js";
 import type {
   ArtifactLibraryRepository,
@@ -22,6 +31,8 @@ import type {
 import type { AgentApiClient } from "../../modules/artifact-library/infrastructure/agent-api-client.js";
 import type { ViewerPromptDelivery } from "../../modules/artifact-library/services/share-bridge-service.js";
 import type { ArtifactService } from "../../modules/artifacts/services/artifact-service.js";
+import { pageDataStub } from "../helpers/page-data-stub.js";
+import { scanPageScripts } from "../../modules/artifact-library/infrastructure/page-script-scanner.js";
 
 describe("share-crypto — slugs", () => {
   it("generates unguessable url-safe slugs", () => {
@@ -206,7 +217,6 @@ function fakeRepo(
   return {
     insertArtifact: notImplemented,
     attributeVersion: () => Promise.resolve(true),
-    listTouches: () => Promise.resolve([]),
     getArtifact: (id, owner) =>
       Promise.resolve(
         artifacts.find((a) => a.id === id && a.owner === owner) ?? null,
@@ -245,7 +255,11 @@ function fakeRepo(
       );
       if (index === -1) return Promise.resolve(null);
       const [artifact] = artifacts.splice(index, 1);
-      return Promise.resolve({ artifact: artifact!, versions: [] });
+      return Promise.resolve({
+        artifact: artifact!,
+        versions: [],
+        dataRefs: [],
+      });
     },
     incrementViewCount: () => Promise.resolve(),
     advanceVersion: notImplemented,
@@ -346,10 +360,13 @@ function stubArtifacts(
 
 const fakeArtifacts = stubArtifacts();
 
+const notSealed = () => Promise.resolve(false);
+
 function idleAgentApiDeps(): {
   ensureReady: (agentId: string) => Promise<void>;
   agentApi: AgentApiClient;
   prompts: ViewerPromptDelivery;
+  conversations: PageConversationAgent;
 } {
   return {
     ensureReady: () => Promise.resolve(),
@@ -359,12 +376,20 @@ function idleAgentApiDeps(): {
     prompts: {
       deliver: () => Promise.reject(new Error("prompt not expected")),
     },
+    conversations: {
+      spendHeld: () => Promise.reject(new Error("conversation not expected")),
+      pagePick: () => Promise.reject(new Error("conversation not expected")),
+      channelPair: () => Promise.reject(new Error("conversation not expected")),
+      settled: () => Promise.reject(new Error("conversation not expected")),
+      sessions: () => Promise.reject(new Error("conversation not expected")),
+    },
   };
 }
 
 describe("share viewer resolution", () => {
   it("resolves only public artifacts — private reads as not-found", async () => {
     const viewer = createShareViewerService({
+      agentResource: async () => null,
       repo: fakeRepo([artifactRow({ visibility: "private" })]),
       artifacts: fakeArtifacts,
     });
@@ -377,6 +402,7 @@ describe("share viewer resolution", () => {
     const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
     const tenDaysAgo = new Date(Date.now() - 10 * 86_400_000);
     const viewer = createShareViewerService({
+      agentResource: async () => null,
       repo: fakeRepo([
         artifactRow({ slug: "recent", expiresAt: twoDaysAgo }),
         artifactRow({ id: "a2", slug: "old", expiresAt: tenDaysAgo }),
@@ -403,6 +429,7 @@ describe("share viewer resolution", () => {
       updatedAt: new Date(),
     };
     const viewer = createShareViewerService({
+      agentResource: async () => null,
       repo: fakeRepo(
         [artifactRow({ folderId: "f1", visibility: "private" })],
         [folder],
@@ -418,6 +445,7 @@ describe("share viewer resolution", () => {
 describe("share viewer — current version and content cap", () => {
   const row = artifactRow({ sizeBytes: 40 });
   const viewer = createShareViewerService({
+    agentResource: async () => null,
     repo: fakeRepo([row]),
     artifacts: stubArtifacts({
       get: () =>
@@ -439,12 +467,16 @@ describe("share viewer — current version and content cap", () => {
   });
 });
 
-describe("library service — getPreviewHtml", () => {
+describe("library service — getPreview", () => {
   async function serviceWith(row: ArtifactRow) {
     const { createArtifactLibraryService } =
       await import("../../modules/artifact-library/services/artifact-library-service.js");
     return createArtifactLibraryService({
+      pageData: pageDataStub(),
+      scanPage: scanPageScripts,
       ...idleAgentApiDeps(),
+      sealed: notSealed,
+      isRestrictedAgent: async () => false,
       surface: "ui",
       repo: fakeRepo([row]),
       owner: row.owner,
@@ -470,7 +502,7 @@ describe("library service — getPreviewHtml", () => {
     const service = await serviceWith(
       artifactRow({ kind: "markdown", contentType: "text/markdown" }),
     );
-    const html = await service.getPreviewHtml("a1");
+    const html = (await service.getPreview("a1"))?.html;
     expect(html).toContain("DOMPurify");
     expect(html).not.toContain("<script>alert(1)</script>");
     expect(html).toContain("\\u003cscript>alert(1)\\u003c/script>");
@@ -480,8 +512,145 @@ describe("library service — getPreviewHtml", () => {
     const service = await serviceWith(
       artifactRow({ kind: "binary", contentType: "image/png" }),
     );
-    await expect(service.getPreviewHtml("a1")).resolves.toBeNull();
-    await expect(service.getPreviewHtml("missing")).resolves.toBeNull();
+    await expect(service.getPreview("a1")).resolves.toBeNull();
+    await expect(service.getPreview("missing")).resolves.toBeNull();
+  });
+});
+
+describe("library service — a sealed owner's preview", () => {
+  const SOURCE =
+    '<script>fetch("https://elsewhere.test")</script><p>Report</p>';
+
+  function serviceWith(
+    row: ArtifactRow,
+    sealed: (ownerSub: string) => Promise<boolean>,
+    opts: { source?: string; snapshotRef?: string } = {},
+  ) {
+    const source = opts.source ?? SOURCE;
+    const pageData = pageDataStub();
+    return createArtifactLibraryService({
+      pageData: opts.snapshotRef
+        ? {
+            ...pageData,
+            snapshot: async (artifact) => ({
+              artifactId: artifact.id,
+              version: artifact.version,
+              storageRef: opts.snapshotRef!,
+              pieces: [],
+              takenAt: new Date(),
+            }),
+          }
+        : pageData,
+      scanPage: scanPageScripts,
+      ...idleAgentApiDeps(),
+      sealed,
+      isRestrictedAgent: async () => false,
+      surface: "ui",
+      repo: fakeRepo([row]),
+      owner: row.owner,
+      shareBaseUrl: "http://share.localhost",
+      artifacts: stubArtifacts({
+        get: (key) =>
+          Promise.resolve({
+            key,
+            content: Buffer.from(source),
+            contentType: row.contentType,
+            sizeBytes: source.length,
+            createdAt: new Date(),
+          }),
+      }),
+    });
+  }
+
+  // TEST_SCENARIO: with the owner's feature off, the preview is the very document the app showed before sealed pages existed.
+  it("returns the page as before when the owner is not sealed", async () => {
+    const row = artifactRow({ interactive: true, agentId: "ag1" });
+    const service = serviceWith(row, notSealed);
+    expect(await service.getPreview("a1")).toEqual({
+      html: renderTextKindInner("html", SOURCE, {
+        title: row.title,
+        icon: row.icon,
+        fileName: row.fileName,
+        bridge: "owner",
+        sealed: false,
+      }),
+      sealed: false,
+    });
+    expect(await service.getSnapshotCheckHtml("a1")).toBe(
+      renderTextKindInner("html", SOURCE, {
+        title: row.title,
+        icon: row.icon,
+        fileName: row.fileName,
+        bridge: "snapshot-check",
+        sealed: false,
+      }),
+    );
+  });
+
+  // TEST_SCENARIO: the artifact's owner decides, read from the artifact row; the shell wraps the same page the app showed before, for the live page, the snapshot of a page whose agent is gone, and the Share dialog's snapshot check.
+  it("wraps the page in the shell when the owner is sealed", async () => {
+    const sealedFor = vi.fn((ownerSub: string) =>
+      Promise.resolve(ownerSub === "o1"),
+    );
+    const row = artifactRow({ interactive: true, agentId: "ag1" });
+    const service = serviceWith(row, sealedFor);
+    const opts = {
+      title: row.title,
+      icon: row.icon,
+      fileName: row.fileName,
+      sealed: true,
+    };
+    expect(await service.getPreview("a1")).toEqual({
+      html: renderSealedShell(
+        renderTextKindInner("html", SOURCE, { ...opts, bridge: "owner" }),
+      ),
+      sealed: true,
+    });
+    expect(await service.getSnapshotCheckHtml("a1")).toBe(
+      renderSealedShell(
+        renderTextKindInner("html", SOURCE, {
+          ...opts,
+          bridge: "snapshot-check",
+        }),
+      ),
+    );
+    expect(sealedFor.mock.calls).toEqual([["o1"], ["o1"]]);
+
+    const orphan = artifactRow({ interactive: true, agentId: null });
+    expect(
+      await serviceWith(orphan, sealedFor, {
+        snapshotRef: "snap",
+      }).getPreview("a1"),
+    ).toEqual({
+      html: renderSealedShell(
+        renderTextKindInner("html", SOURCE, { ...opts, bridge: "snapshot" }),
+      ),
+      sealed: true,
+    });
+  });
+
+  it("seals every text kind", async () => {
+    for (const kind of ["jsx", "markdown", "code"] as const) {
+      const preview = await serviceWith(artifactRow({ kind }), () =>
+        Promise.resolve(true),
+      ).getPreview("a1");
+      expect(preview?.sealed).toBe(true);
+      expect(preview?.html).toMatch(
+        /^<!doctype html>\n<meta http-equiv="Content-Security-Policy"/,
+      );
+    }
+  });
+
+  // TEST_SCENARIO: the shell and the escaping make the document larger than the stored page, but the size limit is on the stored page, so a page just under the limit still previews.
+  it("previews a page just under the size limit", async () => {
+    const limit = 10 * 1024 * 1024;
+    const source = `<p>${'"&'.repeat((limit - 8) / 2)}</p>`;
+    const preview = await serviceWith(
+      artifactRow({ sizeBytes: limit }),
+      () => Promise.resolve(true),
+      { source },
+    ).getPreview("a1");
+    expect(preview?.html.length).toBeGreaterThan(limit);
   });
 });
 
@@ -490,7 +659,11 @@ describe("library service — the kind cannot move", () => {
     const { createArtifactLibraryService } =
       await import("../../modules/artifact-library/services/artifact-library-service.js");
     return createArtifactLibraryService({
+      pageData: pageDataStub(),
+      scanPage: scanPageScripts,
       ...idleAgentApiDeps(),
+      sealed: notSealed,
+      isRestrictedAgent: async () => false,
       surface: "ui",
       repo: {
         ...fakeRepo(rows),
@@ -550,6 +723,68 @@ describe("library service — the kind cannot move", () => {
   });
 });
 
+describe("library service — createUploadUrl", () => {
+  // TEST_SCENARIO: an upload link comes with the media type to PUT the bytes with, read from the file name, so an image piece or a page is stored as what it is, and with the owner's staging reference a publish takes.
+  it("names the media type to upload a file with", async () => {
+    const { createArtifactLibraryService } =
+      await import("../../modules/artifact-library/services/artifact-library-service.js");
+    const service = createArtifactLibraryService({
+      pageData: pageDataStub(),
+      scanPage: scanPageScripts,
+      ...idleAgentApiDeps(),
+      sealed: notSealed,
+      isRestrictedAgent: async () => false,
+      surface: "other",
+      repo: fakeRepo([]),
+      owner: "o1",
+      shareBaseUrl: "http://share.localhost",
+      artifacts: stubArtifacts({
+        createUploadUrl: () =>
+          Promise.resolve({ url: "https://store/put", expiresSeconds: 900 }),
+      }),
+    });
+    const png = await service.createUploadUrl("img/arch.png");
+    expect(png).toMatchObject({
+      url: "https://store/put",
+      contentType: "image/png",
+      maxBytes: 10 * 1024 * 1024,
+    });
+    expect(png.uploadRef).toMatch(/^library\/o1\/staging\/.+\/arch\.png$/);
+    expect((await service.createUploadUrl("blob.xyz")).contentType).toBe(
+      "application/octet-stream",
+    );
+  });
+});
+
+describe("library service — a Restricted Agent's artifact", () => {
+  // TEST_SCENARIO: an API key, the Agent's own included, never makes a Restricted Agent's artifact public: the publish is refused before anything is stored. The same publish for an Agent that is not restricted is not refused for it.
+  it("is not made public by a key", async () => {
+    const { createArtifactLibraryService } =
+      await import("../../modules/artifact-library/services/artifact-library-service.js");
+    const service = createArtifactLibraryService({
+      pageData: pageDataStub(),
+      scanPage: scanPageScripts,
+      ...idleAgentApiDeps(),
+      sealed: notSealed,
+      isRestrictedAgent: async (agentId) => agentId === "vault",
+      surface: "other",
+      repo: fakeRepo([]),
+      owner: "o1",
+      shareBaseUrl: "http://share.localhost",
+      artifacts: stubArtifacts(),
+    });
+    const publish = (agentId: string) =>
+      service.create(
+        { title: "Report", content: "# hi", visibility: "public" },
+        { author: "agent", agentId },
+      );
+    await expect(publish("vault")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(publish("builder")).rejects.not.toMatchObject({
+      code: "FORBIDDEN",
+    });
+  });
+});
+
 describe("library service — createAgentDownloadUrl", () => {
   async function serviceOver(
     rows: ArtifactRow[],
@@ -562,7 +797,11 @@ describe("library service — createAgentDownloadUrl", () => {
     const { createArtifactLibraryService } =
       await import("../../modules/artifact-library/services/artifact-library-service.js");
     return createArtifactLibraryService({
+      pageData: pageDataStub(),
+      scanPage: scanPageScripts,
       ...idleAgentApiDeps(),
+      sealed: notSealed,
+      isRestrictedAgent: async () => false,
       surface: "ui",
       repo: {
         ...fakeRepo(rows),
@@ -640,7 +879,11 @@ describe("library service — owner scoping", () => {
     const { createArtifactLibraryService } =
       await import("../../modules/artifact-library/services/artifact-library-service.js");
     return createArtifactLibraryService({
+      pageData: pageDataStub(),
+      scanPage: scanPageScripts,
       ...idleAgentApiDeps(),
+      sealed: notSealed,
+      isRestrictedAgent: async () => false,
       surface: "ui",
       repo: fakeRepo(rows),
       owner: "intruder",
@@ -715,7 +958,11 @@ describe("library service — an agent sees only what it published (#6181)", () 
     const { createArtifactLibraryService } =
       await import("../../modules/artifact-library/services/artifact-library-service.js");
     return createArtifactLibraryService({
+      pageData: pageDataStub(),
+      scanPage: scanPageScripts,
       ...idleAgentApiDeps(),
+      sealed: notSealed,
+      isRestrictedAgent: async () => false,
       surface: scope ? "mcp" : "ui",
       repo: fakeRepo(rows, folders),
       owner: "o1",
@@ -841,6 +1088,64 @@ describe("library service — an agent sees only what it published (#6181)", () 
   });
 });
 
+describe("library service — a request reaches only the artifacts of the Agents it was allowed (#7115)", () => {
+  async function libraryFor(agentIds: "*" | readonly string[]) {
+    const { createArtifactLibraryService } =
+      await import("../../modules/artifact-library/services/artifact-library-service.js");
+    return createArtifactLibraryService({
+      pageData: pageDataStub(),
+      scanPage: scanPageScripts,
+      ...idleAgentApiDeps(),
+      sealed: notSealed,
+      isRestrictedAgent: async () => false,
+      surface: "ui",
+      repo: fakeRepo([
+        artifactRow({ id: "mine", agentId: "agent-a" }),
+        artifactRow({ id: "sibling", slug: "slug-s", agentId: "agent-b" }),
+        artifactRow({ id: "upload", slug: "slug-u", agentId: null }),
+      ]),
+      owner: "o1",
+      scope: artifactScopeOf(agentIds),
+      shareBaseUrl: "http://share.localhost",
+      artifacts: stubArtifacts(),
+    });
+  }
+
+  // TEST_SCENARIO: An editor's request was allowed one Shared Agent, in the owner's account. Its library lists only what that Agent published, whatever filter it sends, and an id of the owner's other Agent's artifact or of an upload finds nothing.
+  it("holds only what the one Agent published", async () => {
+    const service = await libraryFor(["agent-a"]);
+    expect((await service.list()).map((a) => a.id)).toEqual(["mine"]);
+    expect(
+      (await service.list({ agentId: "agent-a" })).map((a) => a.id),
+    ).toEqual(["mine"]);
+    await expect(service.list({ agentId: "agent-b" })).resolves.toEqual([]);
+    await expect(service.get("mine")).resolves.toMatchObject({ id: "mine" });
+    for (const id of ["sibling", "upload"]) {
+      await expect(service.get(id)).resolves.toBeNull();
+      await expect(service.getContent(id)).resolves.toBeNull();
+    }
+  });
+
+  // TEST_SCENARIO: A request allowed two Agents holds the artifacts of both, and still no upload of the owner's own.
+  it("holds the artifacts of each Agent allowed, and no upload", async () => {
+    const service = await libraryFor(["agent-a", "agent-b"]);
+    expect((await service.list()).map((a) => a.id)).toEqual([
+      "mine",
+      "sibling",
+    ]);
+  });
+
+  // TEST_SCENARIO: The owner's request reaches every Agent of the account, so it keeps the whole library, uploads included.
+  it("leaves the owner's library whole", async () => {
+    const service = await libraryFor("*");
+    expect((await service.list()).map((a) => a.id)).toEqual([
+      "mine",
+      "sibling",
+      "upload",
+    ]);
+  });
+});
+
 describe("expiry sweeper", () => {
   async function sweeperOver(
     rows: ArtifactRow[],
@@ -866,6 +1171,7 @@ describe("expiry sweeper", () => {
             createdAt: new Date(),
             author: null,
           })),
+          dataRefs: [],
         });
       },
     };
@@ -921,7 +1227,11 @@ describe("restricted sharing permissions", () => {
     const { createArtifactLibraryService } =
       await import("../../modules/artifact-library/services/artifact-library-service.js");
     return createArtifactLibraryService({
+      pageData: pageDataStub(),
+      scanPage: scanPageScripts,
       ...idleAgentApiDeps(),
+      sealed: notSealed,
+      isRestrictedAgent: async () => false,
       surface,
       repo,
       owner: "o1",
@@ -940,6 +1250,7 @@ describe("restricted sharing permissions", () => {
     });
     expect(saved.viewers).toEqual(["alice@example.com"]);
     const viewer = createShareViewerService({
+      agentResource: async () => null,
       repo,
       artifacts: stubArtifacts({}),
     });
@@ -1121,29 +1432,6 @@ describe("restricted sharing permissions", () => {
       service.setSharing(row.id, { visibility: "private" }),
     ).resolves.toMatchObject({ visibility: "private" });
   });
-
-  it("projects agent metadata with its viewers but without future owner-only fields", async () => {
-    const { toAgentArtifact } =
-      await import("../../modules/artifact-library/agent-artifact.js");
-    const { toLibraryArtifact } =
-      await import("../../modules/artifact-library/services/artifact-library-service.js");
-    const artifact = {
-      ...toLibraryArtifact(
-        artifactRow({ visibility: "restricted" }),
-        "https://share.example.com",
-        ["private@example.com"],
-      ),
-      futurePrivateField: "private value",
-    };
-    const projected = toAgentArtifact(artifact);
-    expect(projected).not.toHaveProperty("futurePrivateField");
-    expect(projected).toMatchObject({
-      id: artifact.id,
-      visibility: "restricted",
-      viewers: ["private@example.com"],
-      internal_link: `platform://artifacts/${artifact.id}`,
-    });
-  });
 });
 
 describe("library service — interactive is settled at create", () => {
@@ -1151,7 +1439,11 @@ describe("library service — interactive is settled at create", () => {
     const { createArtifactLibraryService } =
       await import("../../modules/artifact-library/services/artifact-library-service.js");
     return createArtifactLibraryService({
+      pageData: pageDataStub(),
+      scanPage: scanPageScripts,
       ...idleAgentApiDeps(),
+      sealed: notSealed,
+      isRestrictedAgent: async () => false,
       surface: "ui",
       repo: {
         ...fakeRepo(rows),
@@ -1232,7 +1524,7 @@ describe("library service — interactive is settled at create", () => {
   });
 });
 
-describe("library service — an interactive artifact is never public", () => {
+describe("library service — only the owner makes an interactive artifact public", () => {
   async function serviceOver(
     rows: ArtifactRow[],
     surface: import("../../modules/artifact-library/services/artifact-library-service.js").ArtifactSurface = "ui",
@@ -1241,7 +1533,11 @@ describe("library service — an interactive artifact is never public", () => {
     const { createArtifactLibraryService } =
       await import("../../modules/artifact-library/services/artifact-library-service.js");
     return createArtifactLibraryService({
+      pageData: pageDataStub(),
+      scanPage: scanPageScripts,
       ...idleAgentApiDeps(),
+      sealed: notSealed,
+      isRestrictedAgent: async () => false,
       surface,
       repo,
       owner: "o1",
@@ -1250,15 +1546,46 @@ describe("library service — an interactive artifact is never public", () => {
     });
   }
 
+  /**
+   * TEST_SCENARIO: The owner makes an interactive page public in the Share
+   * dialog. The public link then serves a snapshot of the page, so the
+   * share takes one at once and the link never shows stale content.
+   */
   it.each(["private", "restricted"] as const)(
-    "refuses the public transition from %s and leaves the visibility as it was",
+    "lets the owner make it public from %s and takes a snapshot",
     async (visibility) => {
       const rows = [artifactRow({ interactive: true, visibility })];
-      const service = await serviceOver(rows);
+      const snapshotNow = vi.fn(() => Promise.resolve(null));
+      const { createArtifactLibraryService } =
+        await import("../../modules/artifact-library/services/artifact-library-service.js");
+      const service = createArtifactLibraryService({
+        pageData: { ...pageDataStub(), snapshotNow },
+        scanPage: scanPageScripts,
+        ...idleAgentApiDeps(),
+        sealed: notSealed,
+        isRestrictedAgent: async () => false,
+        surface: "ui",
+        repo: fakeRepo(rows),
+        owner: "o1",
+        shareBaseUrl: "http://share.localhost",
+        artifacts: stubArtifacts(),
+      });
       await expect(
         service.setSharing("a1", { visibility: "public" }),
-      ).rejects.toThrow(/cannot be public/);
-      expect(rows[0]!.visibility).toBe(visibility);
+      ).resolves.toMatchObject({ visibility: "public" });
+      expect(snapshotNow).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["mcp", "cli"] as const)(
+    "keeps %s from making it public",
+    async (surface) => {
+      const rows = [artifactRow({ interactive: true, visibility: "private" })];
+      const service = await serviceOver(rows, surface);
+      await expect(
+        service.setSharing("a1", { visibility: "public" }),
+      ).rejects.toThrow(/in the app's Share dialog/);
+      expect(rows[0]!.visibility).toBe("private");
     },
   );
 
@@ -1340,5 +1667,121 @@ describe("library service — an interactive artifact is never public", () => {
       visibility: "public",
       shareUrl: "http://share.localhost/a/slug-a",
     });
+  });
+});
+
+describe("library service — a version records only a Session its own Agent holds", () => {
+  async function serviceOver(
+    rows: ArtifactRow[],
+    held: readonly string[],
+    attributed: unknown[],
+  ) {
+    const { createArtifactLibraryService } =
+      await import("../../modules/artifact-library/services/artifact-library-service.js");
+    const asked: string[] = [];
+    const service = createArtifactLibraryService({
+      pageData: pageDataStub(),
+      scanPage: scanPageScripts,
+      ...idleAgentApiDeps(),
+      sealed: notSealed,
+      isRestrictedAgent: async () => false,
+      surface: "cli",
+      repo: {
+        ...fakeRepo(rows),
+        insertArtifact: (row) => {
+          const stored: ArtifactRow = {
+            ...row,
+            viewCount: 0,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          };
+          rows.push(stored);
+          return Promise.resolve(stored);
+        },
+        advanceVersion: (id, owner, _snapshot, patch) => {
+          const row = rows.find((a) => a.id === id && a.owner === owner);
+          if (!row) return Promise.resolve(null);
+          Object.assign(row, patch);
+          return Promise.resolve(row);
+        },
+        attributeVersion: (row) => {
+          attributed.push(row);
+          return Promise.resolve(true);
+        },
+      },
+      owner: "o1",
+      shareBaseUrl: "http://share.localhost",
+      artifacts: stubArtifacts({ put: () => Promise.resolve() }),
+      sessionHeld: (agentId, sessionId) => {
+        asked.push(`${agentId}/${sessionId}`);
+        return Promise.resolve(held.includes(`${agentId}/${sessionId}`));
+      },
+    });
+    return { service, asked };
+  }
+
+  // TEST_SCENARIO: a publish names the Session it came from; the version records it only when the artifact's own Agent holds that Session, and a Session the Agent does not hold leaves the version unattributed while the publish itself succeeds.
+  it("ties a new artifact's first version to a Session its Agent holds, and drops one it does not", async () => {
+    const attributed: unknown[] = [];
+    const { service, asked } = await serviceOver(
+      [],
+      ["agent-a/s-held"],
+      attributed,
+    );
+    const agent = { author: "agent" as const, agentId: "agent-a" };
+
+    const held = await service.create(
+      { title: "Report", content: "# r", sessionId: "s-held" },
+      agent,
+    );
+    const foreign = await service.create(
+      { title: "Other", content: "# o", sessionId: "s-of-another-agent" },
+      agent,
+    );
+
+    expect(foreign).toMatchObject({ version: 1, agentId: "agent-a" });
+    expect(asked).toEqual(["agent-a/s-held", "agent-a/s-of-another-agent"]);
+    expect(attributed).toEqual([
+      { artifactId: held.id, version: 1, owner: "o1", sessionId: "s-held" },
+    ]);
+  });
+
+  // TEST_SCENARIO: only a call that publishes a version records a Session: a new version is tied to it, a metadata change is not, and an owner's own upload, which belongs to no Agent, asks no runtime at all.
+  it("records the Session of a new version only, and never for an artifact of no Agent", async () => {
+    const rows = [
+      artifactRow({ id: "a1", agentId: "agent-a", kind: "markdown" }),
+      artifactRow({ id: "a2", agentId: null, kind: "markdown", slug: "s2" }),
+    ];
+    const attributed: unknown[] = [];
+    const { service, asked } = await serviceOver(
+      rows,
+      ["agent-a/s-held"],
+      attributed,
+    );
+
+    await service.update("a1", { content: "# v2", sessionId: "s-held" });
+    await service.update("a1", { title: "Renamed", sessionId: "s-held" });
+    await service.update("a2", { content: "# v2", sessionId: "s-held" });
+
+    expect(asked).toEqual(["agent-a/s-held"]);
+    expect(attributed).toEqual([
+      { artifactId: "a1", version: 2, owner: "o1", sessionId: "s-held" },
+    ]);
+  });
+
+  // TEST_SCENARIO: a publish without a Session asks no runtime and records nothing.
+  it("records nothing when the publish names no Session", async () => {
+    const attributed: unknown[] = [];
+    const { service, asked } = await serviceOver(
+      [],
+      ["agent-a/s-held"],
+      attributed,
+    );
+    await service.create(
+      { title: "Report", content: "# r" },
+      { author: "agent", agentId: "agent-a" },
+    );
+    expect(asked).toEqual([]);
+    expect(attributed).toEqual([]);
   });
 });

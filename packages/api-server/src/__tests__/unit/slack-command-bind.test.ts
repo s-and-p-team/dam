@@ -1,19 +1,13 @@
 import { createInspectableTtlStore } from "../helpers/ttl-store.js";
 import { describe, it, expect } from "vitest";
-import type { AgentsService } from "api-server-api";
-import {
-  createSlackWorker,
-  type SlackOAuthPending,
-} from "../../modules/channels/infrastructure/slack.js";
-import { createFakeSlackGateway } from "../../modules/channels/infrastructure/fake-slack-gateway.js";
-import { stubTurnAttendance } from "../helpers/turn-attendance.js";
-import { stubWorkspaceFiles } from "../helpers/workspace-files.js";
-import type { AcpClient } from "../../core/acp-client.js";
+import type { SlackOAuthPending } from "../../modules/channels/infrastructure/slack.js";
 import { configureLogger } from "../../core/logger.js";
-import { EventType, type DomainEvent } from "../../events.js";
-import { noArtifacts } from "../helpers/artifact-links.js";
+import { EventType } from "../../events.js";
+import {
+  SLACK_HARNESS_OWNER as OWNER,
+  slackWorkerHarness,
+} from "../helpers/slack-worker.js";
 
-const OWNER = "kc|owner-1";
 configureLogger({ level: "error", write: () => {} });
 
 type Binding = {
@@ -25,71 +19,45 @@ function harness(opts: {
   binding: Binding;
   linkedSub?: string | null;
   agentOwner?: string | null;
+  botAbsent?: boolean;
 }) {
-  const gw = createFakeSlackGateway();
-  const events: DomainEvent[] = [];
   const { store: pending, map: pendingMap } =
     createInspectableTtlStore<SlackOAuthPending>();
   const unbindCalls: string[] = [];
-  const acp = {
-    listSessions: async () => [],
-    sendPrompt: async () => "x",
-    triggerSession: () => Promise.reject(new Error("unused")),
-    turnStatus: async () => "unknown" as const,
-  } as unknown as AcpClient;
-  const agents = {
-    ensureReady: async () => {},
-  } as unknown as AgentsService;
-
-  const worker = createSlackWorker({
-    makeAcpClient: () => acp,
-    createGateway: () => gw,
-    agents: () => agents,
-    identityLinks: { resolve: async () => opts.linkedSub ?? null } as never,
-    oauthConfig: {
-      keycloakExternalUrl: "http://kc",
-      keycloakUrl: "http://kc",
-      keycloakRealm: "platform",
-      keycloakClientId: "c",
-      callbackUrl: "http://ui/api/slack/oauth/callback",
-    },
+  const { gw, events, worker } = slackWorkerHarness({
+    agentNames: {},
+    linkedSub: opts.linkedSub ?? undefined,
     pendingOAuthFlows: pending,
-    getInstanceOwner: async () => opts.agentOwner ?? OWNER,
-    ownerDisplayName: async () => null,
-    channelRegistry: {
-      resolveSlackBindings: async () =>
-        opts.binding
-          ? [
-              {
-                instanceName: opts.binding.instanceName,
-                owner: opts.binding.owner,
-                ambient: false,
-                isDefault: true,
-              },
-            ]
-          : [],
-    } as never,
-    unbindSlackChannel: async (_agentId: string, ch: string) => {
+    unbindSlackChannel: async (_agentId, ch) => {
       unbindCalls.push(ch);
     },
-    setSlackChannelAmbient: async () => {},
-    setSlackChannelHistory: async () => {},
-    agentsFor: () => ({}) as never,
-    ignoredApps: {
-      list: async () => [],
-      ignore: async () => true,
-      unignore: async () => true,
+    deps: {
+      getInstanceOwner: async () => opts.agentOwner ?? OWNER,
+      channelRegistry: {
+        resolveSlackBindings: async () =>
+          opts.binding
+            ? [
+                {
+                  instanceName: opts.binding.instanceName,
+                  owner: opts.binding.owner,
+                  ambient: false,
+                  isDefault: true,
+                },
+              ]
+            : [],
+      } as never,
     },
-    setSlackDefault: async () => true,
-    brand: { name: "DAM", short: "dam" },
-    isTermsAccepted: async () => true,
-    uiBaseUrl: "http://ui",
-    linkArtifacts: noArtifacts,
-    attendance: stubTurnAttendance(),
-    workspaceFiles: stubWorkspaceFiles(),
-    listWorkspaces: async () => [],
-    emit: (e) => events.push(e),
   });
+
+  for (const teamId of ["", "T-ORIGINAL", "T-SECOND"])
+    gw.setChannels(
+      ["C-1", "C-8", "C-9"].map((id) => ({
+        id,
+        name: id.toLowerCase(),
+        botIsMember: opts.botAbsent !== true,
+      })),
+      teamId,
+    );
 
   return {
     gw,
@@ -139,6 +107,20 @@ describe("slack /bind command", () => {
     expect(ack).toContain("Already connected here");
     expect(ack).toContain("joins them rather than replacing them");
     expect(h.pendingMap.size).toBe(1);
+  });
+
+  /**
+   * TEST_SCENARIO: an agent bound to a channel the app is not in could
+   * neither hear a mention nor post there, so the command says to invite the
+   * app first and mints no link (#7610).
+   */
+  it("in a channel the app is not in asks to invite it and mints no link", async () => {
+    const h = harness({ binding: null, botAbsent: true });
+    const ack = await h.command("bind", "U-7", "C-9");
+    expect(ack).toContain("I'm not in this channel yet");
+    expect(ack).toContain("/invite");
+    expect(ack).not.toContain("Connect an agent");
+    expect(h.pendingMap.size).toBe(0);
   });
 
   /**

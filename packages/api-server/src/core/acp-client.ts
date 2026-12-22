@@ -14,6 +14,7 @@ import {
   MODEL_REFUSED_BY_HARNESS_REASON,
   NO_MODEL_REASON,
   PIN_MODEL_METHOD,
+  PROVIDER_LISTING_FAILED_REASON,
 } from "agent-runtime-api";
 import { z } from "zod";
 import {
@@ -349,6 +350,7 @@ export interface SteerOpts {
   promptId: string;
   targetPromptId: string;
   signal?: AbortSignal;
+  channelRules?: string;
 }
 
 type SessionAttach =
@@ -416,6 +418,7 @@ export type SendPromptOpts = (
   onSession?: (sessionId: string, promptId?: string) => void;
   signal?: AbortSignal;
   surface?: string;
+  channelRules?: string;
   holdPermission?: PermissionHolder;
 };
 
@@ -706,6 +709,21 @@ const platformReason = (err: unknown): unknown =>
 export const refusedForNoModel = (err: unknown): boolean =>
   platformReason(err) === NO_MODEL_REASON;
 
+/**
+ * UNIT_BOUNDARY_DESCRIPTION: the runtime refused the turn because the
+ * session's model provider could not list its models, and that model is not
+ * in the provider's last good list, so no harness call would ever be made.
+ * The refusal's message is already what a person should read, and the same
+ * turn fails the same way until the provider lists again. Null for any other
+ * error.
+ */
+export function providerListingRefusal(err: unknown): string | null {
+  if (platformReason(err) !== PROVIDER_LISTING_FAILED_REASON) return null;
+  const message = (err as { message?: unknown } | null)?.message;
+  const text = typeof message === "string" ? message.trim() : "";
+  return text === "" ? null : text;
+}
+
 const HARNESS_REFUSED_MODEL_PREFIX =
   "The harness refused the session's model: ";
 
@@ -928,6 +946,9 @@ export function createAcpClient(opts: {
                   ...(sendOpts.surface !== undefined && {
                     surface: sendOpts.surface,
                   }),
+                  ...(sendOpts.channelRules !== undefined && {
+                    channelRules: sendOpts.channelRules,
+                  }),
                 },
               },
             });
@@ -973,7 +994,7 @@ export function createAcpClient(opts: {
     ): Promise<SteerOutcome> {
       const blocks: ContentBlock[] =
         typeof prompt === "string" ? [{ type: "text", text: prompt }] : prompt;
-      const { promptId, targetPromptId, signal } = steerOpts;
+      const { promptId, targetPromptId, signal, channelRules } = steerOpts;
       try {
         signal?.throwIfAborted();
         return await withAcpConnection(
@@ -990,7 +1011,11 @@ export function createAcpClient(opts: {
               prompt: blocks,
               _meta: {
                 steering: { idleBehavior: "promptRequired" },
-                platform: { promptId, targetPromptId },
+                platform: {
+                  promptId,
+                  targetPromptId,
+                  ...(channelRules !== undefined && { channelRules }),
+                },
               },
             });
             const aborted = new Promise<never>((_, reject) => {

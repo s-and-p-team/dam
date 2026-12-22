@@ -39,7 +39,7 @@ async function approvalCards(page: Page) {
 }
 
 /**
- * UNIT_BOUNDARY_DESCRIPTION: an agent's egress in the web UI: the Network section of its settings, where the owner writes and reads its rules, the approvals list on Home, where a waiting request is answered, and the prompt a chat shows for its agent's waiting requests. A rule an example writes is revoked when it ends, through the API.
+ * UNIT_BOUNDARY_DESCRIPTION: an agent's egress in the web UI: the Network section of its settings, where the owner writes and reads its rules, Notifications, where a waiting request is answered, and the prompt a chat shows for its agent's waiting requests. A rule an example writes is revoked when it ends, through the API.
  */
 export function uiEgress(world: World, pages: Pages): EgressDriver {
   const openChat = async (
@@ -153,6 +153,17 @@ export function uiEgress(world: World, pages: Pages): EgressDriver {
           .getByTestId("chat-egress-approval")
           .filter({ hasText: named(request) }),
       ).toBeVisible({ timeout: 30_000 });
+    },
+    async expectContent(person, _agentName, request, header, body) {
+      const page = await pages.of(person);
+      const content = (await approvalCards(page))
+        .filter({ hasText: named(request) })
+        .getByTestId("egress-request-content");
+      await expect(content).toContainText(
+        `${header.name.toLowerCase()}: ${header.value}`,
+        { timeout: 30_000 },
+      );
+      await expect(content).toContainText(body);
     },
     async answerOnceInChat(person, agentName) {
       const page = await pages.of(person);

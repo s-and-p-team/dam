@@ -1,4 +1,6 @@
-import { isNonNullObject } from "api-server-api";
+import { isNonNullObject, SessionType } from "api-server-api";
+import { withLeadingText } from "./channel-rules.js";
+import { pageConversationContract } from "./page-conversation-turn.js";
 
 const DIRECT_SURFACES = new Set(["ui", "cli"]);
 
@@ -20,33 +22,35 @@ export function directTurnContract(): string {
   ].join("\n");
 }
 
-function isTextBlock(
-  block: unknown,
-): block is Record<string, unknown> & { type: "text"; text: string } {
-  return (
-    isNonNullObject(block) &&
-    block.type === "text" &&
-    typeof block.text === "string"
-  );
-}
-
-function withContract(prompt: unknown[]): unknown[] {
-  const contract = directTurnContract();
-  const first = prompt.findIndex(isTextBlock);
-  if (first === -1) return [{ type: "text", text: contract }, ...prompt];
-  return prompt.map((block, i) =>
-    i === first && isTextBlock(block)
-      ? { ...block, text: `${contract}\n\n${block.text}` }
-      : block,
-  );
-}
-
-export function frameDirectTurn(frame: object): object {
+function framed(frame: object, contract: string): object {
   if (!isNonNullObject(frame)) return frame;
   const params = frame.params;
   if (!isNonNullObject(params) || !Array.isArray(params.prompt)) return frame;
   return {
     ...frame,
-    params: { ...params, prompt: withContract(params.prompt) },
+    params: { ...params, prompt: withLeadingText(params.prompt, contract) },
   };
+}
+
+export function frameDirectTurn(frame: object): object {
+  return framed(frame, directTurnContract());
+}
+
+/**
+ * UNIT_BOUNDARY_DESCRIPTION: the one block a prompt typed in the UI or the
+ * CLI carries to the harness, chosen by its Session. A Page Conversation
+ * keeps its key where a messenger's Session keeps its thread, so it gets its
+ * own block in place of the how-to-respond contract, never both. A Session a
+ * messenger thread holds gets the how-to-respond contract, and any other
+ * Session gets the prompt as it was typed.
+ */
+export function frameDirectPrompt(
+  frame: object,
+  session:
+    { type?: string; threadTs?: string; customTitle?: string } | undefined,
+): object {
+  if (session?.type === SessionType.PageConversation)
+    return framed(frame, pageConversationContract(session));
+  if (session?.threadTs !== undefined) return frameDirectTurn(frame);
+  return frame;
 }

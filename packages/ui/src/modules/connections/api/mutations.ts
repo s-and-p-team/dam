@@ -68,7 +68,10 @@ export function useCreateConnection() {
   return useMutation({
     ...trpc.connections.create.mutationOptions(),
     meta: {
-      invalidates: [trpc.connections.list.queryKey()],
+      invalidates: [
+        trpc.connections.list.queryKey(),
+        trpc.connections.restrictedOffer.pathKey(),
+      ],
       errorToast: "Couldn't create connection",
     },
   });
@@ -91,6 +94,7 @@ export function useUpdateConnection(opts?: { silent?: boolean }) {
     meta: {
       invalidates: [
         trpc.connections.list.queryKey(),
+        trpc.connections.restrictedOffer.pathKey(),
         trpc.connections.getAgentConnections.queryKey(),
         trpc.connections.getProviderBalance.queryKey(),
       ],
@@ -107,6 +111,7 @@ export function useDeleteConnection() {
     meta: {
       invalidates: [
         trpc.connections.list.queryKey(),
+        trpc.connections.restrictedOffer.pathKey(),
         trpc.connections.getAgentConnections.queryKey(),
         trpc.attention.pathKey(),
       ],
@@ -142,13 +147,6 @@ export function useProbeClusterCa() {
   return useMutation({
     ...trpc.connections.probeClusterCa.mutationOptions(),
     meta: { errorToast: "Couldn't reach the cluster API" },
-  });
-}
-
-export function useProbeGitHubAppInstallation() {
-  return useMutation({
-    ...trpc.connections.probeGitHubAppInstallation.mutationOptions(),
-    meta: { suppressErrorToast: true },
   });
 }
 
@@ -216,6 +214,7 @@ export function useMoveConnectionToHost() {
     meta: {
       invalidates: [
         trpc.connections.list.queryKey(),
+        trpc.connections.restrictedOffer.pathKey(),
         trpc.connections.getAgentConnections.queryKey(),
       ],
       suppressErrorToast: true,

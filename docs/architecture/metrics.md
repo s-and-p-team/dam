@@ -1,11 +1,11 @@
 # Metrics (spend read path)
 
-Last verified: 2026-12-02
+Last verified: 2026-12-11
 
-The **metrics** subsystem reads what agents reported about their own spend from the telemetry store that [observability](observability.md) fills.
-It backs the **earlier estimates** on the Settings Usage tab, and an agent's own read of its runs: numbers, logs and spans.
+The **metrics** subsystem reads per-call model telemetry from the telemetry store that [observability](observability.md) fills.
+It backs the recent-call detail in `dam metrics` and an agent's own read of its runs: numbers, logs and spans.
 It also owns the **Session directory**, which records what kind each Session is.
-Every other spend figure reads Metered Spend, which the gateway measures ([spend-limits](spend-limits.md)).
+Every spend total reads Metered Spend, which the gateway measures ([spend-limits](spend-limits.md)).
 
 ## How it works
 
@@ -13,26 +13,11 @@ The subsystem lives in the `api-server`; the `controller` and `agent-runtime` ta
 It is a query surface over the telemetry store: it changes nothing and emits no events.
 The raw traces and log records behind the numbers are read by [agent-telemetry](agent-telemetry.md), which shares its owner scoping.
 
-### The earlier estimates
+### Recent calls
 
-For 30 days after the measuring start of Metered Spend, a user can open the spend that each agent reported about itself.
-Two reads serve it, both scoped to the caller's own agents:
-
-- **Overview**: tokens and cost per model, runtime per Session, and the most recent calls, over an optional window.
-- **Spend breakdown**: over a time range, spend per model, per agent, per day and per session kind, in one read.
-
-A Session's spend includes the harness runs it started, such as a `claude -p` subshell.
-These runs share the Session's trace, so the read folds them into the Session that started them.
-Spend that an agent drove through an Invocation already counts for the root driver, because the gateway stamps the driver's id on the target's records.
-
-A live agent's name comes from the platform, never from telemetry.
-Only a deleted agent falls back to the latest name in its own records.
-The per-day rollup takes the client's time zone, because a day is a wall-clock boundary.
-
-The numbers come from one log record per model call.
-On a runtime with the [Model Router](harness-config.md#the-model-router), the router writes that record for every call on every harness.
-The read sums an agent from the router's records when it has any, else from the harness's own, so no call is summed twice.
-A call the router could not count is still a record, and each total says how many such calls it holds, so a total reads as a floor.
+An owner-scoped overview read returns the most recent model calls over an optional window and Session filter, paired with Metered Spend in `dam metrics`.
+Each row comes from one log record per model call, preferring the [Model Router](harness-config.md#the-model-router) record over the harness record so no call appears twice.
+A Session filter folds in harness runs that share the Session's trace, such as a `claude -p` subshell.
 
 ### Provider budgets
 
@@ -45,28 +30,25 @@ A provider that does not answer reads as unavailable, never as zero.
 
 ### The agent's own read
 
-Three platform tools serve an agent rather than a person:
+An agent reads its own runs through the [CLI](cli.md), with the key of its own the platform issues it, as a person does:
 
-- `get_metrics`: spend totals and the per-model split over a window, with optional rows per Session, per call or per sub-agent.
-- `get_logs`: every record the agent emitted, so errors and tool decisions are reachable.
-- `get_spans`: the span structure of a run, read from the trace store, so it also answers for a harness that exports traces alone.
+- `dam metrics`: spend totals and the per-model, per-sub-agent and per-Session split over a window, with the latest calls.
+- `dam telemetry export`: every record the agent emitted, so errors and tool decisions are reachable, or the span structure of its runs.
+- `dam spend status`: its spend limits today and what is left.
 
-Each tool is pinned server-side to the calling agent: the agent names no id, so it reads only its own runs.
-That pinning rests on the gateway's identity, which the agent cannot forge.
+The agent names itself, and its key reads only itself and its sub-agents ([access](access.md#api-keys)).
 The cost figures come from Metered Spend and answer on every deployment.
 The per-call rows, the logs and the spans come from the telemetry store.
 
-A root driver reads its own delegation tree, with a row per sub-agent, and a sub-agent reads the calls it made itself.
-Every read takes an optional Session, and the cost figures then cover that Session and the sub-agents spawned from it.
+A parent reads what it pays for, with a row per sub-agent, and a sub-agent reads the calls it made itself.
+Every read takes an optional Session, and the cost figures then cover that Session.
 Every read has a bounded window and page size, so no call scans the whole retention.
 A capped list carries a flag that says so, and rows come with a note that they do not sum to the totals.
 A session that a span read cannot resolve is reported as unresolved, not as empty.
 
-The case-study edition carries no cost, so nothing consent-gated depends on these reads ([case-studies](case-studies.md)).
-
 ### The Session directory
 
-The kind of a Session, such as a chat, a Channel, a schedule or a terminal, is agent-owned state on the agent's own disk.
+The kind of a Session, such as a chat, a Channel or a schedule, is agent-owned state on the agent's own disk.
 That disk is detached while the agent sleeps and reclaimed when the agent is deleted, while its spend outlives both.
 So the directory copies one fact per Session, its kind, into Postgres.
 It is not a second Session store, and nothing reads Sessions from it.
@@ -93,20 +75,17 @@ Spend history is a bill, and it must not shrink when an agent is deleted.
 ### Without a telemetry store
 
 The telemetry store is optional and off by default.
-Without it, every read of the earlier estimates fails loud rather than returning nothing, because an empty answer would misreport a bill as zero.
-The Usage screens read Metered Spend, so they keep working, and the link to the earlier estimates is hidden.
+Without it, the overview read fails with a precondition error so callers can distinguish missing telemetry from no calls, while the Usage screens keep working from Metered Spend.
 The agent's own read answers that telemetry is not available, as a success, so an unattended agent can say so and carry on.
 
 ## Guarantees
 
 - Attribution is gateway-stamped and unforgeable; the counters are what the agent reported, and the read does not verify them.
-- An agent can only pollute its own spend, never make its telemetry appear under another user or read another user's.
-- The agent's name is display only; the gateway-stamped id is the sole key for whose spend a record is.
-- An agent's tools read only that agent's own runs.
+- An agent can only pollute its own telemetry, never make it appear under another user or read another user's.
+- An agent's own key reads only that agent's runs and those of its sub-agents.
 - A read never widens past the caller's owned agents, and narrowing an argument can only shrink the scope.
-- Deleting an agent never removes its spend from its owner's history.
-- An empty earlier-estimates read never stands for zero spend: without a store it fails.
-- Metered Spend and the figures here are different numbers and need not agree.
+- Deleting an agent never removes its history from its owner's owned set.
+- Without a telemetry store, the overview read fails rather than returning an empty call list.
 
 ## Related
 

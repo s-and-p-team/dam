@@ -136,7 +136,6 @@ export interface TemplateView {
   tags?: string[];
   docsUrl?: string;
   releaseNotesUrl?: string;
-  setupNote?: { title: string; body: string };
   experimental: boolean;
 }
 
@@ -175,6 +174,7 @@ export interface AgentView {
   whisper: boolean;
   webSearchControl: boolean;
   sentry: boolean;
+  restricted: boolean;
   grantedSecretIds: string[];
   grantedConnectionIds: string[];
   state: AgentState;
@@ -212,12 +212,12 @@ export interface AgentView {
       | "createdAt"
     >)[];
   kbTemplateId: string | null;
-  kbShareRoots?: string[];
   starterKit: string | null;
   starterKitOnboarded: string | null;
   onboardingSteps?: OnboardingStep[];
-  spawnedBy: string | null;
   environmentOf: string | null;
+  /** UNIT_BOUNDARY_DESCRIPTION: the stored parent of a sub-agent, sent with each Agent the list returns; null for an Agent that is no sub-agent. One Agent read alone carries none. */
+  parentId?: string | null;
   kind?: AgentKind;
   access: AgentAccess;
 }

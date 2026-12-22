@@ -1,22 +1,25 @@
 import { randomBytes } from "node:crypto";
 import { TRPCError } from "@trpc/server";
+import { match } from "ts-pattern";
 import {
+  accountOfUser,
   ENVIRONMENT_EXPIRY_DEFAULT_DAYS,
   type Agent,
   type AgentEnvironmentMembersView,
   type AgentEnvironmentView,
+  type AgentPrincipal,
+  type AgentResource,
   type AgentsService,
-  type ChildConnections,
-  type ChildEgress,
   type EnvironmentAgentLookup,
   type EnvironmentEndpoint,
   type EnvironmentMemberAgent,
   type EnvironmentView,
   type MembersUpdate,
+  type Principal,
   type SharedEnvironmentView,
 } from "api-server-api";
+import { isUniqueViolation } from "../../../core/db-errors.js";
 import { securityLog } from "../../../core/security-log.js";
-import { environmentCreateInput } from "../../agents/index.js";
 import {
   clampExpiry,
   clampIdleTimeout,
@@ -30,12 +33,12 @@ import {
   NEVER_SLEEPS_MIN,
 } from "../domain/environment.js";
 import type { EnvironmentsRepository } from "../infrastructure/environments-repository.js";
-import { effectiveAccess } from "../domain/gate.js";
+import { effectiveAccess, sharedWithAgent } from "../domain/gate.js";
 import type { MembersRepository } from "../infrastructure/members-repository.js";
+import { createEnvironmentResources } from "./environment-resource.js";
 
 export interface EnvironmentsConfig {
   urlTemplate: string | null;
-  maxPerAgent: number;
   expiryMaxDays: number;
   idleTimeoutDefaultMin: number;
   idleTimeoutMaxMin: number;
@@ -43,10 +46,6 @@ export interface EnvironmentsConfig {
 
 export interface CreateEnvironmentInput {
   name: string;
-  // UNIT_BOUNDARY_DESCRIPTION: which of the owning agent's connections the Environment holds: none, as an Environment always has; all of them, kept in step with the owning agent's; or the ones named, each the owning agent's, copied once.
-  connections?: ChildConnections;
-  // UNIT_BOUNDARY_DESCRIPTION: whose rules decide its requests: the owning agent's, live (the default), or its own, open or scoped.
-  egress?: ChildEgress;
   endpoints: EnvironmentEndpoint[];
   storage?: string;
   expiresAt?: ExpiryRequest;
@@ -55,20 +54,22 @@ export interface CreateEnvironmentInput {
 }
 
 export interface UpdateEnvironmentInput {
+  name?: string;
   expiresAt?: ExpiryRequest;
   idleTimeoutMin?: IdleTimeoutRequest;
   // UNIT_BOUNDARY_DESCRIPTION: readiness paths by endpoint name; null removes one, so the endpoint is ready once its port answers.
   ready?: Record<string, string | null>;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: an Agent of any owner, by its id, as a list shows it: its name, its owner's display name, and whether it is an Environment, which no list may name.
+// UNIT_BOUNDARY_DESCRIPTION: an Agent of any owner, by its id, as a list shows it: its name, its owner's display name, whether it is an Environment, which no list may name, and whether it is a Restricted Agent, which no list may name either.
 export interface AgentDirectory {
   describe(agentId: string): Promise<{
     name: string;
     ownerName: string | null;
     environment: boolean;
+    restricted: boolean;
   } | null>;
-  // UNIT_BOUNDARY_DESCRIPTION: an Environment's Owning Agent and owner by name, for an Agent it is shared with; the Agents of another owner are read here, never through that owner's agents service.
+  // UNIT_BOUNDARY_DESCRIPTION: an Environment's parent and owner by name, for an Agent it is shared with; the Agents of another owner are read here, never through that owner's agents service.
   environmentState(agentId: string): Promise<string>;
 }
 
@@ -77,6 +78,8 @@ export interface EnvironmentsDeps {
   repo: EnvironmentsRepository;
   members: MembersRepository;
   editorsOf: (owningAgentId: string) => Promise<string[]>;
+  // UNIT_BOUNDARY_DESCRIPTION: an Agent of any owner as the one access decision reads it, by its id: null when it does not exist.
+  agentResource: (agentId: string) => Promise<AgentResource | null>;
   directory: AgentDirectory;
   agents: AgentsService;
   config: EnvironmentsConfig;
@@ -84,27 +87,22 @@ export interface EnvironmentsDeps {
   now?: () => Date;
 }
 
-export interface OwningAgentEnvironments {
-  idleTimeout: { defaultMin: number; maxMin: number };
-  // UNIT_BOUNDARY_DESCRIPTION: whether the Agent may own Environments (its owner has the feature); without it, it only lists those shared with it.
-  manage: boolean;
-  create(input: CreateEnvironmentInput): Promise<AgentEnvironmentView>;
-  list(): Promise<AgentEnvironmentView[]>;
-  // UNIT_BOUNDARY_DESCRIPTION: the Environments other Agents' lists share with this Agent, read-only.
-  shared(): Promise<SharedEnvironmentView[]>;
+export interface EnvironmentsServiceImpl {
+  // UNIT_BOUNDARY_DESCRIPTION: a new App of the owning Agent, with no Connection and no network rule of its own.
+  create(
+    owningAgentId: string,
+    input: CreateEnvironmentInput,
+    by: Principal,
+  ): Promise<AgentEnvironmentView>;
+  // UNIT_BOUNDARY_DESCRIPTION: an Agent's own Apps as it reads them: how many may open each, never who.
+  ofAgent(owningAgentId: string): Promise<AgentEnvironmentView[]>;
+  // UNIT_BOUNDARY_DESCRIPTION: the Apps other Agents' lists share with this Agent, read-only.
+  sharedWith(agentId: string): Promise<SharedEnvironmentView[]>;
   update(
-    name: string,
+    id: string,
     input: UpdateEnvironmentInput,
   ): Promise<AgentEnvironmentView>;
-  wake(name: string): Promise<void>;
-  delete(name: string): Promise<void>;
-}
-
-export interface EnvironmentsServiceImpl {
-  forOwningAgent(
-    owningAgentId: string,
-    opts?: { manage: boolean },
-  ): OwningAgentEnvironments;
+  wake(id: string): Promise<void>;
   list(owningAgentId: string): Promise<EnvironmentView[]>;
   listAll(): Promise<EnvironmentView[]>;
   agentMembers(owningAgentId: string): Promise<AgentEnvironmentMembersView>;
@@ -114,38 +112,17 @@ export interface EnvironmentsServiceImpl {
   ): Promise<AgentEnvironmentMembersView>;
   setMembers(id: string, update: MembersUpdate): Promise<EnvironmentView>;
   lookupAgent(agentId: string): Promise<EnvironmentAgentLookup>;
-  extend(id: string, expiresAt: ExpiryRequest): Promise<EnvironmentView>;
   setAwake(id: string, awake: boolean): Promise<EnvironmentView>;
-  delete(id: string): Promise<void>;
-  remove(record: EnvironmentRecord, actor: string): Promise<void>;
+  delete(id: string, by: Principal): Promise<void>;
+  // UNIT_BOUNDARY_DESCRIPTION: deletes an App and logs who did: a person, an Agent, or the owner's own sweep of an expired one.
+  remove(record: EnvironmentRecord, by: Principal | string): Promise<void>;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the connections an Environment is created with, as its inheritance records them. A named connection the owning agent does not hold is refused, and so is any connection on an Environment whose egress is open, which holds none.
-function environmentConnections(
-  input: Pick<CreateEnvironmentInput, "connections" | "egress">,
-  owningGrants: readonly string[],
-): { connectionsFrom: "parent" | "subset" | "none"; connectionIds: string[] } {
-  const connections = input.connections ?? "none";
-  if (isOpenEgress(input.egress) && connections !== "none")
-    refuse('an Environment with egress "open" holds no connections');
-  if (connections === "parent")
-    return { connectionsFrom: "parent", connectionIds: [...owningGrants] };
-  if (connections === "none")
-    return { connectionsFrom: "none", connectionIds: [] };
-  const held = new Set(owningGrants);
-  const missing = connections.filter((id) => !held.has(id));
-  if (missing.length > 0)
-    refuse(
-      `connections not granted to the owning agent: ${missing.join(", ")}`,
-    );
-  return { connectionsFrom: "subset", connectionIds: [...connections] };
-}
-
-function isOpenEgress(egress: ChildEgress | undefined): boolean {
-  return (
-    egress === "open" ||
-    (typeof egress === "object" && egress !== null && "open" in egress)
-  );
+function agentNaming(owningAgentName: string, name: string) {
+  return {
+    name: environmentAgentName(owningAgentName, name),
+    description: `App ${name} of ${owningAgentName}`,
+  };
 }
 
 function withReadyPaths(
@@ -189,8 +166,8 @@ function refuse(
  * owning Agent; a row beside it holds its host label, endpoints and expiry,
  * its Agent carries the idle timeout it sleeps after; either may be "never",
  * set by the owner or the owning Agent, whoever changed it last,
- * and the owner alone adds people to one Environment, beside the people of its
- * Agent, whom the owner and the Agent's editors name. A `start` command becomes its first Startup Item through the
+ * and the owner alone names the people and Agents who open one Environment,
+ * and those who open every Environment of its Agent. A `start` command becomes its first Startup Item through the
  * runtime channel. The owning Agent wakes a sleeping one before it opens the
  * Environment Link, which reaches only a running machine. Deleting one deletes
  * its Agent through the agents service, so the Agent's own cleanup runs too.
@@ -199,6 +176,10 @@ export function createEnvironmentsService(
   deps: EnvironmentsDeps,
 ): EnvironmentsServiceImpl {
   const now = deps.now ?? (() => new Date());
+  const environmentResource = createEnvironmentResources({
+    agentResource: deps.agentResource,
+    members: deps.members,
+  });
 
   function view(
     record: EnvironmentRecord,
@@ -294,13 +275,27 @@ export function createEnvironmentsService(
     });
   }
 
-  // UNIT_BOUNDARY_DESCRIPTION: the Agent ids a person saves on a list, each checked to name an Agent that exists and is not an Environment, of any owner; the first that does not refuses the whole list, so nothing is saved that would open nothing.
-  async function checkedAgentIds(agentIds: string[]): Promise<string[]> {
+  // UNIT_BOUNDARY_DESCRIPTION: the Agent ids a person saves on a list, each checked to name an Agent that exists and is neither an Environment nor a Restricted Agent, of any owner; the first that does not refuses the whole list, so nothing is saved that would open nothing, and no Restricted Agent opens an App it did not start. The lists of a Restricted Agent's Apps name no Agent at all: only people open them.
+  async function checkedAgentIds(
+    owningAgentId: string,
+    agentIds: string[],
+  ): Promise<string[]> {
     const unique = [...new Set(agentIds.map((id) => id.trim()))];
+    if (
+      unique.length > 0 &&
+      (await deps.directory.describe(owningAgentId))?.restricted === true
+    )
+      refuse(
+        "This agent is restricted, so no other agent opens its Apps: only people do.",
+      );
     for (const id of unique) {
       const described = await deps.directory.describe(id);
       if (!described || described.environment)
-        refuse(`${id} is not an agent that can open an Environment`);
+        refuse(`${id} is not an agent that can open an App`);
+      if (described.restricted)
+        refuse(
+          `${id} is a restricted agent, so it opens no App it did not start`,
+        );
     }
     return unique;
   }
@@ -349,15 +344,14 @@ export function createEnvironmentsService(
   async function owningAgent(id: string): Promise<Agent> {
     const agent = await deps.agents.get(id);
     if (!agent) refuse("no such agent", "NOT_FOUND");
-    if (agent.spec.environmentOf)
-      refuse("an Environment cannot own Environments");
+    if (agent.spec.environmentOf) refuse("an App cannot own Apps");
     return agent;
   }
 
   async function ownRecord(id: string): Promise<EnvironmentRecord> {
     const record = await deps.repo.get(id);
     if (!record || record.owner !== deps.owner)
-      refuse("no such Environment", "NOT_FOUND");
+      refuse("no such App", "NOT_FOUND");
     return record;
   }
 
@@ -380,186 +374,204 @@ export function createEnvironmentsService(
     return resolved;
   }
 
+  function actorOf(by: Principal | string): {
+    actor: string;
+    actorKind: "user" | "agent";
+  } {
+    if (typeof by !== "string") return { actor: by.id, actorKind: by.kind };
+    return { actor: by, actorKind: by === deps.owner ? "user" : "agent" };
+  }
+
   async function remove(
     record: EnvironmentRecord,
-    actor: string,
+    by: Principal | string,
   ): Promise<void> {
     await deps.agents.delete(record.agentId);
     await deps.repo.delete(record.agentId);
     securityLog("info", "environment.delete", {
       category: "resource",
-      actor,
-      actorKind: actor === deps.owner ? "user" : "agent",
+      ...actorOf(by),
       agentId: record.agentId,
       result: "success",
     });
   }
 
-  function forOwningAgent(
+  async function create(
     owningAgentId: string,
-    opts: { manage: boolean } = { manage: true },
-  ): OwningAgentEnvironments {
-    async function createUnder(
-      input: CreateEnvironmentInput,
-    ): Promise<AgentEnvironmentView> {
-      const owning = await owningAgent(owningAgentId);
-      if (await deps.repo.findByName(owningAgentId, input.name))
-        refuse(`an Environment named ${input.name} already exists`, "CONFLICT");
-      const held = await deps.repo.listByOwningAgent(owningAgentId);
-      if (held.length >= deps.config.maxPerAgent)
-        refuse(
-          `this agent already holds ${held.length} Environments, the most it may; delete one first`,
-          "PRECONDITION_FAILED",
-        );
-      const expiresAt = expiry(input.expiresAt);
-      const hibernationTimeoutMin = idleTimeout(input.idleTimeoutMin);
-      const agent = await deps.agents.create(
-        environmentCreateInput({
-          parentAgentId: owningAgentId,
-          ...environmentConnections(
-            input,
-            owning.spec.grantedConnectionIds ?? [],
-          ),
-          ...(input.egress ? { egress: input.egress } : {}),
-          name: environmentAgentName(owning.name, input.name),
-          description: `Environment ${input.name} of ${owning.name}`,
-          hibernationTimeoutMin,
-          ...(input.storage ? { storage: input.storage } : {}),
-        }),
-      );
-      const record: EnvironmentRecord = {
-        agentId: agent.id,
-        owningAgentId,
-        owner: deps.owner,
-        name: input.name,
-        host: environmentHost(input.name, randomBytes(3).toString("hex")),
-        endpoints: input.endpoints,
-        expiresAt,
-        createdAt: now(),
-      };
-      try {
-        await deps.repo.insert(record);
-        const after = await deps.repo.listByOwningAgent(owningAgentId);
-        if (after.length > deps.config.maxPerAgent)
-          refuse(
-            `this agent already holds ${after.length - 1} Environments, the most it may; delete one first`,
-            "PRECONDITION_FAILED",
-          );
-        if (input.start) await deps.startCommand(agent.id, input.start);
-      } catch (err) {
-        await deps.agents.delete(agent.id).catch(() => undefined);
-        await deps.repo.delete(agent.id).catch(() => undefined);
-        throw err;
-      }
-      securityLog("info", "environment.create", {
-        category: "resource",
-        actor: owningAgentId,
-        actorKind: "agent",
-        agentId: agent.id,
-        result: "success",
-      });
-      return forAgent(await viewOf(record, agent));
-    }
-
-    async function byName(name: string): Promise<EnvironmentRecord> {
-      const record = await deps.repo.findByName(owningAgentId, name);
-      if (!record || record.owner !== deps.owner)
-        refuse(`no Environment named ${name}`, "NOT_FOUND");
-      return record;
-    }
-
-    return {
-      idleTimeout: {
-        defaultMin: deps.config.idleTimeoutDefaultMin,
-        maxMin: deps.config.idleTimeoutMaxMin,
-      },
-      manage: opts.manage,
-      create: createUnder,
-
-      async list() {
-        const all = await views(
-          await deps.repo.listByOwningAgent(owningAgentId),
-        );
-        return Promise.all(all.map(forAgent));
-      },
-
-      async shared() {
-        const ids = await deps.members.environmentsSharedWith(owningAgentId);
-        const out: SharedEnvironmentView[] = [];
-        for (const id of ids) {
-          const record = await deps.repo.get(id);
-          if (!record || record.owningAgentId === owningAgentId) continue;
-          const owning = await deps.directory.describe(record.owningAgentId);
-          if (!owning) continue;
-          out.push({
-            id: record.agentId,
-            name: record.name,
-            sharedWithYou: true,
-            owningAgentName: owning.name,
-            ownerName: owning.ownerName,
-            endpoints: record.endpoints.map((e) => ({
-              ...e,
-              url: endpointUrl(deps.config.urlTemplate, e.name, record.host),
-            })),
-            expiresAt: record.expiresAt?.toISOString() ?? "never",
-            state: await deps.directory.environmentState(record.agentId),
-          });
-        }
-        return out;
-      },
-
-      async update(name, input) {
-        if (
-          input.expiresAt === undefined &&
-          input.idleTimeoutMin === undefined &&
-          input.ready === undefined
+    input: CreateEnvironmentInput,
+    by: Principal,
+  ): Promise<AgentEnvironmentView> {
+    const owning = await owningAgent(owningAgentId);
+    if (await deps.repo.findByName(owningAgentId, input.name))
+      refuse(`an App named ${input.name} already exists`, "CONFLICT");
+    const expiresAt = expiry(input.expiresAt);
+    const hibernationTimeoutMin = idleTimeout(input.idleTimeoutMin);
+    const made = await deps.agents.createEnvironment({
+      parentId: owningAgentId,
+      ...agentNaming(owning.name, input.name),
+      hibernationTimeoutMin,
+      ...(input.storage ? { storage: input.storage } : {}),
+      connectionIds: [],
+    });
+    if (!made.ok)
+      return match(made.error)
+        .with({ type: "ParentNotFound" }, () =>
+          refuse("no such agent", "NOT_FOUND"),
         )
+        .with({ type: "ParentHoldsNone", why: "environment" }, () =>
+          refuse("an App cannot own Apps"),
+        )
+        .with({ type: "ParentHoldsNone", why: "subAgent" }, () =>
           refuse(
-            "nothing to change: give an expiry, an idle timeout or readiness paths",
-          );
-        const record = await byName(name);
-        const patch: Partial<
-          Pick<EnvironmentRecord, "expiresAt" | "endpoints">
-        > = {};
-        if (input.expiresAt !== undefined)
-          patch.expiresAt = expiry(input.expiresAt);
-        if (input.ready !== undefined)
-          patch.endpoints = withReadyPaths(record.endpoints, input.ready);
-        const hibernationTimeoutMin =
-          input.idleTimeoutMin === undefined
-            ? undefined
-            : idleTimeout(input.idleTimeoutMin);
-        if (Object.keys(patch).length > 0)
-          await deps.repo.update(record.agentId, patch);
-        const agent =
-          hibernationTimeoutMin === undefined
-            ? await deps.agents.get(record.agentId)
-            : await deps.agents.update({
-                id: record.agentId,
-                hibernationTimeoutMin,
-              });
-        return forAgent(await viewOf({ ...record, ...patch }, agent));
-      },
-
-      async wake(name) {
-        const woke = await deps.agents.wake((await byName(name)).agentId);
-        if (woke.ok) return;
-        if (woke.error.type === "AgentDisabled")
+            "a sub-agent makes no App: an App is a sub-agent, and sub-agents are one level deep",
+          ),
+        )
+        .with({ type: "NotHeld" }, ({ connectionId }) =>
+          refuse(`${connectionId} is not a connection this agent holds`),
+        )
+        .with({ type: "TooMany" }, ({ limit }) =>
           refuse(
-            `${name} is disabled; it does not wake until it is enabled again`,
+            `this agent already holds ${String(limit)} sub-agents and Apps, the most it may; delete one first`,
             "PRECONDITION_FAILED",
-          );
-        refuse(`no Environment named ${name}`, "NOT_FOUND");
-      },
+          ),
+        )
+        .exhaustive();
+    const agent = made.value;
+    const record: EnvironmentRecord = {
+      agentId: agent.id,
+      owningAgentId,
+      owner: deps.owner,
+      name: input.name,
+      host: environmentHost(input.name, randomBytes(3).toString("hex")),
+      endpoints: input.endpoints,
+      expiresAt,
+      createdAt: now(),
+    };
+    try {
+      await deps.repo.insert(record);
+      if (input.start) await deps.startCommand(agent.id, input.start);
+    } catch (err) {
+      await deps.agents.delete(agent.id).catch(() => undefined);
+      await deps.repo.delete(agent.id).catch(() => undefined);
+      throw err;
+    }
+    securityLog("info", "environment.create", {
+      category: "resource",
+      ...actorOf(by),
+      agentId: agent.id,
+      result: "success",
+    });
+    return forAgent(await viewOf(record, agent));
+  }
 
-      async delete(name) {
-        await remove(await byName(name), owningAgentId);
+  async function sharedWith(agentId: string): Promise<SharedEnvironmentView[]> {
+    const itself: AgentPrincipal = {
+      kind: "agent",
+      id: agentId,
+      account: {
+        kind: "account",
+        id: accountOfUser(deps.owner),
+        owner: deps.owner,
       },
     };
+    const ids = await deps.members.environmentsSharedWith(agentId);
+    const out: SharedEnvironmentView[] = [];
+    for (const id of ids) {
+      const record = await deps.repo.get(id);
+      if (!record) continue;
+      const environment = await environmentResource(record);
+      if (environment === null || !sharedWithAgent(itself, environment))
+        continue;
+      const owning = await deps.directory.describe(record.owningAgentId);
+      if (!owning) continue;
+      out.push({
+        id: record.agentId,
+        name: record.name,
+        sharedWithYou: true,
+        owningAgentName: owning.name,
+        ownerName: owning.ownerName,
+        endpoints: record.endpoints.map((e) => ({
+          ...e,
+          url: endpointUrl(deps.config.urlTemplate, e.name, record.host),
+        })),
+        expiresAt: record.expiresAt?.toISOString() ?? "never",
+        state: await deps.directory.environmentState(record.agentId),
+      });
+    }
+    return out;
   }
 
   return {
-    forOwningAgent,
+    create,
+    sharedWith,
+
+    async ofAgent(owningAgentId) {
+      const all = await views(await deps.repo.listByOwningAgent(owningAgentId));
+      return Promise.all(all.map(forAgent));
+    },
+
+    // UNIT_BOUNDARY_DESCRIPTION: a change of name, expiry, idle timeout or readiness paths, by the owner, an editor or the owning Agent; the last change wins. A new name renames the App's Agent too and keeps the App's address; the App's row takes it first, so its unique index settles a race, and goes back to the old name when the Agent cannot take it.
+    async update(id, input) {
+      const record = await ownRecord(id);
+      const patch: Partial<
+        Pick<EnvironmentRecord, "name" | "expiresAt" | "endpoints">
+      > = {};
+      const oldName = record.name;
+      const newName = input.name === oldName ? undefined : input.name;
+      if (newName !== undefined) {
+        if (await deps.repo.findByName(record.owningAgentId, newName))
+          refuse(`an App named ${newName} already exists`, "CONFLICT");
+        patch.name = newName;
+      }
+      if (input.expiresAt !== undefined)
+        patch.expiresAt = expiry(input.expiresAt);
+      if (input.ready !== undefined)
+        patch.endpoints = withReadyPaths(record.endpoints, input.ready);
+      const hibernationTimeoutMin =
+        input.idleTimeoutMin === undefined
+          ? undefined
+          : idleTimeout(input.idleTimeoutMin);
+      const agentPatch = {
+        ...(hibernationTimeoutMin === undefined
+          ? {}
+          : { hibernationTimeoutMin }),
+        ...(newName === undefined
+          ? {}
+          : agentNaming(
+              (await owningAgent(record.owningAgentId)).name,
+              newName,
+            )),
+      };
+      if (Object.keys(patch).length > 0)
+        await deps.repo.update(id, patch).catch((err: unknown) => {
+          if (isUniqueViolation(err, "environments_owning_agent_name_idx"))
+            refuse(`an App named ${newName ?? ""} already exists`, "CONFLICT");
+          throw err;
+        });
+      const agent = await (
+        Object.keys(agentPatch).length === 0
+          ? deps.agents.get(id)
+          : deps.agents.update({ id, ...agentPatch })
+      ).catch(async (err: unknown) => {
+        if (newName !== undefined)
+          await deps.repo.update(id, { name: oldName });
+        throw err;
+      });
+      return forAgent(await viewOf({ ...record, ...patch }, agent));
+    },
+
+    // UNIT_BOUNDARY_DESCRIPTION: wakes a sleeping App, as the owning Agent does before it enters one; a disabled one stays asleep.
+    async wake(id) {
+      const record = await ownRecord(id);
+      const woke = await deps.agents.wake(id);
+      if (woke.ok) return;
+      if (woke.error.type === "AgentDisabled")
+        refuse(
+          `${record.name} is disabled; it does not wake until it is enabled again`,
+          "PRECONDITION_FAILED",
+        );
+      refuse("no such App", "NOT_FOUND");
+    },
 
     async list(owningAgentId) {
       const records = await deps.repo.listByOwningAgent(owningAgentId);
@@ -581,7 +593,7 @@ export function createEnvironmentsService(
       const agentIds =
         update.agentIds === undefined
           ? undefined
-          : await checkedAgentIds(update.agentIds);
+          : await checkedAgentIds(owningAgentId, update.agentIds);
       await deps.members.setOfAgent(owningAgentId, unique);
       if (agentIds !== undefined)
         await deps.members.setAgentsOfAgent(owningAgentId, agentIds);
@@ -605,7 +617,7 @@ export function createEnvironmentsService(
       const agentIds =
         update.agentIds === undefined
           ? undefined
-          : await checkedAgentIds(update.agentIds);
+          : await checkedAgentIds(record.owningAgentId, update.agentIds);
       await deps.members.setOfEnvironment(id, unique);
       if (agentIds !== undefined)
         await deps.members.setAgentsOfEnvironment(id, agentIds);
@@ -634,14 +646,6 @@ export function createEnvironmentsService(
       };
     },
 
-    async extend(id, expiresAt) {
-      // UNIT_BOUNDARY_DESCRIPTION: the owner's change of the expiry, "never" included; a later change by the Owning Agent replaces it, as this one replaces the agent's.
-      const record = await ownRecord(id);
-      const at = expiry(expiresAt);
-      await deps.repo.update(id, { expiresAt: at });
-      return viewOf({ ...record, expiresAt: at }, await deps.agents.get(id));
-    },
-
     // UNIT_BOUNDARY_DESCRIPTION: the owner keeps an Environment awake, or lets one the agent kept awake sleep again after the install's default idle timeout; the last change wins, as with the expiry.
     async setAwake(id, awake) {
       const record = await ownRecord(id);
@@ -652,8 +656,8 @@ export function createEnvironmentsService(
       return viewOf(record, agent);
     },
 
-    async delete(id) {
-      await remove(await ownRecord(id), deps.owner);
+    async delete(id, by) {
+      await remove(await ownRecord(id), by);
     },
 
     remove,

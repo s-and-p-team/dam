@@ -68,13 +68,11 @@ export function ibmLitellmEnvMappings(): EnvMapping[] {
   );
 }
 
-export const CURVE_BENDER_WORK_MODEL =
-  "rits/deepseek-ai/DeepSeek-V4.1-Flash-1017";
+export const CURVE_BENDER_WORK_MODEL = "rits/thinkingmachines/Inkling-2-Small";
 /**
  * UNIT_BOUNDARY_DESCRIPTION: the window the RITS deployment of the work model
- * serves, measured against its own vLLM router (max_model_len 1048576, a live
- * 270k-token prompt accepted, max_tokens refused above the same figure, so
- * input and output share it). It feeds the catalog's window for the models the
+ * serves, as measured at the gateway (1048576 tokens that input and output
+ * share, the same as the deployment's earlier DeepSeek work model). It feeds the catalog's window for the models the
  * endpoint does not describe, which Claude Code's per-model map and Pi read, so
  * a smaller number compacts long sessions below the real ceiling. The endpoint
  * serves other models on shorter windows, so a measured window for one of them
@@ -324,8 +322,6 @@ export const PROVIDER_TEMPLATE_IDS: ReadonlySet<string> = new Set(
   TEMPLATE_TO_PROVIDER.keys(),
 );
 
-export const SHARED_KB_TEMPLATE_ID = "shared-knowledge-base";
-
 export const S3_COMPATIBLE_TEMPLATE_ID = "s3-compatible";
 
 export const DAM_TEMPLATE_ID = "dam";
@@ -450,17 +446,4 @@ export function providerAliasConflict(
       PROVIDERS[heldType].displayName,
     held,
   };
-}
-
-export function templateIdForProvider(
-  type: ProviderPresetType,
-  value: string,
-): string {
-  const modes: readonly ProviderPresetMode[] = PROVIDERS[type].modes;
-  const matched = modes.find(
-    (mode) =>
-      mode.tokenPrefix !== undefined && value.startsWith(mode.tokenPrefix),
-  );
-  return (matched ?? modes.find((mode) => mode.isDefault) ?? modes[0])
-    .templateId;
 }

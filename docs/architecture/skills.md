@@ -1,6 +1,6 @@
 # Skills
 
-Last verified: 2026-12-02
+Last verified: 2026-12-21
 
 A **skill** is a directory with a `SKILL.md` manifest, which names and describes it, and the files beside it.
 DAM does not interpret skills: it carries them from external git repositories to the agent's disk, where the harness reads them.
@@ -48,6 +48,8 @@ A **Scanned Skill** is what a scan reports: the skill's name, a version that is 
 An **Installed Skill Ref** records that one skill from one source is installed at one version on one Agent.
 An install is declarative: the api-server records the ref and pushes the agent's desired state, and the agent fetches the skill ([runtime-delivery](runtime-delivery.md)).
 An agent holds a skill name from one path of a repository at a time.
+A ref names its source by the source's canonical URL, however the request writes it.
+So an update replaces the ref, and an uninstall removes it.
 
 A **Local Skill** is any skill directory on the agent's disk, however it got there.
 The api-server sorts Local Skills into two groups:
@@ -62,7 +64,9 @@ While the agent sleeps, the read serves the last list it recorded, dated and mar
 
 ### Skill Publish Record
 
-An owner can **publish** a Local Skill to a GitHub source as a pull request.
+An owner, an editor of the Agent, or the Agent itself can **publish** a Local Skill to a GitHub source as a pull request.
+For a [Restricted Agent](restricted-agents.md#what-only-a-person-publishes), only a person signed in can.
+The Agent's own machine opens it, through its gateway with the GitHub access the Agent holds.
 A **Skill Publish Record** logs each publish, and its skill shows a badge with the pull request's state.
 A background job reads that state, and a merged or closed state is final.
 The job asks GitHub anonymously first, then a running agent of the owner, and never wakes a sleeping agent for a badge.
@@ -90,6 +94,9 @@ Any other source is scanned by the agent, which reaches the repository through i
 The scan that answers also says whether the repository is public.
 Scans are cached for a short time; a credentialed scan is cached per agent, because each agent holds its own grants.
 Every failure comes back as one of a closed set of named reasons, such as a missing GitHub Connection or a repository outside the grant.
+A scan of a public archive refuses two links in a source.
+It never unpacks a hard-link entry, and it never reads a `SKILL.md` that is a symbolic link.
+It also bounds everything it reads, the manifests and the files it hashes, to the same limit as the unpacked archive.
 
 A preview of a skill reads its one `SKILL.md` at the commit the list showed.
 
@@ -102,9 +109,10 @@ If only the source's path is allowed, the agent fetches just that directory.
 Otherwise the install is refused, with a message that asks for a path the agent may read.
 A change to the agent's egress rules delivers its skills again in the new mode.
 
-### Skill tools and commands
+### Skill commands
 
-Every agent gets platform MCP tools to list sources, list a source's skills, install, uninstall and publish.
+An agent lists sources, lists a source's skills, installs, uninstalls and publishes with the `dam skill` commands of the [CLI](cli.md).
+With its own key it changes only its own skills and reads those of its sub-agents; the platform refuses any other Agent.
 In chat, a `/` at the start of a line lists the commands the harness reported.
 On a harness that runs skills as commands, it lists the agent's skills too.
 
@@ -115,7 +123,7 @@ On a harness that runs skills as commands, it lists the agent's skills too.
 - The disk is the truth for installed skills, but a ref is dropped only after the agent has applied its current state.
 - Applying a Skill Set or a kit's skills never uninstalls anything.
 - An image-shipped skill is never published, edited or not.
-- The platform MCP endpoint takes the agent from its verified session token, never from tool input.
+- A skill call is allowed by the role its caller holds on the Agent it names; an Agent's own key changes only its own skills.
 - Every install, uninstall, upload, delete and publish is written to the security log, one line per skill.
 - Sources and Skill Sets belong to the owner and outlive any agent; an agent's refs and records go with it.
 

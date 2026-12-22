@@ -87,7 +87,7 @@ export function AgentPolicySection({ agent }: { agent: AgentView }) {
   const [draft, setDraft] = useState<string | null>(null);
   if (!sentry) return null;
 
-  const editable = holds(agent.access, "policy");
+  const editable = holds(agent.access, "agentPolicy:manage");
   const saved = policy?.text ?? "";
   const line = policy ? savedLine(policy) : null;
 

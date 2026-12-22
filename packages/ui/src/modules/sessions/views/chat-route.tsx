@@ -2,6 +2,7 @@ import { useEffect } from "react";
 
 import { useStore } from "../../../store.js";
 import { useAgent } from "../../agents/api/queries.js";
+import { AgentContentScope } from "../../agents/contexts/outside-content-context.js";
 import { holds } from "../../agents/lib/agent-permissions.js";
 import { routeToPath } from "../../platform/lib/routes.js";
 import { ChatView } from "./chat-view.js";
@@ -16,7 +17,7 @@ import { ChatView } from "./chat-view.js";
 export function ChatRoute() {
   const agentId = useStore((s) => s.selectedAgent);
   const agent = useAgent(agentId);
-  const barred = agent !== null && !holds(agent.access, "sessions");
+  const barred = agent !== null && !holds(agent.access, "sessions:manage");
 
   useEffect(() => {
     if (!barred || !agentId) return;
@@ -26,5 +27,9 @@ export function ChatRoute() {
     useStore.getState().openAgentSettings(agentId);
   }, [barred, agentId]);
 
-  return barred ? null : <ChatView />;
+  return barred ? null : (
+    <AgentContentScope agentId={agentId}>
+      <ChatView />
+    </AgentContentScope>
+  );
 }

@@ -1,4 +1,7 @@
-export { composeStarterKitsForOwner } from "./compose.js";
+export {
+  composeKitReportsForOwner,
+  composeStarterKitsForOwner,
+} from "./compose.js";
 export { parseKitRef } from "./domain/requirements.js";
 export type { StarterKitsRepository } from "./services/starter-kits-service.js";
 export {
@@ -11,6 +14,7 @@ export {
   type ResolvedCatalogRepository,
 } from "./infrastructure/resolved-catalog-repository.js";
 export { parseCatalogSeeds } from "./infrastructure/catalog-seeds.js";
+export { parseFeaturedKits } from "./infrastructure/featured-kits.js";
 export {
   createCatalogSourceFromLocator,
   createGitCatalogSource,
@@ -43,7 +47,10 @@ export {
   createKitUpdateReporter,
   type KitUpdateReporter,
 } from "./services/kit-update-reporter.js";
-export { createTurnReplyReader } from "./infrastructure/turn-reply.js";
+export {
+  createSessionListReader,
+  createTurnReplyReader,
+} from "./infrastructure/turn-reply.js";
 export {
   createKitUpdateNudge,
   type KitUpdateNudge,

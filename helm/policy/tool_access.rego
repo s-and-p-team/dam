@@ -2,13 +2,16 @@
 # one Agent. The rules are data, pushed by the api-server to data.tool_access:
 #
 #   version      the data version the api-server labelled this copy with
-#   connections  {<id>: {host, default_mode, read_tools, rules}} for every
-#                granted Connection whose requests the gateway reads: its MCP
-#                host, its Template's default tool mode (or null), its read
-#                tools (the Template's own read list, else the tools the server
-#                marks as reading), and the tool_rules rows of its tool mode
-#   grants       {<agent>: [{connection, rules}, ...]}, every grant of each
-#                Agent in the order the api-server read them, with the
+#   connections  {<id>: {host, restricted_only, default_mode, read_tools,
+#                rules}} for every granted Connection whose requests the
+#                gateway reads: its MCP host, whether only a Restricted Agent's
+#                gateway reads them (an MCP server without a Secret), its
+#                Template's default tool mode (or null), its read tools (the
+#                Template's own read list, else the tools the server marks as
+#                reading), and the tool_rules rows of its tool mode
+#   grants       {<agent>: [{connection, channel_limited, rules}, ...]}, every
+#                grant of each Agent in the order the api-server read them,
+#                whether its owner limited it to some Slack channels, and the
 #                tool_rules rows of the grant
 #
 # A row is {id, tool_group, tool, operation, mode, origin, reason,
@@ -16,8 +19,9 @@
 # user or migrated, reason the description's own words for a row from the
 # description, and answer is the remembered answer of an ask_once row,
 # {verdict, answered_by, answered_at}, or null. The input is {agent,
-# connection, host, tool, operations, people}; people are read by the company
-# security policy's rules, below.
+# restricted, connection, host, tool, operations, people}: restricted says the
+# Agent is Restricted, whose gateway reads the MCP servers without a Secret
+# too; people are read by the company security policy's rules, below.
 # operations are what the call does, as the api-server read them from its
 # arguments ("unknown" for a shape it does not know); none decides the call
 # as the whole tool. Each operation is decided, and the strictest wins. The
@@ -94,8 +98,20 @@ grants := object.get(tool_access.grants, input.agent, [])
 
 held := [g.connection | some g in grants]
 
+# A Connection whose requests only a Restricted Agent's gateway reads limits
+# only a Restricted Agent's calls.
+read_by_gateway(id) if {
+	not object.get(tool_access.connections[id], "restricted_only", false)
+}
+
+read_by_gateway(id) if {
+	tool_access.connections[id]
+	object.get(input, "restricted", false) == true
+}
+
 on_host := [id |
 	some id in held
+	read_by_gateway(id)
 	tool_access.connections[id].host == input.host
 ]
 
@@ -104,10 +120,24 @@ named_on_host if {
 	input.connection in on_host
 }
 
+# The grants on the host that their owner limited to some Slack channels. The
+# api-server refused every call such a limit does not let through before it
+# asked, and the call it let through still gets the rules of every such grant,
+# so a second Connection on the host cannot lift a limited grant's rules.
+channel_limited_on_host := [g.connection |
+	some g in grants
+	object.get(g, "channel_limited", false) == true
+	g.connection in on_host
+]
+
 # A request that names one of the Agent's Connections on the host gets that
-# grant's rules alone; any other request gets the strictest of every grant on
-# the host, since the gateway may add any of their credentials.
-subjects := [input.connection] if named_on_host
+# grant's rules, and those of every channel-limited grant there; any other
+# request gets the strictest of every grant on the host, since the gateway may
+# add any of their credentials.
+subjects := array.concat([input.connection], [c |
+	some c in channel_limited_on_host
+	c != input.connection
+]) if named_on_host
 
 else := on_host
 

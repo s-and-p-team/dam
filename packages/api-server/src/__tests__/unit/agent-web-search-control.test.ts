@@ -1,12 +1,9 @@
 // TEST_OVERVIEW: web search control as an Agent setting. It is off on a new agent, the owner turns it on and off in the agent's settings, and it reaches the controller on the Agent's spec, which renders the gateway from it. A child that an agent with control launches, a sub-agent or an Environment, has a gateway of its own, so it carries the control too. The agent's machine learns of the setting from the PLATFORM_WEB_SEARCH_CONTROL env var, so a harness there stops asking about a search the gateway already asks about, and on an install with a search key from PLATFORM_WEB_SEARCH_TOOL, so a harness there starts without its built-in search.
 import { describe, expect, it } from "vitest";
-import {
-  createBuiltinContributions,
-  WEB_SEARCH_CONTROL_ENV,
-  WEB_SEARCH_TOOL_ENV,
-} from "../../modules/runtime-delivery/services/builtin-contributions.js";
+import { createBuiltinContributions } from "../../modules/runtime-delivery/services/builtin-contributions.js";
 import { createWebSearchGatePorts } from "../../modules/web-search/compose.js";
 import { stubAgentsService } from "../helpers/agents-service-stub.js";
+import { refuseUndecidable } from "../../core/escalation.js";
 
 const create = { name: "test-agent", image: "example.com/agent:latest" };
 
@@ -18,17 +15,45 @@ describe("an agent's web search control", () => {
     expect(persist.mock.calls[0]![0]).not.toHaveProperty("webSearchControl");
   });
 
-  // TEST_SCENARIO: the settings switch sets the field to turn control on and removes it to turn control off, so an agent switched off looks like one that never had it.
+  // TEST_SCENARIO: the settings switch sets the field to turn control on and removes it to turn control off, so an agent switched off looks like one that never had it, and each turn pushes the agent's runtime state so a running harness restarts on the new env without a pod roll.
   it.each([
     [true, true],
     [false, null],
   ])("is set from settings: %s patches %s", async (value, patched) => {
-    const { agents, patchSpec } = stubAgentsService();
+    const { agents, patchSpec, pushRuntimeState } = stubAgentsService();
     await agents.update({ id: "agent-1", webSearchControl: value });
     expect(patchSpec.mock.calls[0]![2]).toEqual({ webSearchControl: patched });
+    expect(pushRuntimeState).toHaveBeenCalledWith("agent-1");
   });
 
-  // TEST_SCENARIO: a child of an agent with control on is created with control on; a child of an agent without it is not.
+  // TEST_SCENARIO: an Agent turns web search control on or off on agent-1, its sub-agent; it is refused, the spec is not patched and no runtime state is pushed
+  it.each([true, false])(
+    "is the owner's to set: an Agent setting it %s is refused",
+    async (value) => {
+      const { agents, patchSpec, pushRuntimeState } = stubAgentsService(
+        () => ({}),
+        {
+          refuseUndecidable: refuseUndecidable(
+            {
+              principal: { kind: "agent", id: "builder" },
+              parentOf: async () => "builder",
+            },
+            false,
+          ),
+        },
+      );
+      await expect(
+        agents.update({ id: "agent-1", webSearchControl: value }),
+      ).rejects.toMatchObject({
+        code: "FORBIDDEN",
+        message: expect.stringMatching(/Web search control/),
+      });
+      expect(patchSpec).not.toHaveBeenCalled();
+      expect(pushRuntimeState).not.toHaveBeenCalled();
+    },
+  );
+
+  // TEST_SCENARIO: a sub-agent of an agent with control on is created with control on; a sub-agent of an agent without it is not.
   it.each([
     [true, true],
     [false, false],
@@ -40,12 +65,7 @@ describe("an agent's web search control", () => {
       );
       await agents.create({
         ...create,
-        linkFrom: "parent-1",
-        inheritance: {
-          parentAgentId: "parent-1",
-          connectionsFrom: "none",
-          egressFrom: "parent",
-        },
+        parentAgentId: "parent-1",
       });
       expect(persist.mock.calls[0]![0].webSearchControl === true).toBe(child);
     },
@@ -81,23 +101,10 @@ describe("an agent's web search control", () => {
           .for("agent-1", {
             agentName: null,
             webSearchControl: control,
-            sharedKnowledgeBases: false,
             harnesses: [],
           })
           .filter((c) => c.kind === "env"),
       ).toEqual(env);
-      expect(WEB_SEARCH_CONTROL_ENV).toBe("PLATFORM_WEB_SEARCH_CONTROL");
-      expect(WEB_SEARCH_TOOL_ENV).toBe("PLATFORM_WEB_SEARCH_TOOL");
-    },
-  );
-
-  // TEST_SCENARIO: the switch changes what the state builder reads, so each turn of it pushes the agent's runtime state, and a running harness restarts on the new env without a pod roll.
-  it.each([true, false])(
-    "pushes the runtime state when control turns %s",
-    async (value) => {
-      const { agents, pushRuntimeState } = stubAgentsService();
-      await agents.update({ id: "agent-1", webSearchControl: value });
-      expect(pushRuntimeState).toHaveBeenCalledWith("agent-1");
     },
   );
 

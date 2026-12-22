@@ -1,6 +1,6 @@
 # Owner requests in Slack
 
-Last verified: 2026-12-03
+Last verified: 2026-12-10
 
 When an agent asks for something nobody has allowed yet, its owner can answer in Slack, where the request was made.
 A held request reaches the owner as a row of a **card** in their direct message with the app.
@@ -44,29 +44,26 @@ The route on the approval only ever rises, from `background` to `turn`, and a ri
 ### How long a request waits
 
 A hold ends when the owner answers, the client gives up, "Don't wait" ends it, or the approval expires.
-The client often decides first, so nothing the owner or the thread reads promises a time.
+The client or a [gateway limit](credential-gateway.md#how-long-a-held-request-waits) often ends it first, so nothing the owner or the thread reads promises a time.
 
 ### Cards
 
 A `turn` request reaches its owner at once, because a person waits in the thread.
 A `background` request gets a row only after a short wait, and only while the owner is not active in the web UI.
-So an owner working in the app gets no Slack ping.
+An owner working in the app gets no Slack ping.
 
 Each agent has at most one open **turn card** and one open **background card** per workspace.
 A held MCP tool call outside a turn gets a **call card** of its own, so it never waits behind blocked hosts.
+So does a [post outside the agent's conversations](slack-outbound-reach.md): the message as it would be posted, with "Post it" and "Don't post".
 A turn card goes only to the workspace of the open addressed turn, so a request never reaches another workspace.
 Other cards go to every workspace where the owner can get cards.
 
 A row shows what the request is and offers the web's verdicts in Slack's words: allow once, deny, and the rule buttons.
-A background card groups network requests by host and source, where a source is the agent, one sub-agent or one Environment.
+A background card groups network requests by host.
+An [App](apps.md#network-access)'s requests are its own, on cards of its own whose rows say "From its App" and its name.
 A row nobody waits on any more becomes a **rule row**, which offers only the rule buttons.
-The app's own posts never start turns, so an Agent bound to the owner's DM never reads or answers a card.
-
-### Sub-agent questions and launch rules
-
-A sub-agent's [question](invocations.md#asking-the-owner) gets a **question card** of its own, with its options, a text field and its default.
-The answer goes through the same delegation control as an answer in the Driver's chat, so the first answer counts.
-A network rule a Driver set at a sub-agent's launch, which holds the sub-agent until the owner answers, is a row of the Driver's background card.
+A [flagged query](web-search-query-check.md)'s row names the kinds found, without rule buttons.
+The Slack app's own posts never start turns, so an Agent bound to the owner's DM never reads or answers a card.
 
 ### Harness prompts
 
@@ -90,20 +87,19 @@ Network and MCP requests carry no session, so a press also ends the waits of the
 ### Answering in Slack
 
 Only the owner answers in Slack: a click counts only when the clicking Slack user's link resolves to the owner and was made by signing in.
-Editors answer in the web, and their answer shows on the card.
 A click goes through the same approvals service as the web, so the first answer counts wherever it comes from.
 A button answers exactly the requests the card showed when it was drawn.
 The verdict records the owner as the decider, and its audit line names the Slack user and workspace that clicked.
 
 A card stays a true view of its requests to the end, whoever answers and wherever.
 A settled row shows its outcome instead of its details, so arguments and query strings leave Slack.
-When a request is allowed after the agent went on without it, the app replies in each thread that holds it, because Slack sends no notice for an edit.
-The reply mentions the people who asked there, except the owner, and asks them to mention the agent again; with nobody to mention, there is none.
+When a request is allowed after the agent went on without it, the Slack app replies in each thread that holds it, because Slack sends no notice for an edit.
+It replies only where people besides the owner asked, mentions them, and asks them to mention the agent again.
 After an allow once it says by when, because the allow lasts for the hold window.
 It shows nothing of the request and promises nothing, because a new try that differs waits again.
-The app does not retry by itself, because it cannot tell which conversation sent the request.
+The Slack app does not retry by itself, because it cannot tell which conversation sent the request.
 A request that Stop ended in a thread gets no reply there until it comes again.
-A request of a sub-agent or an Environment gets none, because a new try in the thread does not send it.
+A request of an App gets none, because a new try in the thread does not send it.
 One click posts at most one reply in a thread.
 A sweep on the channels leader repairs what a lost event missed, and closes cards that nothing waits on.
 Deleting an agent closes its cards; `/dam logout` closes the owner's cards in that workspace.
@@ -111,7 +107,7 @@ Deleting an agent closes its cards; `/dam logout` closes the owner's cards in th
 ### The approvals list
 
 Cards are a push, and not every request gets one, so `/dam approvals` is the pull.
-It answers the caller alone, in any conversation, with every request that waits for them as an owner, the same set as the web's approvals list.
+It answers the caller alone, in any conversation, with every request that waits for them as an owner, the same set as the approvals in the web's Notifications.
 It works for every owner whose link was made by signing in, with or without the feature, and an entry carries its card's buttons.
 
 ## Guarantees

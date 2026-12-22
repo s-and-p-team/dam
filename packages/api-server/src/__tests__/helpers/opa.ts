@@ -9,6 +9,7 @@ import {
 } from "api-server-api";
 import {
   grantAccessOf,
+  mcpHostOf,
   mcpServerOf,
   readToolsOf,
   type GrantedConnection,
@@ -235,7 +236,11 @@ export function toolAccessDataOfGrants(
     {
       connections: [...connections.values()],
       grants: Object.entries(byAgent).flatMap(([agentId, grants]) =>
-        grants.map((grant) => ({ agentId, connectionId: grant.connection.id })),
+        grants.map((grant) => ({
+          agentId,
+          connectionId: grant.connection.id,
+          channelLimited: grant.channels !== null,
+        })),
       ),
       rules,
     },
@@ -302,12 +307,21 @@ export function previousToolAccessDecision(
 } {
   const held = byAgent[input.agent] ?? [];
   const onHost = held.filter(
-    (grant) => mcpServerOf(grant.connection)?.host === input.host,
+    (grant) =>
+      (mcpServerOf(grant.connection)?.host ??
+        (input.restricted === true
+          ? mcpHostOf(grant.connection)
+          : undefined)) === input.host,
   );
   const named = onHost.find(
     (grant) => grant.connection.id === input.connection,
   );
-  const subjects = named ? [named] : onHost;
+  const subjects = named
+    ? [
+        named,
+        ...onHost.filter((grant) => grant !== named && grant.channels !== null),
+      ]
+    : onHost;
   const stale =
     (input.connection !== null &&
       !held.some((grant) => grant.connection.id === input.connection)) ||

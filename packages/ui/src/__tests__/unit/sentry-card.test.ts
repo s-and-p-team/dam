@@ -1,5 +1,5 @@
 // TEST_OVERVIEW: the Agent's Sentry switch in its General settings. It shows only on an install that has Sentry, under the name the install gives it, and says what it does: fill in the agent's tool rules from its description, marked as such, with a rule the person changes staying theirs. Its text never names how the rules are decided. A person who may not change the agent's Connections sees it switched off from their hands.
-import { AGENT_PERMISSIONS } from "api-server-api";
+import { ROLES } from "api-server-api";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -24,7 +24,7 @@ const { SentryCard } =
 
 function render(
   sentry: typeof world.sentry,
-  permissions: readonly string[] = AGENT_PERMISSIONS,
+  permissions: readonly string[] = ROLES.owner,
 ): string {
   world.sentry = sentry;
   const agent = {
@@ -62,12 +62,12 @@ describe("the Sentry card", () => {
     ).toContain("Rules from what the agent is for.");
   });
 
-  // TEST_SCENARIO: a person who may not change the agent's Connections sees the switch disabled.
-  it("is disabled for a person who may not change the Connections", () => {
+  // TEST_SCENARIO: a person who does not hold `sentry:manage` on the agent, as an editor does not, sees the switch disabled.
+  it("is disabled for a person who may not turn Sentry", () => {
     expect(
       render(
         { name: "Sentry" },
-        AGENT_PERMISSIONS.filter((p) => p !== "connections"),
+        ROLES.owner.filter((p) => p !== "sentry:manage"),
       ),
     ).toMatch(/disabled=""/);
   });

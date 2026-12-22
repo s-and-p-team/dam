@@ -31,7 +31,6 @@ export const approvalListForInstanceInputSchema =
 export const approvalApproveOnceInputSchema = idSchema;
 export const approvalApprovePermanentInputSchema = idSchema;
 export const approvalApproveHostInputSchema = idSchema;
-export const approvalApproveForChildrenInputSchema = idSchema;
 export const approvalDenyForeverInputSchema = idSchema;
 export const approvalDismissInputSchema = idSchema;
 export const approvalDismissManyInputSchema = z.object({
@@ -81,3 +80,12 @@ export const egressProposalInputSchema = z.object({
     .refine(hasNoControlCharacter, "reason must be one line of plain text"),
 });
 export type EgressProposalInput = z.infer<typeof egressProposalInputSchema>;
+
+export const egressProposeInputSchema = egressProposalInputSchema.extend({
+  agentId: z.string().min(1),
+});
+
+export const egressProposalStatusInputSchema = z.object({
+  agentId: z.string().min(1),
+  id: z.string().min(1).max(256),
+});

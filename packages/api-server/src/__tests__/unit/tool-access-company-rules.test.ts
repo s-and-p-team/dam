@@ -79,6 +79,7 @@ function gateOf(
 ) {
   const held: AnsweredGrant[] = [
     {
+      channels: null,
       connection: CONNECTION,
       toolAccess: world.access ?? {
         read: "allow",

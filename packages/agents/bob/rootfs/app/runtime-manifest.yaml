@@ -4,6 +4,10 @@
 # defaults of the base manifest.
 manifestVersion: 1
 
+# The model sees the platform MCP server's instructions, so the standing rules
+# of a channel come from there and its turns carry only their own values.
+mcpServerInstructions: true
+
 # Bob has no per-session model switch, so the router sets each session's
 # model by Bob's X-Task-Id and maps the tier aliases its subagents ask for to
 # the session's subagent model. bobGateway: the runtime points
@@ -18,7 +22,6 @@ manifestVersion: 1
 modelRouter:
   dialects: [openai-chat]
   modelFromSession: true
-  tierAliases: [premium-ide, explorer, fast, premium, ultra]
   unmarkedOpeningCall: true
   bobGateway: true
   connectionEnv:
@@ -40,6 +43,12 @@ initializeCapabilities:
 # steers it by interrupt and continue: it cancels Bob's turn at a steer point
 # and sends the waiting messages as a new prompt, as one turn for every client.
 steering: interrupt
+
+# Bob sets no session id on its commands. bob-acp-patch.mjs gives every
+# execute_command, in the foreground or the background, PLATFORM_SESSION_ID:
+# the id of the session's root task, which is the platform session's id, also
+# for a command a subagent runs.
+sessionEnvVar: PLATFORM_SESSION_ID
 
 # Bob mints its own task id for a terminal session's conversation. A pin here,
 # named by the platform session id and holding the task id, lists that

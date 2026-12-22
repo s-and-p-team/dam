@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	ownerGatewayTemplateRev = "o5-meter-bills-unknown-paths"
+	ownerGatewayTemplateRev = "o7-connect-after-check"
 	// UNIT_BOUNDARY_DESCRIPTION: an owner gateway's files and the credentials its chains name are one volume, so they are one directory, and a credential is a file of it beside the listeners that name it.
 	ownerGatewayCredentialRoot = envoyBootstrapMount
 	ownerGatewayLDSKey         = "lds.yaml"
@@ -26,10 +26,9 @@ const (
 )
 
 type ownerGatewayAgent struct {
-	Name          string
-	AttributionID string
-	ProxyPort     int
-	Chains        []envoyHostChain
+	Name      string
+	ProxyPort int
+	Chains    []envoyHostChain
 }
 
 type ownerGatewayConfig struct {
@@ -44,16 +43,11 @@ type ownerGatewayConfig struct {
 // UNIT_BOUNDARY_DESCRIPTION: the Envoy configuration of an owner gateway, which serves every vm Agent of one owner. The bootstrap holds only what the agents share: the internal-listener extension, the stats sink and the clusters to the harness, the object store, the dynamic forward proxies and the collector. Each agent's listeners and clusters are files Envoy watches, every name suffixed with the agent, so one agent's change replaces only its own listener and drains only its own connections. Identity is the listener's port, which only the agent's own Service maps to. The mesh no longer tells an owner's agents apart at the harness, so each agent's harness route ends in a guard listener that admits only that agent's own path and stamps the agent on the request; every other route strips that header, and the agent's harness policy requires it. The listener answers its health path with a revision of what was rendered for it, so a readiness probe tells a stale listener from a current one. Size: about 10 KB per agent plus 4.5 KB per credentialed host before spend metering; one Secret holds at most 1 MiB, and an owner past that needs an xDS server in the controller instead of files.
 // UNIT_BOUNDARY_DESCRIPTION: `repair` is the render's decision: the xDS version the files carry, empty for the template's, and, for an agent whose credential files moved under a listener it had already loaded, the generation its internal listener carries. Envoy reads a projected file again when its volume moves, and deduplicates the listeners whose content it already accepted, so a file offered again under a new version re-offers everything the pod refused without replacing anything it took; a moved generation is the one thing that does replace a listener, and only the internal one, whose chains are where a credentials provider is built.
 func renderOwnerGateway(agents []ownerGatewayAgent, cfg *config.Config, repair *ownerGatewayRepairPlan) (ownerGatewayConfig, error) {
-	return renderOwnerGatewayAt(agents, cfg, repair, ownerGatewayCredentialRoot)
-}
-
-// UNIT_BOUNDARY_DESCRIPTION: the same render, with the root every credential file of its chains is named under. The previous layout kept its credentials in a volume of their own beside the files, so a pod of that layout kept serving needs the configuration it mounts: a file that names the new root would name a path that pod does not have, and its provider would fail on a credential that worked before the upgrade.
-func renderOwnerGatewayAt(agents []ownerGatewayAgent, cfg *config.Config, repair *ownerGatewayRepairPlan, credentialRoot string) (ownerGatewayConfig, error) {
 	var listeners, clusters []any
 	revisions := map[string]string{}
 	var shared bootstrapParams
 	for i, a := range agents {
-		p := ownerAgentParams(a, cfg, repair.generation(a.Name), repair.arrivedOf(a.Name), credentialRoot)
+		p := ownerAgentParams(a, cfg, repair.generation(a.Name), repair.arrivedOf(a.Name))
 		if i == 0 {
 			shared = p
 		}
@@ -68,7 +62,7 @@ func renderOwnerGatewayAt(agents []ownerGatewayAgent, cfg *config.Config, repair
 		clusters = append(clusters, agentClusters...)
 	}
 	if len(agents) == 0 {
-		shared = newBootstrapParams("", "", cfg, nil, true)
+		shared = newBootstrapParams("", cfg, nil, true)
 	}
 	bootstrap := ev{
 		"node": ev{"id": "platform-owner-gateway", "cluster": "platform-owner-gateway"},
@@ -76,7 +70,7 @@ func renderOwnerGatewayAt(agents []ownerGatewayAgent, cfg *config.Config, repair
 			"name":         "envoy.bootstrap.internal_listener",
 			"typed_config": ev{"@type": "type.googleapis.com/envoy.extensions.bootstrap.internal_listener.v3.InternalListener"},
 		}},
-		"static_resources": ev{"clusters": ownerSharedClusters(shared), "listeners": []any{ownerHealthListener(cfg.EnvoyPort)}},
+		"static_resources": ev{"clusters": gatewayClusters(shared, false), "listeners": []any{ownerHealthListener(cfg.EnvoyPort)}},
 		"dynamic_resources": ev{
 			"lds_config": watchedConfigSource(ownerGatewayLDSKey),
 			"cds_config": watchedConfigSource(ownerGatewayCDSKey),
@@ -115,24 +109,24 @@ func renderLeafSDS(version string) (string, error) {
 	return string(out), err
 }
 
-func ownerAgentParams(a ownerGatewayAgent, cfg *config.Config, generation, epoch int, credentialRoot string) bootstrapParams {
+func ownerAgentParams(a ownerGatewayAgent, cfg *config.Config, generation, epoch int) bootstrapParams {
 	suffix := "_" + a.Name
 	chains := make([]envoyHostChain, len(a.Chains))
 	for i, c := range a.Chains {
 		c.ChainID += suffix
 		c.UpstreamCluster += suffix
 		if rest, ok := strings.CutPrefix(c.UpstreamCAFile, envoyCredentialsRoot+"/cred-"); ok {
-			c.UpstreamCAFile = credentialRoot + "/" + strings.Replace(rest, "/", ".", 1)
+			c.UpstreamCAFile = ownerGatewayCredentialRoot + "/" + strings.Replace(rest, "/", ".", 1)
 		}
 		chains[i] = c
 	}
-	p := newBootstrapParams(a.Name, a.AttributionID, cfg, chains, true)
+	p := newBootstrapParams(a.Name, cfg, chains, true)
 	p.Port = a.ProxyPort
 	p.Suffix = suffix
 	p.HarnessGuardAgent = a.Name
 	p.HealthBody = "pending"
 	p.FlatCredentials = true
-	p.CredentialsRoot = credentialRoot
+	p.CredentialsRoot = ownerGatewayCredentialRoot
 	p.LuaDir = envoyBootstrapMount
 	p.RepairGeneration = generation
 	p.ArrivalEpoch = epoch
@@ -184,24 +178,6 @@ func ownerHealthListener(port int) ev {
 			},
 		}}}},
 	}
-}
-func ownerSharedClusters(p bootstrapParams) []any {
-	clusters := []any{
-		dynamicForwardProxyCluster("dynamic_forward_proxy_https", true, p.UpstreamTrustedCA),
-		dynamicForwardProxyCluster("dynamic_forward_proxy_tcp", false, ""),
-		dynamicForwardProxyCluster("dynamic_forward_proxy_http", false, ""),
-		pinnedTCPCluster("harness_passthrough", p.HarnessHost, p.HarnessPort),
-	}
-	if p.ObjectStoreAuthority != "" {
-		clusters = append(clusters, pinnedTCPCluster("objectstore_passthrough", p.ObjectStoreHost, p.ObjectStorePort))
-	}
-	if p.Telemetry {
-		clusters = append(clusters, pinnedTCPCluster("otel_collector", p.TelemetryCollectorHost, p.TelemetryCollectorPort))
-	}
-	if p.OTel.Collector {
-		clusters = append(clusters, buildOTelExportCluster(p))
-	}
-	return clusters
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: the harness guard of one agent. A CONNECT to the harness authority, and a plain request for it, both end here as HTTP, so the guard reads the path. Only the agent's own `/api/agents/<id>/` prefix reaches the harness, WebSocket upgrades included for the runtime's tRPC, and the request leaves stamped with the agent; anything else is refused here. Paths are normalized and merged, and escaped slashes refused, before the match, so `..` or `%2F` cannot step into a sibling's prefix.

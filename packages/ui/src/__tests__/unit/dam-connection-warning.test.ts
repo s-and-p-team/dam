@@ -42,7 +42,7 @@ const { useBindSharingConfirm } =
 const { useConfirmSharedConnection } =
   await import("../../modules/connections/hooks/use-confirm-shared-connection.js");
 const { useStore } = await import("../../store.js");
-const { useDismissibleConfirm } =
+const { useDismissibleConfirms } =
   await import("../../modules/connections/hooks/use-dismissible-confirm.js");
 const { getBrand } = await import("../../brand.js");
 
@@ -129,13 +129,16 @@ function GrantProbe({
 }
 
 function DismissibleProbe() {
-  const { confirm } = useDismissibleConfirm("dam-warning-test-key");
+  const { confirm } = useDismissibleConfirms();
   useEffect(() => {
-    void confirm({
-      title: "Forget it?",
-      body: "This one can be dismissed.",
-      confirmLabel: "Forget",
-    });
+    void confirm(
+      {
+        title: "Forget it?",
+        body: "This one can be dismissed.",
+        confirmLabel: "Forget",
+      },
+      ["dam-warning-test-key"],
+    );
   }, [confirm]);
   return null;
 }
@@ -248,7 +251,7 @@ describe("the confirmation before the grant", () => {
     act(() => useStore.getState().closeDialog(false));
   });
 
-  // TEST_SCENARIO: the platform Connection is added to an Agent with no editors and no shared chat. The Agent gets it as itself, with a key of its own that the platform admits to nothing, so nothing of the owner's is given away and the grant asks nothing; another Connection asks nothing either, as before.
+  // TEST_SCENARIO: the platform Connection is added to an Agent with no editors and no shared chat. The Agent gets it as itself, with a key of its own, so nothing of the owner's is given away and the grant asks nothing; another Connection asks nothing either, as before.
   it("asks nothing before adding the platform Connection, or any other, with no audience", () => {
     render(createElement(GrantProbe, { connection: DAM }));
     expect(dialogText()).toBeNull();

@@ -24,7 +24,7 @@ import { featureRegistrySchema } from "./schemas.js";
 export const FEATURES = featureRegistrySchema.parse({
   "advanced-connections": { level: "internal", issue: 6909, since: "v0.3.3" },
   processes: { level: "internal", issue: 6910, since: "v0.3.3" },
-  environments: { level: "internal", issue: 6911, since: "v0.3.3" },
+  apps: { level: "experimental", issue: 6911, since: "v0.3.7" },
   hermes: { level: "internal", issue: 6912, since: "v0.3.3" },
   "github-enterprise-hosts": {
     level: "internal",
@@ -34,6 +34,10 @@ export const FEATURES = featureRegistrySchema.parse({
   "chat-network-approvals": { level: "internal", issue: 6915, since: "v0.3.3" },
   "one-time-tasks": { level: "internal", issue: 6916, since: "v0.3.3" },
   "security-check": { level: "internal", issue: 6917, since: "v0.3.3" },
+  "nav-tree": { level: "internal", issue: 7373, since: "v0.3.7" },
+  "restricted-agents": { level: "internal", issue: 6665, since: "v0.3.7" },
+  "sealed-artifacts": { level: "internal", issue: 7592, since: "v0.3.8" },
+  "page-conversations": { level: "internal", issue: 7599, since: "v0.3.8" },
   "slack-owner-requests": {
     level: "experimental",
     issue: 6942,

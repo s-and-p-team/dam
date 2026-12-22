@@ -64,9 +64,13 @@ export const controlAgents = control.table(
       .notNull()
       .default([]),
     sweepable: boolean("sweepable").notNull().default(false),
+    restricted: boolean("restricted").notNull().default(false),
     lifetimeMs: bigint("lifetime_ms", { mode: "number" }),
     kind: text("kind"),
     kbTemplateId: text("kb_template_id"),
+    /* UNIT_BOUNDARY_DESCRIPTION: no longer read or written; knowledge base
+     * sharing is gone. Kept because a released api-server still selects it, so a
+     * drop would break an image rollback. Drop it in a later release. */
     kbShareRoots: text("kb_share_roots").array(),
     imageUpdateFrom: text("image_update_from"),
     imageUpdateRefused: text("image_update_refused"),

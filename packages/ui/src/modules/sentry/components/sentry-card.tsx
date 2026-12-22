@@ -7,14 +7,14 @@ import { useInstallCapabilities } from "../../features/api/queries.js";
 import { useSetSentry } from "../api/mutations.js";
 
 /**
- * UNIT_BOUNDARY_DESCRIPTION: the Agent's Sentry switch in its General settings, shown only on an install that has Sentry, under the name the install gives it. On, Sentry fills in the Agent's tool rules from its description, and again whenever the description changes; the owner sees them in each Connection's tool access, marked as from the description, and a rule the owner sets stays theirs. Whoever may change the Agent's Connections may turn it.
+ * UNIT_BOUNDARY_DESCRIPTION: the Agent's Sentry switch in its General settings, shown only on an install that has Sentry, under the name the install gives it. On, Sentry fills in the Agent's tool rules from its description, and again whenever the description changes; the owner sees them in each Connection's tool access, marked as from the description, and a rule the owner sets stays theirs. Only its owner, signed in, may turn it, since turning it off lifts the company's and the Agent's own policy.
  */
 export function SentryCard({ agent }: { agent: AgentView }) {
   const sentry = useInstallCapabilities().data?.sentry;
   const setSentry = useSetSentry();
   if (!sentry) return null;
 
-  const editable = holds(agent.access, "connections");
+  const editable = holds(agent.access, "sentry:manage");
   const on =
     (setSentry.isPending ? setSentry.variables.sentry : undefined) ??
     agent.sentry;

@@ -29,6 +29,7 @@ export const starterKitCategorySchema = z.enum([
   "software",
   "productivity",
   "research",
+  "other",
 ]);
 
 export const starterKitConnectionRequirementSchema = z.object({
@@ -94,9 +95,7 @@ export const starterKitEgressRuleSchema = egressRuleFieldsSchema
   .extend({ verdict: ruleVerdictSchema.default("allow") })
   .superRefine(refuseNarrowedWildcardHost);
 
-export const starterKitKnowledgeBaseSchema = z.object({
-  shareRoots: z.array(z.string().min(1)).min(1).max(20),
-});
+export const starterKitKnowledgeBaseSchema = z.object({});
 
 export const starterKitResourcesSchema = agentSetupResourcesSchema.extend({
   note: z.string().min(1).optional(),
@@ -276,6 +275,7 @@ export const starterKitApplyInputSchema = z
     name: agentNameSchema,
     avatar: avatarSchema.optional(),
     templateId: z.string().min(1).optional(),
+    restricted: z.boolean().optional(),
   })
   .refine(namesItsLink, NAMES_ITS_LINK);
 
@@ -297,4 +297,19 @@ export const kitUpdatePendingSchema = z.object({
 
 export const kitUpdateAgentInputSchema = z.object({
   agentId: z.string().min(1),
+});
+
+export const onboardingChecklistInputSchema = kitUpdateAgentInputSchema.extend({
+  steps: z
+    .array(onboardingStepSchema.omit({ done: true }))
+    .min(1)
+    .max(20),
+});
+
+export const onboardingStepInputSchema = kitUpdateAgentInputSchema.extend({
+  id: onboardingStepSchema.shape.id,
+});
+
+export const kitUpdateReportInputSchema = kitUpdateAgentInputSchema.extend({
+  commit: kitUpdatePendingSchema.shape.targetCommit,
 });

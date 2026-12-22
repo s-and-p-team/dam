@@ -6,7 +6,7 @@ import {
   type SessionMetaLike,
 } from "../../modules/acp/domain/session-list.js";
 
-// TEST_OVERVIEW: the one session-list composition both read paths share — union, tombstones, terminal default, terminal pins, schema narrowing — and the filtered, newest-first pages cut from it.
+// TEST_OVERVIEW: the one session-list composition both read paths share — union, tombstones, every session listed as a chat, terminal pins, schema narrowing — and the filtered, newest-first pages cut from it.
 
 function entry(meta: SessionMetaLike["meta"]): SessionMetaLike {
   return { meta, createdAt: "2026-08-27T10:00:00.000Z" };
@@ -93,6 +93,36 @@ describe("composeSessionList", () => {
     });
   });
 
+  /** TEST_SCENARIO: A page lists its chats by the start of the first message
+   * the person typed. The harness's own title can sum up tool output, which a
+   * page must never read, so the prompt's title is a field of its own that
+   * never takes the harness's title, and a Session the store does not know
+   * has none. */
+  it("gives the first prompt's title apart from the harness's title", () => {
+    const out = composeSessionList(
+      [
+        { sessionId: "listed", title: "harness title", updatedAt: null },
+        { sessionId: "untitled", title: "harness title", updatedAt: null },
+        { sessionId: "harness-only", title: "harness title", updatedAt: null },
+      ],
+      {
+        listed: entry({
+          mode: "chat",
+          title: "first prompt",
+          customTitle: "Board · chat · a1",
+        }),
+        untitled: entry({ mode: "chat" }),
+        fresh: entry({ mode: "chat", title: "first prompt" }),
+      },
+      { isTombstoned: notTombstoned, isRunning: notRunning },
+    );
+    const byId = Object.fromEntries(out.map((s) => [s.sessionId, s]));
+    expect(byId.listed?.promptTitle).toBe("first prompt");
+    expect(byId.untitled?.promptTitle).toBeNull();
+    expect(byId.fresh?.promptTitle).toBe("first prompt");
+    expect(byId["harness-only"]?.promptTitle).toBeNull();
+  });
+
   it("lists a store-only session with a null title", () => {
     const out = composeSessionList(
       [],
@@ -129,13 +159,14 @@ describe("composeSessionList", () => {
     });
   });
 
-  it("defaults a harness-only session to a terminal one", () => {
+  // TEST_SCENARIO: the web terminal and its PTY are gone, so a Session it left behind, whether the store marked it terminal or only its harness lists it, opens as a chat.
+  it("lists a terminal or harness-only session as a chat", () => {
     const out = composeSessionList(
       [{ sessionId: "tui" }],
-      {},
+      { term: entry({ mode: "terminal" }) },
       { isTombstoned: notTombstoned, isRunning: notRunning },
     );
-    expect(out[0]).toMatchObject({ mode: "terminal", type: "regular" });
+    expect(out.map((s) => s.mode)).toEqual(["chat", "chat"]);
   });
 
   it("filters tombstoned sessions from both sources", () => {
@@ -173,7 +204,7 @@ describe("composeSessionList", () => {
     expect(out).toEqual([
       expect.objectContaining({
         sessionId: "term-1",
-        mode: "terminal",
+        mode: "chat",
         title: "kolik je 1+1?",
       }),
     ]);

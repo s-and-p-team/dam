@@ -30,7 +30,7 @@ Every call Codex makes goes to the agent-runtime [Model Router](../../../docs/ar
 The router routes each call by its provider-qualified model name (`ibm/gpt-5.5`, `cb/rits/zai-org/glm-5-3`) to that Connection's host with the Connection's placeholder, so one Codex process serves every granted provider and no `-c base_url` override is needed on any thread, those codex-acp starts on its own included.
 A session's subagent model (`subagentModel`) is the router's: Codex's subagent threads carry their own `thread-id` beside the session's, and the router sends their calls to that model, whatever the thread asked for.
 The subagent effort (`subagentEffort`) replaces the `reasoning.effort` those calls carry.
-Neither reaches a platform sub-agent, which follows the session's platform sub-agent settings.
+Neither reaches a sub-agent, an agent of its own whose sessions pick their own.
 
 Codex fetches `model_catalog_url` only with `[features] api_key_model_discovery = true`, an under-development flag that is off by default; a pin bump must re-check it in `codex-rs/core/src/features.rs`.
 With it, Codex's `/model` picker and codex-acp's `model/list` hold exactly the served catalog: the models of every granted provider the agent can reach, never the built-in OpenAI slugs.
@@ -142,7 +142,7 @@ Both modes run without approvals or Codex's own sandbox, since the machine itsel
 Codex mints its own thread id on the first turn, so the platform session id cannot be passed in.
 A managed `SessionStart` hook ([`requirements.toml`](rootfs/etc/codex/requirements.toml), shipped as `/etc/codex/requirements.toml` and therefore pre-trusted) records the thread id under `~/.codex/platform-sessions/$HARNESS_SESSION_ID`; `harness-terminal` resumes that thread when the file exists and starts a fresh conversation otherwise.
 A terminal closed before its first turn leaves no pin and simply starts fresh next time.
-The runtime manifest names the same directory as `terminalSessionPins`, so the session list shows the thread once, under the terminal session, with Codex's title.
+The runtime manifest names the same directory as `terminalSessionPins`: the runtime moves each terminal session left from the removed web terminal to its thread id, where codex-acp loads it, and removes the pin ([sessions](../../../docs/architecture/sessions.md#sessions-from-the-removed-terminal)).
 
 ## codex-acp patch
 
@@ -180,7 +180,7 @@ It patches four things:
 
 The hook patches only codex-acp 2.1.1 and only when every edit matches the bundle exactly.
 Otherwise it loads codex-acp unchanged and prints `codex-acp-patch: not applied …` to the machine's log.
-**To remove it** once a codex-acp release closes #663, by #595, #338 or a switch of its own, fails a turn whose model request failed with the error in `data.details` and no reply text, starts no turn from a steer that asks for `promptRequired`, and starts a new `codex` process when its own exits: bump `npm:@agentclientprotocol/codex-acp` in [`image.toml`](image.toml), delete `codex-acp-patch.mjs` and its check ([`check/codex-acp-patch`](../.mise/tasks/check/codex-acp-patch)), drop the `NODE_OPTIONS` line from `harness-chat`, and with #338 send the session's title on `session/new`.
+**To remove it** once a codex-acp release closes #663, by #595, #338 or a switch of its own, fails a turn whose model request failed with the error in `data.details` and no reply text, starts no turn from a steer that asks for `promptRequired`, and starts a new `codex` process when its own exits: bump `npm:@agentclientprotocol/codex-acp` in [`image.toml`](image.toml), delete `codex-acp-patch.mjs` and its entry in [`check/harness-patch-pins`](../.mise/tasks/check/harness-patch-pins), drop the `NODE_OPTIONS` line from `harness-chat`, and with #338 send the session's title on `session/new`.
 A release that fixes only some of the four lets you drop just their edits.
 #647 as proposed keeps the error text in the reply and puts the error in `data.message`, so a release with only that fix keeps the second edit.
 

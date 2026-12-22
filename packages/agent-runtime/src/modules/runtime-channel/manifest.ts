@@ -137,7 +137,6 @@ export const modelRouterBinding = z.object({
   namePrefix: z.string().min(1).optional(),
   lowercaseNames: z.boolean().optional(),
   modelFromSession: z.boolean().optional(),
-  tierAliases: z.array(z.string().min(1)).optional(),
   bareNamesFromSession: z.boolean().optional(),
   claudeTiers: z.boolean().optional(),
   credentialEnv: z.array(z.string().min(1)).optional(),
@@ -166,6 +165,8 @@ export const runtimeManifestSchema = z.object({
 
   harnessState: z.enum(["claude-code"]).optional(),
 
+  mcpServerInstructions: z.boolean().optional(),
+
   steering: sessionSteeringSchema.optional(),
 
   drivers: z.record(z.string(), driverEntry).default({}),
@@ -185,6 +186,8 @@ export const runtimeManifestSchema = z.object({
     .optional(),
 
   terminalSessionPins: z.string().min(1).optional(),
+  terminalSessionsUnlinked: z.boolean().optional(),
+  terminalSessionLogs: z.string().min(1).optional(),
 
   sessionLoadTimeoutSeconds: z.number().int().positive().max(600).optional(),
 
@@ -255,18 +258,6 @@ const BUILTIN_DRIVERS: Record<
   "harness-config": { binding: { impl: "harness-config" }, defaultOn: false },
   "satellite-outcome": {
     binding: { impl: "satellite-outcome" },
-    defaultOn: true,
-  },
-  "sub-agent-outcome": {
-    binding: { impl: "sub-agent-outcome" },
-    defaultOn: true,
-  },
-  "invocation-script": {
-    binding: { impl: "invocation-script" },
-    defaultOn: true,
-  },
-  "invocation-cancel": {
-    binding: { impl: "invocation-cancel" },
     defaultOn: true,
   },
   "session-message": {

@@ -117,11 +117,9 @@ export async function storeTestimonialPhoto(
 /**
  * UNIT_BOUNDARY_DESCRIPTION: the paths the testimonials' photos answer on, the
  * one named for them and the one they answered on while they belonged to the
- * agents module's image store. Every emitter and client still asks for the old
- * one: a cached UI bundle, an older CLI and an older api-server replica do not
- * know the new paths, and a login page that learned one could ask a replica
- * that does not answer it. The emitters switch in the release after this one,
- * when every replica answers both, and the old paths go one release after that.
+ * agents module's image store. Every emitter and client asks for the new one.
+ * The old one answers for one more release, for a cached UI bundle, a login
+ * page and a CLI from before the switch, and then goes.
  */
 export const TESTIMONIAL_PHOTO_PATHS = {
   upload: ["/api/login-testimonials/photos", "/api/avatars"] as const,
@@ -149,8 +147,7 @@ export function createTestimonialPhotoRoutes(photos: TestimonialPhotos) {
       onError: (c) => c.json({ error: "image is larger than 2 MB" }, 413),
     }),
     async (c) => {
-      if (c.get("user").isOperator !== true)
-        return c.json({ error: "forbidden" }, 403);
+      await c.get("enforce")("install:manage", { on: "install" });
       const stored = await storeTestimonialPhoto(
         photos,
         Buffer.from(await c.req.arrayBuffer()),

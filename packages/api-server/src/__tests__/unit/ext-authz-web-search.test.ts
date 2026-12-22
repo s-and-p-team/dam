@@ -3,13 +3,16 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createExtAuthzGate } from "../../modules/approvals/services/ext-authz-gate.js";
 import { createWebSearchGate } from "../../modules/approvals/services/web-search-gate.js";
-import type { ModelCallBody } from "../../modules/approvals/services/web-search-gate.js";
+import { createPatternQueryInspector } from "../../modules/approvals/services/query-inspector.js";
+import {
+  readGatewayBody,
+  type GatewayBody,
+} from "../../modules/approvals/domain/check-body.js";
 import * as securityLogModule from "../../core/security-log.js";
-import { modelCallBodyOf } from "../../apps/ext-authz/grpc.js";
+import { gatewayBodyOf } from "../../apps/ext-authz/grpc.js";
 import {
   makeFakeApprovalsBus,
   makeFakeApprovalsRepo,
-  noToolAccessLimit,
   noToolCallLabels,
 } from "../helpers/approvals-fakes.js";
 
@@ -31,7 +34,7 @@ const allowEverything = {
   }),
 };
 
-function searchBody(query: string): ModelCallBody {
+function searchBody(query: string): GatewayBody {
   return bodyOf({
     model: "claude-sonnet-4-5",
     stream: false,
@@ -42,7 +45,7 @@ function searchBody(query: string): ModelCallBody {
   });
 }
 
-function bodyOf(value: unknown): ModelCallBody {
+function bodyOf(value: unknown): GatewayBody {
   return {
     sent: true,
     partial: false,
@@ -64,7 +67,11 @@ interface WorldOptions {
   channelTurn?: boolean;
   scheduled?: boolean;
   outlivesClient?: boolean;
+  restricted?: boolean;
   platformSearch?: boolean;
+  namedConnection?: string;
+  connections?: readonly string[];
+  revokeOnRuleMatch?: boolean;
   identity?: {
     ownerSub: string;
     agentId: string;
@@ -81,8 +88,28 @@ function world(options: WorldOptions = {}) {
   });
   const controlReads: string[] = [];
   const ruleReads: string[] = [];
+  const held = new Set(
+    options.connections ??
+      (options.namedConnection === undefined ? [] : [options.namedConnection]),
+  );
+  let unheldRead = false;
+  const ruleMatcher = {
+    match: async () => {
+      if (options.revokeOnRuleMatch) held.clear();
+      return allowEverything.match();
+    },
+  };
   const gate = createExtAuthzGate({
-    toolAccess: noToolAccessLimit,
+    toolAccess: {
+      check: async () => ({ kind: "pass" as const, connectionIds: [] }),
+      stillHeld: async ({ connectionIds }) => {
+        if (unheldRead) {
+          unheldRead = false;
+          return false;
+        }
+        return connectionIds.every((id) => held.has(id));
+      },
+    },
     toolCallLabels: noToolCallLabels,
     repo: repo.repo,
     bus: bus.bus,
@@ -92,13 +119,12 @@ function world(options: WorldOptions = {}) {
       resolve: async () =>
         options.identity ?? { ownerSub: "user-1", agentId: "agent-1" },
     },
-    ruleMatcher: allowEverything,
+    ruleMatcher,
     providerScopes: { covers: async () => true },
     holdSeconds: 30,
     spend: { checkCall: async () => ({ verdict: "allow" as const }) },
     questions: { ask: async () => {} },
     platformAllowedAuthorities: [],
-    waitingRuleSpeaksFor: () => false,
     webSearch: createWebSearchGate({
       repo: repo.repo,
       bus: bus.bus,
@@ -118,14 +144,22 @@ function world(options: WorldOptions = {}) {
         },
       },
       sessions: { isScheduled: async () => options.scheduled === true },
+      inspector: createPatternQueryInspector(),
       ...(options.platformSearch ? { platformSearch: true } : {}),
       ...(options.outlivesClient === undefined
         ? {}
         : { allowOnceOutlivesClient: async () => options.outlivesClient! }),
+      ...(options.restricted ? { isRestricted: async () => true } : {}),
     }),
   });
-  const call = (body: ModelCallBody | undefined, path = "/v1/messages") =>
+  const call = (
+    body: GatewayBody | undefined,
+    path = "/v1/messages",
+    connectionId = options.namedConnection,
+    signal?: AbortSignal,
+  ) =>
     gate.gateRequest({
+      ...(signal ? { signal } : {}),
       agentId: "agent-1",
       host: "llm.example.com",
       port: 443,
@@ -133,10 +167,10 @@ function world(options: WorldOptions = {}) {
       method: "POST",
       path,
       body,
+      connectionId: connectionId ?? null,
       modelCall: { sessionId: "session-1" },
       spendCall: {
         callId: "call-1",
-        payer: "agent-1",
         connectionId: "conn-1",
         providers: ["ibm-litellm"],
         sessionId: "session-1",
@@ -144,7 +178,7 @@ function world(options: WorldOptions = {}) {
         dialect: "anthropic-messages",
       },
     });
-  const uncounted = (body: ModelCallBody, path: string, metered: boolean) =>
+  const uncounted = (body: GatewayBody, path: string, metered: boolean) =>
     gate.gateRequest({
       agentId: "agent-1",
       host: "llm.example.com",
@@ -155,7 +189,18 @@ function world(options: WorldOptions = {}) {
       body,
       ...(metered ? { modelCall: { sessionId: null } } : {}),
     });
-  return { repo, bus, call, uncounted, controlReads, ruleReads };
+  return {
+    repo,
+    bus,
+    call,
+    uncounted,
+    controlReads,
+    ruleReads,
+    held,
+    unheldOnce: () => {
+      unheldRead = true;
+    },
+  };
 }
 
 async function flushMicrotasks(): Promise<void> {
@@ -277,6 +322,80 @@ describe("web search control at the gate", () => {
     expect(await inflight).toBe("allow");
   });
 
+  // TEST_SCENARIO: the agent's rule allows every search, and Claude Code sends a search whose query holds an email address. The rule must not let it through: it waits as an approval that records the kind found, and the owner's approve once sends it on.
+  it("holds a search whose query holds personal data although the rule allows search", async () => {
+    const w = world({ rule: "allow" });
+    const inflight = w.call(searchBody("who is jana.novak@example.com"));
+    await flushMicrotasks();
+
+    expect(w.repo.rows).toHaveLength(1);
+    const row = w.repo.rows[0]!;
+    expect(row.payload).toMatchObject({
+      kind: "web_search",
+      flagged: {
+        kinds: ["email"],
+        spans: [{ kind: "email", start: 7, end: 29 }],
+      },
+    });
+
+    w.repo.resolve(row.id, "allow_once");
+    w.bus.fire(`approval:${row.id}`, "");
+    expect(await inflight).toBe("allow");
+  });
+
+  // TEST_SCENARIO: two searches of the same query wait on one answer, and each names a different Connection that carries its model call. The owner's approve once goes to the search whose Connection the Agent still holds: the other one must not spend it, and is refused.
+  it("leaves the shared search answer to the waiter whose Connection is still held", async () => {
+    const w = world({ connections: ["conn-a", "conn-b"] });
+    const revoked = w.call(searchBody("dam agents"), "/v1/messages", "conn-a");
+    await flushMicrotasks();
+    const sent = w.call(searchBody("dam agents"), "/v1/messages", "conn-b");
+    await flushMicrotasks();
+    expect(w.repo.rows).toHaveLength(1);
+
+    w.held.delete("conn-a");
+    const row = w.repo.rows[0]!;
+    w.repo.resolve(row.id, "allow_once");
+    w.bus.fire(`approval:${row.id}`, "");
+
+    expect(await sent).toBe("allow");
+    const refused = await revoked;
+    expect(refused).toMatchObject({ verdict: "refuse", basis: "web-search" });
+    expect(refusedText(refused)).toContain("holds no grant");
+  });
+
+  // TEST_SCENARIO: the search names the Connection that carries the model call, the owner approves it, and the grant is revoked while the egress rules are read. The approval must not send the call: no grant holds that Connection any more.
+  it("does not send an approved search whose Connection was revoked during the rule lookup", async () => {
+    const w = world({ namedConnection: "conn-1", revokeOnRuleMatch: true });
+    const inflight = w.call(searchBody("dam agents"));
+    await flushMicrotasks();
+    const row = w.repo.rows[0]!;
+    w.repo.resolve(row.id, "allow_once");
+    w.bus.fire(`approval:${row.id}`, "");
+    const decision = await inflight;
+    expect(decision).toMatchObject({ verdict: "refuse", basis: "tool-access" });
+    expect((decision as { response: { status: number } }).response.status).toBe(
+      503,
+    );
+  });
+
+  // TEST_SCENARIO: the owner approves one search, and the grant read that follows finds the Connection it names unheld, while the next read finds it held again. The search must not pass on an answer that another waiter spends, so the refusal of that read is final, and the answer stays for a search that still holds its Connection.
+  it("keeps a single-use release refused when one grant read found its Connection gone", async () => {
+    const w = world({ namedConnection: "conn-1" });
+    const inflight = w.call(searchBody("dam agents"));
+    await flushMicrotasks();
+    expect(w.repo.rows).toHaveLength(1);
+
+    w.unheldOnce();
+    const row = w.repo.rows[0]!;
+    w.repo.resolve(row.id, "allow_once");
+    w.bus.fire(`approval:${row.id}`, "");
+
+    const decision = await inflight;
+    expect(decision).toMatchObject({ verdict: "refuse", basis: "web-search" });
+    expect(refusedText(decision)).toContain("holds no grant");
+    expect(row.deliveredAt).toBeNull();
+  });
+
   // TEST_SCENARIO: a denied search is answered as a failed search, so the agent keeps working, and the text says the owner denied it.
   it("answers a denied search with a failed search", async () => {
     const w = world();
@@ -319,7 +438,7 @@ describe("web search control at the gate", () => {
   });
 
   // TEST_SCENARIO: an approve once that no held call took is left over, for example when the harness gave up before the owner answered. For an owner whose approve once outlives the client, the same search sent again uses it up and passes. For any other owner a Messages search does not: it asks again. Only a platform search takes a late approve once for every owner.
-  it("uses a leftover approve once only for an owner whose approve once outlives the client", async () => {
+  it("uses a leftover approve once only for an owner whose approve once outlives the client, and never for a Restricted Agent", async () => {
     const leftover = (w: ReturnType<typeof world>) => {
       w.repo.setInitial({
         id: "approved-earlier",
@@ -353,6 +472,76 @@ describe("web search control at the gate", () => {
     await flushMicrotasks();
     expect(other.repo.inserts).toBe(1);
     expect(other.repo.rows[0]!.deliveredAt).toBeNull();
+
+    const restricted = world({ outlivesClient: true, restricted: true });
+    leftover(restricted);
+    void restricted.call(searchBody("dam agents"));
+    await flushMicrotasks();
+    expect(restricted.repo.inserts).toBe(1);
+    expect(restricted.repo.rows[0]!.deliveredAt).toBeNull();
+  });
+
+  // TEST_SCENARIO: an answer to a Restricted Agent's held search is for the client that waits. When that client stops waiting the approval closes at once, so its owner is not offered an answer nobody would receive. An ordinary Agent's approval stays open for the search sent again.
+  it("closes a Restricted Agent's search approval when its client stops waiting", async () => {
+    const abandoned = async (restricted: boolean) => {
+      const w = world({ restricted });
+      const client = new AbortController();
+      const waiting = w.call(
+        searchBody("dam agents"),
+        undefined,
+        undefined,
+        client.signal,
+      );
+      await flushMicrotasks();
+      expect(w.repo.rows[0]).toMatchObject({ status: "pending" });
+      client.abort();
+      await waiting;
+      return w.repo.rows[0]!;
+    };
+
+    expect(await abandoned(true)).toMatchObject({
+      status: "resolved",
+      verdict: "deny_once",
+      decidedBy: "system:client-gone",
+    });
+    expect(await abandoned(false)).toMatchObject({ status: "pending" });
+  });
+
+  // TEST_SCENARIO: the search of a holder must carry the grant of the Connection it names. A retry that names a Connection the Agent holds no grant of is refused before it uses up an approve once left over by an earlier answer, so that answer stays for a retry that still holds its Connection.
+  it("does not let a retry without its Connection use a leftover approve once", async () => {
+    const w = world({ connections: ["conn-a"], outlivesClient: true });
+    w.repo.setInitial({
+      id: "approved-earlier",
+      type: "web_search",
+      agentId: "agent-1",
+      ownerSub: "user-1",
+      sessionId: null,
+      payload: {
+        kind: "web_search",
+        query: "dam agents",
+        key: `query:${createHash("sha256").update("dam agents").digest("hex")}`,
+      },
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 30_000),
+      resolvedAt: new Date(),
+      verdict: "allow_once",
+      decidedBy: "user-1",
+      status: "resolved",
+      deliveredAt: null,
+    });
+
+    const revoked = await w.call(
+      searchBody("dam agents"),
+      "/v1/messages",
+      "conn-b",
+    );
+    expect(revoked).toMatchObject({ verdict: "refuse", basis: "web-search" });
+    expect(refusedText(revoked)).toContain("holds no grant");
+    expect(w.repo.rows[0]!.deliveredAt).toBeNull();
+
+    expect(
+      await w.call(searchBody("dam agents"), "/v1/messages", "conn-a"),
+    ).toBe("allow");
   });
 
   // TEST_SCENARIO: a retry of the same search joins the approval already waiting, and a search for another query files one of its own.
@@ -488,20 +677,6 @@ describe("web search control at the gate", () => {
     expect(refusedText(await w.call(searchBody("q")))).toContain("scheduled");
   });
 
-  // TEST_SCENARIO: an open child's network allows only what is listed for it, so with no rule its search is refused without a hold.
-  it("refuses an open child's search without a hold", async () => {
-    const w = world({
-      identity: {
-        ownerSub: "user-1",
-        agentId: "child-1",
-        own: { mode: "open", parentAgentId: "agent-1" },
-      },
-    });
-    expect(refusedText(await w.call(searchBody("q")))).toContain("sub-agent");
-    expect(w.repo.inserts).toBe(0);
-    expect(w.ruleReads).toEqual(["child-1"]);
-  });
-
   // TEST_SCENARIO: while the agent's gateway still restarts onto control, a call that has a body arrives without it; it is refused with a retryable answer instead of passing unchecked, and a call with no body passes.
   it("refuses a call whose body the gateway did not read", async () => {
     const w = world();
@@ -565,13 +740,13 @@ describe("the body a Check carries", () => {
   // TEST_SCENARIO: only the gateway fills the body field, so the body's own length decides: a filled body is sent whole when its length matches, in part when it is shorter or Envoy marks it partial.
   it("reads a sent body", () => {
     expect(
-      modelCallBodyOf({ headers: { "content-length": "2" }, rawBody: bytes }),
+      gatewayBodyOf({ headers: { "content-length": "2" }, rawBody: bytes }),
     ).toEqual({ sent: true, partial: false, bytes });
     expect(
-      modelCallBodyOf({ headers: { "content-length": "9" }, rawBody: bytes }),
+      gatewayBodyOf({ headers: { "content-length": "9" }, rawBody: bytes }),
     ).toMatchObject({ partial: true });
     expect(
-      modelCallBodyOf({
+      gatewayBodyOf({
         headers: { "x-envoy-auth-partial-body": "true" },
         rawBody: bytes,
       }),
@@ -582,7 +757,7 @@ describe("the body a Check carries", () => {
   it("tells a body the gateway did not read from no body", () => {
     const empty = new Uint8Array(0);
     expect(
-      modelCallBodyOf({
+      gatewayBodyOf({
         headers: {
           "content-length": "10",
           "x-envoy-auth-partial-body": "false",
@@ -591,14 +766,49 @@ describe("the body a Check carries", () => {
       }),
     ).toEqual({ sent: false, declared: true });
     expect(
-      modelCallBodyOf({
+      gatewayBodyOf({
         headers: { "transfer-encoding": "chunked" },
         rawBody: empty,
       }),
     ).toEqual({ sent: false, declared: true });
-    expect(modelCallBodyOf({ headers: {}, rawBody: empty })).toEqual({
+    expect(gatewayBodyOf({ headers: {}, rawBody: empty })).toEqual({
       sent: false,
       declared: false,
+    });
+  });
+});
+
+describe("the reading of a body every step of the check shares", () => {
+  const whole = (text: string) => ({
+    sent: true as const,
+    partial: false,
+    bytes: new TextEncoder().encode(text),
+  });
+
+  // TEST_SCENARIO: a step decides on the whole text only. A body the gateway sent in part, or whose bytes are not valid UTF-8, is unreadable, since the upstream could still read it another way.
+  it("gives the text of a whole body only", () => {
+    expect(readGatewayBody(whole('{"a":"č"}'))).toEqual({
+      kind: "text",
+      text: '{"a":"č"}',
+    });
+    expect(readGatewayBody({ ...whole("{}"), partial: true })).toEqual({
+      kind: "unreadable",
+    });
+    expect(
+      readGatewayBody({
+        sent: true,
+        partial: false,
+        bytes: new Uint8Array([0x7b, 0xff, 0x7d]),
+      }),
+    ).toEqual({ kind: "unreadable" });
+  });
+
+  // TEST_SCENARIO: a check with no HTTP request and a body the gateway did not send are different cases, because the steps answer them differently: the web search step passes the first and the tool access step refuses both.
+  it("tells a check with no request from a body that was not sent", () => {
+    expect(readGatewayBody(undefined)).toEqual({ kind: "absent" });
+    expect(readGatewayBody({ sent: false, declared: true })).toEqual({
+      kind: "unsent",
+      declared: true,
     });
   });
 });

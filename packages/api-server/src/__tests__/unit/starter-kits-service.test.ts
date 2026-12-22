@@ -102,6 +102,7 @@ function fakeAgent(id: string, extra: Partial<Agent> = {}): Agent {
     workspaceFailures: [],
     features: { liveUpdates: false },
     channels: [],
+    restricted: false,
     ...extra,
   };
 }
@@ -279,6 +280,7 @@ function makeHarness(
     kitClaim: { claim: async () => true, release: async () => {} },
     kitSeed: NO_KIT_SEED,
     linkedKits,
+    featured: [],
     sessionPair: async () => undefined,
     runtimeMutator: {
       async bump(agentId, events) {
@@ -518,11 +520,11 @@ describe("starter kits: apply", () => {
     });
   });
 
-  it("creates a knowledge-base kit as a regular kit: its share roots stamped, its install queued before its first session", async () => {
+  it("creates a knowledge-base kit as a regular kit: its install queued before its first session", async () => {
     const wiki = kit({
       schedules: [],
       seed: undefined,
-      knowledgeBase: { shareRoots: ["wiki", "sources"] },
+      knowledgeBase: {},
       install: {
         command: "curl -fsSL https://example.com/bootstrap.sh | bash",
       },
@@ -533,7 +535,6 @@ describe("starter kits: apply", () => {
     expect(calls.created[0]).toMatchObject({
       name: "team wiki",
       templateId: "codex",
-      kbShareRoots: ["wiki", "sources"],
       starterKit: "platform/code-reviewer@abc123",
     });
     const events = calls.bumped.flatMap((b) => b.events);
@@ -837,6 +838,7 @@ describe("starter kits: apply", () => {
       kitClaim: { claim: async () => true, release: async () => {} },
       kitSeed: NO_KIT_SEED,
       linkedKits: NO_LINKS,
+      featured: [],
       sessionPair: async () => undefined,
       runtimeMutator: {
         bump: async () => 1,
@@ -965,6 +967,7 @@ describe("starter kits: apply", () => {
       kitClaim: { claim: async () => true, release: async () => {} },
       kitSeed: NO_KIT_SEED,
       linkedKits: NO_LINKS,
+      featured: [],
       sessionPair: async () => undefined,
       runtimeMutator: {
         bump: async () => 1,
@@ -1076,6 +1079,7 @@ describe("starter kits: onboarding turn", () => {
       kitClaim: { claim: async () => true, release: async () => {} },
       kitSeed: NO_KIT_SEED,
       linkedKits: NO_LINKS,
+      featured: [],
       sessionPair: async () => undefined,
       runtimeMutator: {
         bump: async () => {
@@ -1113,7 +1117,7 @@ describe("starter kits: onboarding turn", () => {
     );
     expect(prompt).toContain('Schedule "benchmark": disabled');
     expect(prompt).toContain("follow ONBOARDING.md");
-    expect(prompt).toContain("set_onboarding_checklist");
+    expect(prompt).toContain("dam kit onboarding checklist");
   });
 
   it("reports a suggested connection the user never granted as NOT connected", async () => {
@@ -1159,7 +1163,7 @@ describe("starter kits: onboarding turn", () => {
     );
     const prompt = await onboardingTaskAfterApply(h);
     expect(prompt).toContain("Every schedule on this agent is HELD");
-    expect(prompt).toContain("mark_onboarding_complete");
+    expect(prompt).toContain("dam kit onboarding complete");
     expect(h.calls.onboarded).toEqual([]);
 
     await h.service.markOnboarded("agent-1");
@@ -1167,14 +1171,14 @@ describe("starter kits: onboarding turn", () => {
     expect(h.calls.onboarded[0]!.at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
   });
 
-  // TEST_SCENARIO: onboarding is released by the agent calling mark_onboarding_complete, and only the composed briefing asks it to. A kit whose onboarding is a bare harness command gets a mechanical trigger with nothing to read, so leaving it pending would hold every occurrence of its schedules for good, with nothing on screen to say why.
+  // TEST_SCENARIO: onboarding is released by the agent running `dam kit onboarding complete`, and only the composed briefing asks it to. A kit whose onboarding is a bare harness command gets a mechanical trigger with nothing to read, so leaving it pending would hold every occurrence of its schedules for good, with nothing on screen to say why.
   it("holds nothing for a kit whose turn cannot ask for the release", async () => {
     const h = makeHarness({
       ...LOADED,
       kit: kit({ onboarding: { command: "wiki-onboard" } }),
     });
     const prompt = await onboardingTaskAfterApply(h);
-    expect(prompt).not.toContain("mark_onboarding_complete");
+    expect(prompt).not.toContain("dam kit onboarding complete");
     expect(h.calls.onboarded.map((o) => o.id)).toEqual(["agent-1"]);
   });
 
@@ -1186,13 +1190,13 @@ describe("starter kits: onboarding turn", () => {
     expect(h.calls.woken).toEqual(["agent-1"]);
   });
 
-  // TEST_SCENARIO: onboarding pending says the agent has not reported itself set up; it is not a claim about schedules. A briefing kit that declares none — both knowledge kits are that shape — still gets the checklist tools and the Onboarding tag, and its briefing states what is true for it instead of naming a hold it has nothing to hold.
+  // TEST_SCENARIO: onboarding pending says the agent has not reported itself set up; it is not a claim about schedules. A briefing kit that declares none — both knowledge kits are that shape — still gets the checklist commands and the Onboarding tag, and its briefing states what is true for it instead of naming a hold it has nothing to hold.
   it("a kit whose apply created no schedules still onboards, without claiming a schedule hold", async () => {
     const h = makeHarness({ ...LOADED, kit: kit({ schedules: [] }) });
     const prompt = await onboardingTaskAfterApply(h);
     expect(prompt).toContain("follow ONBOARDING.md");
-    expect(prompt).toContain("set_onboarding_checklist");
-    expect(prompt).toContain("mark_onboarding_complete");
+    expect(prompt).toContain("dam kit onboarding checklist");
+    expect(prompt).toContain("dam kit onboarding complete");
     expect(prompt).not.toContain("Every schedule on this agent is HELD");
     expect(h.calls.onboarded).toEqual([]);
   });
@@ -1348,6 +1352,19 @@ describe("starter kits: egress preset", () => {
     const plain = makeHarness(LOADED);
     await plain.service.apply(APPLY);
     expect(plain.calls.created[0]).not.toHaveProperty("egressPreset");
+  });
+
+  // TEST_SCENARIO: a kit that needs full web access cannot make a Restricted Agent. The apply is refused and no agent is created, while a kit with narrower access carries the mark to the create.
+  it("refuses a restricted agent from a kit with full web access", async () => {
+    const open = makeHarness({ ...LOADED, kit: kit({ egressPreset: "all" }) });
+    await expect(
+      open.service.apply({ ...APPLY, restricted: true }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(open.calls.created).toHaveLength(0);
+
+    const narrow = makeHarness(LOADED);
+    await narrow.service.apply({ ...APPLY, restricted: true });
+    expect(narrow.calls.created[0]).toMatchObject({ restricted: true });
   });
 
   // TEST_SCENARIO: the kit's own egress rules land on the agent it just created, so the first session already runs under them.

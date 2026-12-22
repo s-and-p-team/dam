@@ -6,23 +6,22 @@
  * carries the session ref, and every platform tool call would name no
  * session. The same holds for every Connection's entry the driver writes,
  * which a session also carries with its session token, so the gateway can
- * decide its tool calls for the people of that session. Loaded into `bob acp` alone,
- * this preload drops the platform entry, and every entry the driver last
- * wrote (its state file names them), from what Bob reads out of that one
- * file and puts them back into what Bob writes to it, so the file stays
- * whole for `bob chat` and the driver, and Bob's watch on the file is left
- * alone. A Connection's entry the driver writes while a session runs reaches
- * that session on its next session/load or session/resume. It says so once on stderr when it
+ * decide its tool calls for the people of that session. Loaded into `bob acp`
+ * alone, this preload drops the platform entry, and every entry the driver
+ * last wrote (its state file names them), from what Bob reads out of that one
+ * file and puts them back into what Bob writes to it, so the file stays whole
+ * for `bob chat` and the driver, and Bob's watch on the file is left alone. A
+ * Connection's entry the driver writes while a session runs reaches that
+ * session on its next session/load or session/resume. It says so once on stderr when it
  * reads the file and cannot hide the entry, since the symptom would otherwise
  * be only the anonymous calls it exists to prevent, and it leaves
  * NODE_OPTIONS alone until the process reads the file, so a parent that only
  * starts the real Bob still hands the preload down. Bob 2.1.0 reads and
- * writes the file through node:fs by that path; check:bob-mcp-file ties
+ * writes the file through node:fs by that path; check:harness-patch-pins ties
  * BOB_VERSION to the image pin so a bump runs test:bob-session-ref again. */
-import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { dropOwnImport, pathOf, wrapMoves } from "./bob-preload-lib.mjs";
+import { dropOwnImport, interceptFile, pathOf } from "./bob-preload-lib.mjs";
 
 const BOB_VERSION = "2.1.0";
 const PLATFORM_ENTRY = "platform-outbound";
@@ -40,22 +39,13 @@ const driverState = join(
 const hiddenNames = () => {
   const names = new Set([PLATFORM_ENTRY]);
   try {
-    const state = JSON.parse(original.readFileSync(driverState, "utf8"));
+    const state = JSON.parse(readFileSync(driverState, "utf8"));
     for (const name of Array.isArray(state?.installed) ? state.installed : [])
       if (typeof name === "string") names.add(name);
   } catch {}
   return names;
 };
 const isTarget = (p) => pathOf(p) === target;
-
-const original = {
-  readFileSync: fs.readFileSync,
-  readFile: fs.readFile,
-  readFileP: fs.promises.readFile,
-  writeFileSync: fs.writeFileSync,
-  writeFile: fs.writeFile,
-  writeFileP: fs.promises.writeFile,
-};
 
 const said = new Set();
 const sayOnce = (what) => {
@@ -72,102 +62,45 @@ const servers = (text) => {
   if (typeof list !== "object" || list === null || Array.isArray(list)) return null;
   return { doc, list };
 };
-const asText = (data) =>
-  typeof data === "string" ? data : Buffer.from(data).toString("utf8");
-const likeInput = (text, data) =>
-  typeof data === "string" ? text : Buffer.from(text, "utf8");
 
-const withoutPlatformEntry = (data) => {
-  touched();
+const withoutPlatformEntry = (text) => {
   try {
-    const parsed = servers(asText(data));
+    const parsed = servers(text);
     if (!parsed) {
       sayOnce(`${target} holds no mcpServers object, so nothing is hidden`);
-      return data;
+      return;
     }
     if (!(PLATFORM_ENTRY in parsed.list)) {
       sayOnce(`${target} holds no ${PLATFORM_ENTRY} entry to hide`);
-      return data;
+      return;
     }
     for (const name of hiddenNames()) delete parsed.list[name];
-    return likeInput(JSON.stringify(parsed.doc, null, 2), data);
+    return JSON.stringify(parsed.doc, null, 2);
   } catch (error) {
     sayOnce(
       `cannot parse ${target}, so its ${PLATFORM_ENTRY} entry is not hidden: ${error.message}`,
     );
-    return data;
   }
 };
 
-const withPlatformEntry = (data) => {
-  touched();
+const withPlatformEntry = (text, original) => {
   try {
-    const parsed = servers(asText(data));
-    if (!parsed || PLATFORM_ENTRY in parsed.list) return data;
+    const parsed = servers(text);
+    if (!parsed || PLATFORM_ENTRY in parsed.list) return;
     const onDisk = servers(original.readFileSync(target, "utf8"));
-    if (onDisk?.list[PLATFORM_ENTRY] === undefined) return data;
+    if (onDisk?.list[PLATFORM_ENTRY] === undefined) return;
     for (const name of hiddenNames())
       if (!(name in parsed.list) && onDisk.list[name] !== undefined)
         parsed.list[name] = onDisk.list[name];
-    return likeInput(JSON.stringify(parsed.doc, null, 2), data);
-  } catch {
-    return data;
-  }
-};
-
-fs.readFileSync = function (p, ...rest) {
-  const data = original.readFileSync.call(this, p, ...rest);
-  return isTarget(p) ? withoutPlatformEntry(data) : data;
-};
-fs.readFile = function (p, ...rest) {
-  if (!isTarget(p) || typeof rest[rest.length - 1] !== "function")
-    return original.readFile.call(this, p, ...rest);
-  const callback = rest.pop();
-  return original.readFile.call(this, p, ...rest, (err, data) =>
-    callback(err, err ? data : withoutPlatformEntry(data)),
-  );
-};
-fs.promises.readFile = async function (p, ...rest) {
-  const data = await original.readFileP.call(this, p, ...rest);
-  return isTarget(p) ? withoutPlatformEntry(data) : data;
-};
-
-fs.writeFileSync = function (p, data, ...rest) {
-  return original.writeFileSync.call(
-    this,
-    p,
-    isTarget(p) ? withPlatformEntry(data) : data,
-    ...rest,
-  );
-};
-fs.writeFile = function (p, data, ...rest) {
-  return original.writeFile.call(
-    this,
-    p,
-    isTarget(p) ? withPlatformEntry(data) : data,
-    ...rest,
-  );
-};
-fs.promises.writeFile = function (p, data, ...rest) {
-  return original.writeFileP.call(
-    this,
-    p,
-    isTarget(p) ? withPlatformEntry(data) : data,
-    ...rest,
-  );
-};
-
-const restoreInSource = (from) => {
-  try {
-    const data = original.readFileSync(from);
-    const merged = withPlatformEntry(data);
-    if (merged !== data) original.writeFileSync(from, merged);
+    return JSON.stringify(parsed.doc, null, 2);
   } catch {}
 };
-wrapMoves((from, to) => {
-  if (isTarget(to)) restoreInSource(from);
-  return [from, to];
+
+interceptFile({
+  isRead: isTarget,
+  onRead: withoutPlatformEntry,
+  onWrite: withPlatformEntry,
+  onTouch: touched,
 });
-syncBuiltinESMExports();
 
 export { BOB_VERSION };

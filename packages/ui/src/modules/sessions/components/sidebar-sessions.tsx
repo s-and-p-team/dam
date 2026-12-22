@@ -1,10 +1,11 @@
-import { SessionMode, type SessionPin } from "api-server-api";
+import type { SessionPin } from "api-server-api";
 import { type ReactNode, useMemo, useRef, useState } from "react";
 
 import { FOCUS_RING } from "@/components/ui/focus-ring";
 import { SectionLabel } from "@/components/ui/section-label";
 import { cn } from "@/lib/utils";
 
+import { getUser } from "../../../auth.js";
 import { useStore } from "../../../store.js";
 import type { SessionView } from "../../../types.js";
 import { useAgentsList, useSharedAgents } from "../../agents/api/queries.js";
@@ -285,7 +286,7 @@ function AllAgentsSessionRow({
 }) {
   const actions = useSessionRowActions(item.session.agentId, onRename);
   const session = {
-    ...provisionalSessionView(item.session),
+    ...provisionalSessionView(item.session, getUser()?.profile.sub ?? ""),
     ...(repositories && { repositories }),
   };
   return (
@@ -301,9 +302,6 @@ function AllAgentsSessionRow({
       onResume={onOpen}
       onRename={() => actions.rename(session)}
       onDelete={() => void actions.delete(session)}
-      {...(session.mode !== SessionMode.Terminal && {
-        onReloadHistory: () => actions.reloadHistory(session),
-      })}
       {...(actions.exportTimeline && {
         onExportTimeline: () => actions.exportTimeline?.(session),
       })}

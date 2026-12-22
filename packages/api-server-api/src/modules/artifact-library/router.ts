@@ -1,13 +1,13 @@
 import { TRPCError } from "@trpc/server";
 import { t } from "../../trpc.js";
 import {
-  checkAgentBinding,
-  manageAgentsProcedure,
-  operateAgentsProcedure,
-  readBoundAgentProcedure,
-  readOwnerProcedure,
-} from "../../auth-procedures.js";
-import { editorEmailOf } from "../agents/editor-email.js";
+  onAgents,
+  onAgent,
+  agentRef,
+  onAccount,
+} from "../../access-procedures.js";
+import { actingAgentOf, type RequestAccess } from "../access/targets.js";
+import { signedInEmailOf } from "../access/principals.js";
 import {
   artifactAgentInputSchema,
   artifactCallAgentApiInputSchema,
@@ -18,144 +18,266 @@ import {
   artifactPromptChoiceInputSchema,
   artifactSendPromptInputSchema,
   artifactSharingInputSchema,
-  artifactTouchListInputSchema,
   artifactUpdateInputSchema,
-  artifactUploadUrlInputSchema,
+  artifactUploadInputSchema,
   folderCreateInputSchema,
   folderIdInputSchema,
   folderUpdateInputSchema,
 } from "./schemas.js";
+import {
+  artifactListConversationsInputSchema,
+  artifactOpenConversationInputSchema,
+} from "./conversation.js";
+import {
+  pageDataListInputSchema,
+  pageDataReadInputSchema,
+  pageDataWriteInputSchema,
+} from "./page-data.js";
+
+/* UNIT_BOUNDARY_DESCRIPTION: whom a new version of an artifact is written by: the Agent whose key makes the call, or the owner. */
+const attributionOf = (access: RequestAccess) => {
+  const agentId = actingAgentOf(access);
+  return agentId ? { agentId } : { user: true as const };
+};
 
 export const artifactLibraryRouter = t.router({
-  touches: readBoundAgentProcedure
-    .input(artifactTouchListInputSchema)
-    .query(({ ctx, input }) => {
-      checkAgentBinding(ctx, input.agentId);
-      return ctx.artifactLibrary.listTouches(input);
-    }),
-  list: readBoundAgentProcedure
-    .input(artifactListInputSchema.optional())
-    .query(({ ctx, input }) => ctx.artifactLibrary.list(input)),
+  list: onAgent({
+    permission: "artifacts:read",
+    input: artifactListInputSchema.optional(),
+    agent: (input) => agentRef(input?.agentId),
+  }).query(({ ctx, input }) => ctx.artifactLibrary.list(input)),
 
-  get: readBoundAgentProcedure
-    .input(artifactIdInputSchema)
-    .query(async ({ ctx, input }) => {
-      const artifact = await ctx.artifactLibrary.get(input.id);
-      if (!artifact) throw new TRPCError({ code: "NOT_FOUND" });
-      return artifact;
-    }),
+  get: onAgent({
+    permission: "artifacts:read",
+    input: artifactIdInputSchema,
+    agent: (input) => ({ kind: "artifact", artifactId: input.id }),
+  }).query(async ({ ctx, input }) => {
+    const artifact = await ctx.artifactLibrary.get(input.id);
+    if (!artifact) throw new TRPCError({ code: "NOT_FOUND" });
+    return artifact;
+  }),
 
-  getContent: readBoundAgentProcedure
-    .input(artifactContentInputSchema)
-    .query(async ({ ctx, input }) => {
-      const content = await ctx.artifactLibrary.getContent(
-        input.id,
-        input.version,
-      );
-      if (!content) throw new TRPCError({ code: "NOT_FOUND" });
-      return content;
-    }),
+  getContent: onAgent({
+    permission: "artifacts:read",
+    input: artifactContentInputSchema,
+    agent: (input) => ({ kind: "artifact", artifactId: input.id }),
+  }).query(async ({ ctx, input }) => {
+    const content = await ctx.artifactLibrary.getContent(
+      input.id,
+      input.version,
+    );
+    if (!content) throw new TRPCError({ code: "NOT_FOUND" });
+    return content;
+  }),
 
-  preview: readBoundAgentProcedure
-    .input(artifactContentInputSchema)
-    .query(({ ctx, input }) =>
-      ctx.artifactLibrary.getPreviewHtml(input.id, input.version),
+  preview: onAgent({
+    permission: "artifacts:read",
+    input: artifactContentInputSchema,
+    agent: (input) => ({ kind: "artifact", artifactId: input.id }),
+  }).query(({ ctx, input }) =>
+    ctx.artifactLibrary.getPreview(input.id, input.version),
+  ),
+
+  pageData: onAgent({
+    permission: "artifacts:read",
+    input: pageDataListInputSchema,
+    agent: (input) => ({ kind: "artifact", artifactId: input.id }),
+  }).query(({ ctx, input }) =>
+    ctx.artifactLibrary.listPageData(input.id, input.prefix),
+  ),
+
+  readPiece: onAgent({
+    permission: "artifacts:read",
+    input: pageDataReadInputSchema,
+    agent: (input) => ({ kind: "artifact", artifactId: input.id }),
+  }).query(({ ctx, input }) =>
+    ctx.artifactLibrary.readPiece(input.id, input.name),
+  ),
+
+  listPieceNames: onAgent({
+    permission: "artifacts:read",
+    input: pageDataListInputSchema,
+    agent: (input) => ({ kind: "artifact", artifactId: input.id }),
+  }).query(({ ctx, input }) =>
+    ctx.artifactLibrary.listPieceNames(input.id, input.prefix),
+  ),
+
+  pageState: onAgent({
+    permission: "artifacts:read",
+    input: artifactIdInputSchema,
+    agent: (input) => ({ kind: "artifact", artifactId: input.id }),
+  }).query(({ ctx, input }) => ctx.artifactLibrary.pageState(input.id)),
+
+  snapshotCheck: onAgent({
+    permission: "artifacts:read",
+    input: artifactIdInputSchema,
+    agent: (input) => ({ kind: "artifact", artifactId: input.id }),
+  }).query(({ ctx, input }) =>
+    ctx.artifactLibrary.getSnapshotCheckHtml(input.id),
+  ),
+
+  listVersions: onAgent({
+    permission: "artifacts:read",
+    input: artifactIdInputSchema,
+    agent: (input) => ({ kind: "artifact", artifactId: input.id }),
+  }).query(({ ctx, input }) => ctx.artifactLibrary.listVersions(input.id)),
+
+  create: onAgent({
+    permission: "artifacts:manage",
+    input: artifactCreateInputSchema,
+    agent: (input) => agentRef(input.agentId),
+  }).mutation(({ ctx, input: { agentId, data, ...rest } }) => {
+    const acting = actingAgentOf(ctx.access);
+    const owningAgent = agentId ?? acting;
+    return ctx.artifactLibrary.create(
+      rest,
+      {
+        author: acting === undefined ? "user" : "agent",
+        ...(owningAgent === undefined ? {} : { agentId: owningAgent }),
+      },
+      data === undefined ? undefined : { pieces: data },
+    );
+  }),
+
+  update: onAgent({
+    permission: "artifacts:manage",
+    input: artifactUpdateInputSchema,
+    agent: (input) => ({ kind: "artifact", artifactId: input.id }),
+  }).mutation(({ ctx, input: { id, data, ...rest } }) =>
+    ctx.artifactLibrary.update(
+      id,
+      rest,
+      attributionOf(ctx.access),
+      data === undefined ? undefined : { pieces: data },
     ),
+  ),
 
-  listVersions: readBoundAgentProcedure
-    .input(artifactIdInputSchema)
-    .query(({ ctx, input }) => ctx.artifactLibrary.listVersions(input.id)),
+  writePageData: onAgent({
+    permission: "artifacts:manage",
+    input: pageDataWriteInputSchema,
+    agent: (input) => ({ kind: "artifact", artifactId: input.id }),
+  }).mutation(({ ctx, input: { id, ...write } }) =>
+    ctx.artifactLibrary.writePageData(id, write),
+  ),
 
-  create: manageAgentsProcedure
-    .input(artifactCreateInputSchema)
-    .mutation(({ ctx, input: { agentId, ...rest } }) =>
-      ctx.artifactLibrary.create(rest, {
-        author: "user",
-        ...(agentId === undefined ? {} : { agentId }),
-      }),
-    ),
-
-  update: manageAgentsProcedure
-    .input(artifactUpdateInputSchema)
-    .mutation(({ ctx, input: { id, ...rest } }) =>
-      ctx.artifactLibrary.update(id, rest, { user: true }),
-    ),
-
-  setSharing: manageAgentsProcedure
-    .input(artifactSharingInputSchema)
-    .mutation(({ ctx, input: { id, ...rest } }) =>
-      ctx.artifactLibrary.setSharing(id, rest),
-    ),
-
-  delete: manageAgentsProcedure
-    .input(artifactIdInputSchema)
-    .mutation(({ ctx, input }) => ctx.artifactLibrary.delete(input.id)),
-
-  createUploadUrl: manageAgentsProcedure
-    .input(artifactUploadUrlInputSchema)
+  uploadUrl: onAgents({ permission: "artifacts:manage" })
+    .input(artifactUploadInputSchema)
     .mutation(({ ctx, input }) =>
       ctx.artifactLibrary.createUploadUrl(input.fileName),
     ),
 
-  listFolders: readOwnerProcedure.query(({ ctx }) =>
+  downloadUrl: onAgent({
+    permission: "artifacts:read",
+    input: artifactContentInputSchema,
+    agent: (input) => ({ kind: "artifact", artifactId: input.id }),
+  }).query(({ ctx, input }) =>
+    ctx.artifactLibrary.createAgentDownloadUrl(
+      input.id,
+      input.version,
+      ctx.access.actor,
+    ),
+  ),
+
+  setSharing: onAgent({
+    permission: "artifacts:manage",
+    input: artifactSharingInputSchema,
+    agent: (input) => ({ kind: "artifact", artifactId: input.id }),
+  }).mutation(({ ctx, input: { id, ...rest } }) =>
+    ctx.artifactLibrary.setSharing(id, rest),
+  ),
+
+  refreshSnapshot: onAgent({
+    permission: "artifacts:manage",
+    input: artifactIdInputSchema,
+    agent: (input) => ({ kind: "artifact", artifactId: input.id }),
+  }).mutation(({ ctx, input }) =>
+    ctx.artifactLibrary.refreshSnapshot(input.id),
+  ),
+
+  delete: onAgent({
+    permission: "artifacts:manage",
+    input: artifactIdInputSchema,
+    agent: (input) => ({ kind: "artifact", artifactId: input.id }),
+  }).mutation(({ ctx, input }) => ctx.artifactLibrary.delete(input.id)),
+
+  listFolders: onAccount({ permission: "artifacts:read" }).query(({ ctx }) =>
     ctx.artifactLibrary.listFolders(),
   ),
 
-  createFolder: manageAgentsProcedure
+  createFolder: onAccount({ permission: "artifacts:manage" })
     .input(folderCreateInputSchema)
     .mutation(({ ctx, input }) => ctx.artifactLibrary.createFolder(input.name)),
 
-  updateFolder: manageAgentsProcedure
+  updateFolder: onAccount({ permission: "artifacts:manage" })
     .input(folderUpdateInputSchema)
     .mutation(({ ctx, input: { id, ...rest } }) =>
       ctx.artifactLibrary.updateFolder(id, rest),
     ),
 
-  deleteFolder: manageAgentsProcedure
+  deleteFolder: onAccount({ permission: "artifacts:manage" })
     .input(folderIdInputSchema)
     .mutation(({ ctx, input }) => ctx.artifactLibrary.deleteFolder(input.id)),
 
-  folderShareUrl: readOwnerProcedure
+  folderShareUrl: onAccount({ permission: "artifacts:read" })
     .input(folderIdInputSchema)
     .query(({ ctx, input }) => ctx.artifactLibrary.folderShareUrl(input.id)),
 
-  callAgentApi: operateAgentsProcedure
+  callAgentApi: onAgents({ permission: "sessions:manage" })
     .input(artifactCallAgentApiInputSchema)
     .mutation(({ ctx, input }) =>
       ctx.artifactLibrary.callAgentApi(input, {
-        agentIds: ctx.user.agentIds,
-        email: editorEmailOf(ctx.user),
+        agentIds: ctx.access.agents,
+        email: signedInEmailOf(ctx.caller),
       }),
     ),
 
-  sendPrompt: operateAgentsProcedure
+  sendPrompt: onAgents({ permission: "sessions:manage" })
     .input(artifactSendPromptInputSchema)
     .mutation(({ ctx, input }) =>
-      ctx.artifactLibrary.sendPrompt(input, { agentIds: ctx.user.agentIds }),
+      ctx.artifactLibrary.sendPrompt(input, { agentIds: ctx.access.agents }),
     ),
 
-  promptChoice: readBoundAgentProcedure
+  openConversation: onAgents({ permission: "sessions:manage" })
+    .input(artifactOpenConversationInputSchema)
+    .mutation(({ ctx, input }) =>
+      ctx.artifactLibrary.openConversation(input, {
+        agentIds: ctx.access.agents,
+        actor: ctx.access.actor,
+      }),
+    ),
+
+  listConversations: onAgents({ permission: "sessions:manage" })
+    .input(artifactListConversationsInputSchema)
+    .query(({ ctx, input }) =>
+      ctx.artifactLibrary.listConversations(input, {
+        agentIds: ctx.access.agents,
+        actor: ctx.access.actor,
+      }),
+    ),
+
+  promptChoice: onAgents({ permission: "artifacts:read" })
     .input(artifactIdInputSchema)
     .query(({ ctx, input }) =>
       ctx.artifactLibrary.promptChoice(input.id, {
-        agentIds: ctx.user.agentIds,
+        agentIds: ctx.access.agents,
       }),
     ),
 
-  agentPromptChoices: readBoundAgentProcedure
-    .input(artifactAgentInputSchema)
-    .query(({ ctx, input }) => {
-      checkAgentBinding(ctx, input.agentId);
-      return ctx.artifactLibrary.agentPromptChoices(input.agentId, {
-        agentIds: ctx.user.agentIds,
-      });
-    }),
+  agentPromptChoices: onAgent({
+    permission: "artifacts:read",
+    input: artifactAgentInputSchema,
+    agent: (input) => agentRef(input.agentId),
+  }).query(({ ctx, input }) => {
+    return ctx.artifactLibrary.agentPromptChoices(input.agentId, {
+      agentIds: ctx.access.agents,
+    });
+  }),
 
-  setPromptChoice: manageAgentsProcedure
+  setPromptChoice: onAccount({ permission: "artifacts:manage" })
     .input(artifactPromptChoiceInputSchema)
     .mutation(({ ctx, input }) =>
       ctx.artifactLibrary.setPromptChoice(input, {
-        agentIds: ctx.user.agentIds,
+        agentIds: ctx.access.agents,
       }),
     ),
 });

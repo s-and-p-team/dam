@@ -60,7 +60,11 @@ async function listen(server: Server): Promise<number> {
   return (server.address() as { port: number }).port;
 }
 
-async function world(firePair: FirePair, boundary?: RunBoundary) {
+async function world(
+  firePair: FirePair,
+  boundary?: RunBoundary,
+  ensureReady?: () => Promise<void>,
+) {
   const upstream = createServer();
   const received: Record<string, unknown>[] = [];
   const upstreamWss = new WebSocketServer({ server: upstream });
@@ -72,9 +76,12 @@ async function world(firePair: FirePair, boundary?: RunBoundary) {
   closers.push(() => upstreamWss.close());
   runtime.port = await listen(upstream);
 
+  const relayRepo = ensureReady
+    ? ({ ...repo, ensureReady } as unknown as AgentsRepository)
+    : repo;
   const relay = createAcpRelay(
     "ns",
-    repo,
+    relayRepo,
     approvals,
     presence,
     firePair,
@@ -86,20 +93,26 @@ async function world(firePair: FirePair, boundary?: RunBoundary) {
       sub: "u",
       surface: "cli",
       attached: () => {},
-      editor: null,
       email: null,
-      opened: () => {},
+      mayCall: () => true,
+      marksSeen: true,
     });
   });
   const port = await listen(front);
   const client = new WebSocket(`ws://127.0.0.1:${String(port)}/`);
   closers.push(() => client.terminate());
+  const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+    client.once("close", (code, reason) =>
+      resolve({ code, reason: reason.toString() }),
+    );
+  });
   await new Promise<void>((res, rej) => {
     client.once("open", res);
     client.once("error", rej);
   });
   return {
     send: (frame: object) => client.send(JSON.stringify(frame)),
+    closed,
     received: async (count: number) => {
       await vi.waitFor(() => expect(received).toHaveLength(count));
       return received;
@@ -205,6 +218,25 @@ describe("ACP relay: the saved default on a new session", () => {
     expect(frames[1]).toEqual({ ...cliNewSession, id: 3 });
     expect(unhandled).not.toHaveBeenCalled();
   });
+
+  // TEST_SCENARIO: a buffered session/new whose default lookup throws synchronously during the pending flush must close the client with 1011 rather than escaping the open listener.
+  it("closes the client with 1011 when preparing a buffered frame throws synchronously", async () => {
+    let releaseWake!: () => void;
+    const relay = await world(
+      (() => {
+        throw new Error("sync boom");
+      }) as unknown as FirePair,
+      undefined,
+      () => new Promise<void>((resolve) => (releaseWake = resolve)),
+    );
+    relay.send(cliNewSession);
+    await new Promise((r) => setTimeout(r, 20));
+    releaseWake();
+    expect(await relay.closed).toEqual({
+      code: 1011,
+      reason: "failed to connect to agent",
+    });
+  });
 });
 
 describe("fillSavedDefault", () => {
@@ -294,8 +326,8 @@ describe("fillSavedDefault", () => {
 });
 
 describe("ACP relay: a running session's settings change", () => {
-  // TEST_SCENARIO: the client holds the whole state of a session it runs, so a configure frame goes to the runtime exactly as it was sent, platform-level settings and all; the api-server settles only the frames that start or drive a run it builds itself (D193B).
-  it("passes a configure frame on untouched", async () => {
+  // TEST_SCENARIO: the client holds the whole state of a session it runs, so a configure frame goes to the runtime with its settings as they were sent, platform-level settings and all; the api-server settles only the frames that start or drive a run it builds itself (D193B). It adds only the Sender, as a page chat takes a settings change only from its owner.
+  it("passes a configure frame's settings on untouched", async () => {
     const boundary = createRunBoundary({
       inputsOf: async () => ({ capabilities: null, catalog: null }),
     });
@@ -314,7 +346,13 @@ describe("ACP relay: a running session's settings change", () => {
     };
     relay.send(frame);
     const [sent] = await relay.received(1);
-    expect(sent).toEqual(frame);
+    expect(sent).toEqual({
+      ...frame,
+      params: {
+        ...frame.params,
+        _meta: { platform: { sender: { sub: "u" } } },
+      },
+    });
   });
 });
 

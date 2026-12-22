@@ -24,7 +24,6 @@ import { Spinner } from "@/components/ui/spinner";
 
 import { useNow } from "../../../hooks/use-now.js";
 import { isMobile } from "../../../lib/breakpoints.js";
-import { queryClient } from "../../../query-client.js";
 import { useStore } from "../../../store.js";
 import type { AgentView, Attachment, Message } from "../../../types.js";
 import { useChatFormPreferences } from "../../a2ui/api/queries.js";
@@ -35,12 +34,14 @@ import { useA2uiConversation } from "../../a2ui/hooks/use-a2ui-conversation.js";
 import { composerLocked } from "../../a2ui/lib/composer-lock.js";
 import {
   conversationEmpty,
+  hasStreamingAssistant,
   isQueuedSend,
   rewritePointsOf,
 } from "../../acp/session-projection.js";
 import {
   useHarnessConfigCurrent,
   useHarnessConfigStatus,
+  useResolvedHarnessConfig,
 } from "../../agents/api/harness-config.js";
 import {
   useAgent,
@@ -69,7 +70,6 @@ import {
 import { ContributionGapNotice } from "../../agents/components/contribution-gap-notice.js";
 import { DefaultModelNotice } from "../../agents/components/default-model-notice.js";
 import { GatewayFailureBadge } from "../../agents/components/gateway-failure-badge.js";
-import { RuntimeOutdatedNotice } from "../../agents/components/runtime-outdated-notice.js";
 import { UnsupportedContributionsBadge } from "../../agents/components/unsupported-contributions-badge.js";
 import { WorkspaceFailureNotice } from "../../agents/components/workspace-failure-notice.js";
 import { useAgentReachability } from "../../agents/hooks/use-agent-reachability.js";
@@ -86,13 +86,16 @@ import {
   TrySomethingNew,
 } from "../../assistants/components/assistant-greeting.js";
 import { AssistantUnlockCelebration } from "../../assistants/components/assistant-unlock-celebration.js";
+import { AssistantWelcome } from "../../assistants/components/assistant-welcome.js";
 import {
   useAssistantChat,
   useAssistantGreeting,
 } from "../../assistants/hooks/use-assistant-greeting.js";
+import { useAssistantWelcome } from "../../assistants/hooks/use-assistant-welcome.js";
 import { ideasNotStarted } from "../../assistants/lib/greeting.js";
 import { DockedBrowserPanel } from "../../browser/components/docked-browser-panel.js";
 import { useOpenBrowser } from "../../browser/hooks/use-auto-open-browser.js";
+import { useBrowserInUse } from "../../browser/hooks/use-browser-in-use.js";
 import { DockedChangesPanel } from "../../changes/components/docked-changes-panel.js";
 import { SessionPullRequests } from "../../changes/components/session-pull-requests.js";
 import { useChangesAvailable } from "../../changes/hooks/use-changes-available.js";
@@ -102,13 +105,6 @@ import { DockedFilePanel } from "../../files/components/docked-file-panel.js";
 import { HomeVolumeBar } from "../../files/components/home-volume-bar.js";
 import { ImportInProgressBadge } from "../../files/components/import-in-progress-badge.js";
 import { useFileTree } from "../../files/hooks/use-file-tree.js";
-import { useContinuedFrom } from "../../invocations/api/queries.js";
-import {
-  DelegationOwnersProvider,
-  useDelegationOwners,
-} from "../../invocations/components/delegation-owners.js";
-import { DockedDelegationPanel } from "../../invocations/components/docked-delegation-panel.js";
-import { LiveDelegationBlock } from "../../invocations/components/live-delegation-block.js";
 import { DockedProcessOutputPanel } from "../../processes/components/docked-process-output-panel.js";
 import { DockedProcessesPanel } from "../../processes/components/docked-processes-panel.js";
 import { ProcessesIndicator } from "../../processes/components/processes-indicator.js";
@@ -122,12 +118,7 @@ import { KitUpdateBar } from "../../starter-kits/components/kit-update-bar.js";
 import { useTurns } from "../../telemetry/api/queries.js";
 import { matchTurnsToReplies } from "../../telemetry/lib/align-turns.js";
 import { useSessionBackgroundWork } from "../api/background-work.js";
-import { acpSessionsKeys } from "../api/keys.js";
-import {
-  optimisticInsertSession,
-  setSessionRunning,
-  useAgentSession,
-} from "../api/queries.js";
+import { useAgentSession } from "../api/queries.js";
 import {
   attachProviderQuietly,
   rememberSessionPair,
@@ -135,17 +126,13 @@ import {
   useProviderConnections,
 } from "../api/session-pair.js";
 import { AgentConnectingBadge } from "../components/agent-channel-badge.js";
+import { ApprovalsBellButton } from "../components/approvals-bell-button.js";
 import { BackgroundWorkIndicator } from "../components/background-work-indicator.js";
 import { ChatColumn } from "../components/chat-column.js";
 import { ChatInputArea } from "../components/chat-input-area.js";
 import { ChatMessage } from "../components/chat-message.js";
 import { ClassicChatIdentity } from "../components/classic-chat-identity.js";
 import { ClassicChatLayout } from "../components/classic-chat-layout.js";
-import {
-  ContinuedFromPrelude,
-  ContinuedFromUnavailable,
-} from "../components/continued-from-prelude.js";
-import { CurveBenderAlert } from "../components/curve-bender-alert.js";
 import { ModelIndicator } from "../components/model-indicator.js";
 import { NewSessionOptions } from "../components/new-session-launcher.js";
 import { PermissionStatusLine } from "../components/permission-prompt.js";
@@ -159,15 +146,9 @@ import {
 import { SessionPairOutdatedNotice } from "../components/session-pair-outdated-notice.js";
 import { SessionPairPicker } from "../components/session-pair-picker.js";
 import { SetupInstructionsCard } from "../components/setup-instructions-card.js";
-import {
-  appSidePanelTabs,
-  SidePanelTabButtons,
-} from "../components/side-panel-bar.js";
-import { Terminal } from "../components/terminal.js";
 import { ThreadDivider } from "../components/thread-divider.js";
 import { useAcpSession } from "../hooks/use-acp-session.js";
 import { useAgentSettingsModal } from "../hooks/use-agent-settings-modal.js";
-import { useAppSidePanelTabs } from "../hooks/use-app-side-panel-tabs.js";
 import { useChatArtifactPrompt } from "../hooks/use-chat-artifact-prompt.js";
 import { useChatFormPrompt } from "../hooks/use-chat-form-prompt.js";
 import { useChatScroll } from "../hooks/use-chat-scroll.js";
@@ -175,7 +156,6 @@ import {
   type ChatSectionId,
   useChatSections,
 } from "../hooks/use-chat-sections.js";
-import { useCurveBender } from "../hooks/use-curve-bender.js";
 import { useDeleteUndelivered } from "../hooks/use-delete-undelivered.js";
 import { useNewSessionChoice } from "../hooks/use-new-session-choice.js";
 import { useOpenInitializationSession } from "../hooks/use-open-initialization-session.js";
@@ -188,32 +168,23 @@ import {
   useSessionUrlSync,
 } from "../hooks/use-session-url-sync.js";
 import { useSessionWatch } from "../hooks/use-session-watch.js";
+import { useShownAfter } from "../hooks/use-shown-after.js";
 import { useTakeBack } from "../hooks/use-take-back.js";
 import {
   agentHoldFailureCopy,
   sessionOpenWaitLabel,
 } from "../lib/agent-hold.js";
 import { rememberedDock } from "../lib/agent-panels.js";
-import {
-  classicAppTab,
-  classicDockToggle,
-  classicPanel,
-} from "../lib/classic-chat-layout.js";
+import { classicDockToggle } from "../lib/classic-chat-layout.js";
 import { composerBlock } from "../lib/composer-block.js";
-import { curveBenderNotice, sharedCurveBender } from "../lib/curve-bender.js";
+import { sharedCurveBender } from "../lib/curve-bender.js";
 import { defaultKindOf } from "../lib/default-kind.js";
-import { dockKey } from "../lib/dock.js";
+import { dockKey, maximizableView } from "../lib/dock.js";
 import { draftKey } from "../lib/draft-key.js";
 import { EXAMPLE_PROMPTS } from "../lib/example-prompts.js";
 import { newLiveArrivals, noteArrivals } from "../lib/live-arrivals.js";
 import { sendPreparation } from "../lib/send-preparation.js";
 import { applySettingChanges } from "../lib/session-settings.js";
-import {
-  type DockedItems,
-  dockedItemTab,
-  hiddenSidePanelTabs,
-  maximizableView,
-} from "../lib/side-panel.js";
 import { primaryProfileOf, subagentProfileOf } from "../lib/subagent-choice.js";
 import {
   dividerLabel,
@@ -232,6 +203,23 @@ const TELEMETRY_SETTLE_MS = 5 * 60_000;
 const SEND_SETTLE_MS = 300;
 
 const NO_RUN_STARTS: readonly string[] = [];
+
+// UNIT_BOUNDARY_DESCRIPTION: a return draws the browser's copy at once, and until its load answers the chat may not show the newest messages; grey dots at the end say so, but only once the load has taken longer than most do, so a switch to a conversation that does not change shows nothing.
+const SYNCING = { delayMs: 400, minMs: 300 };
+
+const SYNCING_REPLY: Message = {
+  id: "syncing-reply",
+  role: "assistant",
+  parts: [],
+  streaming: false,
+};
+
+const WAITING_REPLY: Message = {
+  id: "waiting-reply",
+  role: "assistant",
+  parts: [],
+  streaming: true,
+};
 
 export function ChatView() {
   const selectedAgent = useStore((s) => s.selectedAgent);
@@ -257,7 +245,6 @@ export function ChatView() {
   const agentView = useAgent(selectedAgent);
   /* UNIT_BOUNDARY_DESCRIPTION: a disabled Agent's machine is stopped and nothing starts it, so its chat offers nothing that reads from or connects to the machine — the file tree, the browser, the processes, Git Changes, a docked file or process output, and the ways to open a session elsewhere — while what the platform holds, its artifacts and settings, stays. A section or dock left open shows again once it is enabled. */
   const agentDisabled = agentView?.disabled === true;
-  const runtimeOutdated = agentView?.features.liveUpdates === false;
   const agentDisplay = agentView
     ? resolveAgentDisplay(agentView, restartingIds, slowStartIds)
     : null;
@@ -274,7 +261,6 @@ export function ChatView() {
   const sessionId = useStore((s) => s.sessionId);
   const sessionMode = useStore((s) => s.sessionMode);
   const setSessionMode = useStore((s) => s.setSessionMode);
-  const setSessionId = useStore((s) => s.setSessionId);
   const messages = useStore((s) => s.messages);
   const attribution = useStore((s) => s.attribution);
   const names = useSenderNames(selectedAgent);
@@ -318,15 +304,13 @@ export function ChatView() {
   const processesEnabled = useProcessesEnabled() && !agentDisabled;
   useProcessesLiveUpdates(selectedAgent, processesEnabled);
   const goBack = useStore((s) => s.goBack);
-  const sidePanelTab = useStore((s) => s.sidePanelTab);
-  const setSidePanelTab = useStore((s) => s.setSidePanelTab);
+  const approvalsOpen = useStore((s) => s.approvalsOpen);
+  const setApprovalsOpen = useStore((s) => s.setApprovalsOpen);
+  const setSidePanelMaximized = useStore((s) => s.setSidePanelMaximized);
   const rememberAgentDock = useStore((s) => s.rememberAgentDock);
   const hasPendingPermission = useHasPendingPermission();
   const setMobileScreen = useStore((s) => s.setMobileScreen);
-  const terminalPaused = useStore((s) => s.terminalPaused);
-  const setTerminalPaused = useStore((s) => s.setTerminalPaused);
 
-  const terminalFreshRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const {
@@ -341,20 +325,18 @@ export function ChatView() {
     configureSession,
     busy,
     loadingSession,
+    unconfirmed,
     connectionState,
     retryChannel,
   } = useAcpSession(selectedAgent, textareaRef);
   useReconciledPermissions(connectionState);
-  const channelChat = sessionMode !== SessionMode.Terminal;
+  const syncing = useShownAfter(unconfirmed && shown.length > 0, SYNCING);
+  const syncingReply = syncing && shown[shown.length - 1]?.role === "user";
   const channelLive = connectionState === "live";
   const channelLost =
-    channelChat &&
-    (connectionState === "reconnecting" || connectionState === "reloading");
+    connectionState === "reconnecting" || connectionState === "reloading";
   const channelBlocked =
-    channelChat &&
-    !channelLive &&
-    !agentStarting &&
-    (sessionId !== null || !agentOperable);
+    !channelLive && !agentStarting && (sessionId !== null || !agentOperable);
   const sendWaits =
     channelBlocked && !sessionError
       ? channelLost
@@ -384,12 +366,12 @@ export function ChatView() {
   const { data: harnessCurrent } = useHarnessConfigCurrent(selectedAgent);
   const harnessStatusQuery = useHarnessConfigStatus(selectedAgent);
   const harnessStatus = harnessStatusQuery.data;
+  const { hasRun } = useResolvedHarnessConfig(selectedAgent);
   const sessionTemplateId = useSessionTemplateId(selectedAgent, sessionId);
   const {
     choice,
     newSessionAgent,
     pair,
-    pairSettled,
     pairHarness,
     noProviders,
     noGrantedProvider,
@@ -399,31 +381,19 @@ export function ChatView() {
     status: harnessStatus,
     statusPending: harnessStatusQuery.isPending,
     operable: agentOperable,
+    hasRun,
     session: currentSession,
   });
   const providers = useProviderConnections(selectedAgent);
   const shared = sharedCurveBender(providers.owned);
   const routed =
     choice.kind === "picker" ? choice.routed : harnessStatus?.modelRouter;
-  const notice = curveBenderNotice({ sessionId, shared, pair, pairSettled });
   const sendHarness =
     (sessionId ? currentSession?.harness : pairHarness) ?? agentView?.harness;
   const sendCatalog = useHarnessCatalogModels(
     selectedAgent,
     routed ? (sendHarness ?? null) : null,
   );
-  const curveBender = useCurveBender({
-    agentId: selectedAgent,
-    routed,
-    session:
-      sessionId && currentSession
-        ? {
-            harness: currentSession.harness ?? null,
-            model: currentSession.model ?? null,
-          }
-        : null,
-    onChooseSessionModel: chooseSessionModel,
-  });
   const setNextSessionPair = useStore((s) => s.setNextSessionPair);
   const setDraft = useStore((s) => s.setDraft);
   const { data: profiles = [] } = useProfiles(selectedAgent);
@@ -446,28 +416,14 @@ export function ChatView() {
   const [providersModal, setProvidersModal] = useState<boolean | null>(null);
   const { openSettings } = useAgentSettingsModal(agentView);
   const dialog = useStore((s) => s.dialog);
-  /* UNIT_BOUNDARY_DESCRIPTION: the prompt for a provider covers the chat, whether it opened by itself — the agent holds none — or the composer asked for it, and the unlock celebration waits behind it. */
-  const providerPromptOpen = providersModal ?? noProviders;
+  const settingsOpen = useStore((s) => s.agentSettings !== null);
+  const welcome = useAssistantWelcome(selectedAgent);
+  /* UNIT_BOUNDARY_DESCRIPTION: the prompt for a provider covers the chat, whether it opened by itself — the agent holds none — or the composer asked for it, and the unlock celebration waits behind it. The welcome comes first: the prompt waits until it closes. It never opens by itself over an agent's settings, which the person opened on purpose: it waits until they close. */
+  const providerPromptOpen =
+    !welcome.open && (providersModal ?? (noProviders && !settingsOpen));
 
   const view = useStore((s) => s.view);
-  const continuesInvocation = useStore((s) =>
-    selectedAgent && !sessionId
-      ? s.drafts[draftKey(selectedAgent, null)]?.continuesInvocation
-      : undefined,
-  );
-  const draftRead = useContinuedFrom(selectedAgent, continuesInvocation);
-  const dropDraftContinuation = useStore((s) => s.dropDraftContinuation);
-  const sessionCopy = useStore((s) => s.continuedFrom);
-  const copy = sessionId
-    ? sessionCopy
-    : draftRead?.kind === "ready"
-      ? draftRead.copy
-      : null;
-  const copyUnavailable =
-    !sessionId && draftRead?.kind === "unavailable" ? draftRead.reason : null;
-  const copyInView = copy !== null && shown[0]?.loadOlderBefore === undefined;
-  const chatIdle =
-    !sessionId && messages.length === 0 && continuesInvocation === undefined;
+  const chatIdle = !sessionId && messages.length === 0;
   const greeting = useAssistantGreeting(chatIdle ? selectedAgent : null);
   /* UNIT_BOUNDARY_DESCRIPTION: the celebration is mounted from the chat being the assistant's, not from the greeting: a sent message ends the greeting, and the unlock the platform made still plays here for the seconds it takes. */
   const assistantChat = useAssistantChat(selectedAgent);
@@ -482,7 +438,6 @@ export function ChatView() {
   } = useChatScroll({ messages, sessionId, loadingSession, loadOlderMessages });
   const telemetryEnabled =
     useInstallCapabilities().data?.telemetryBackend ?? false;
-  const delegationOwners = useDelegationOwners(messages);
   const telemetryLive = useMemo(() => {
     if (messages.some((m) => m.role === "assistant" && m.streaming))
       return true;
@@ -524,6 +479,20 @@ export function ChatView() {
   const harnessForks = useStore((s) => s.harnessForks);
   const queuedPrompts = useStore((s) => s.queuedPrompts);
   const queueEmpty = queuedPrompts.length === 0;
+  const turnRunning = useStore((s) => s.turnRunning);
+  // UNIT_BOUNDARY_DESCRIPTION: the agent's reply shows working last, below everything, while the agent has a prompt to answer and no reply of its own shows yet: a prompt waits only for the agent to start it, or a turn has started and written nothing; it is grey until the load confirms the conversation, and the reply above shows no dots of its own.
+  const replyShown = hasStreamingAssistant(shown);
+  const waitsToStart =
+    !replyShown &&
+    (queuedPrompts.some((item) => item.starting === true) ||
+      (turnRunning && shown[shown.length - 1]?.role === "user"));
+  const tailReply = waitsToStart
+    ? unconfirmed
+      ? SYNCING_REPLY
+      : WAITING_REPLY
+    : syncingReply
+      ? SYNCING_REPLY
+      : null;
   const { data: sessionView } = useAgentSession(selectedAgent, sessionId);
   const rewritable =
     sessionView?.mode === SessionMode.Chat &&
@@ -605,6 +574,7 @@ export function ChatView() {
       const agentId = selectedAgent;
       if (!agentId) return;
       const plan = sendPreparation({
+        routed: routed === true,
         session: sessionId
           ? {
               harness: sendHarness ?? "",
@@ -634,6 +604,7 @@ export function ChatView() {
     },
     [
       selectedAgent,
+      routed,
       sessionId,
       currentSession,
       sendHarness,
@@ -651,28 +622,15 @@ export function ChatView() {
   const setPendingResumeSessionId = useStore(
     (s) => s.setPendingResumeSessionId,
   );
-  const pendingResumeSessionMode = useStore((s) => s.pendingResumeSessionMode);
-  const pendingResumeFresh = useStore((s) => s.pendingResumeFresh);
   useEffect(() => {
     if (!selectedAgent || !pendingResumeSessionId) return;
     const sid = pendingResumeSessionId;
-    const mode = pendingResumeSessionMode;
     setPendingResumeSessionId(null);
-    if (mode === SessionMode.Terminal) {
-      terminalFreshRef.current = pendingResumeFresh;
-      setSessionMode(mode);
-      setSessionId(sid);
-      return;
-    }
     resumeSession(sid);
   }, [
     selectedAgent,
     pendingResumeSessionId,
-    pendingResumeSessionMode,
-    pendingResumeFresh,
     setPendingResumeSessionId,
-    setSessionMode,
-    setSessionId,
     resumeSession,
   ]);
 
@@ -691,14 +649,10 @@ export function ChatView() {
   );
 
   const openSession = useCallback(
-    (sid: string, mode?: SessionMode) => {
-      pushSessionUrl(sid, mode ?? SessionMode.Chat);
+    (sid: string) => {
+      pushSessionUrl(sid, SessionMode.Chat);
       setMobileScreen("chat");
-      setSessionMode(mode ?? SessionMode.Chat);
-      if (mode === SessionMode.Terminal) {
-        setSessionId(sid);
-        return;
-      }
+      setSessionMode(SessionMode.Chat);
       if (sid === sessionId && !sessionError) {
         scrollToBottom();
         return;
@@ -710,7 +664,6 @@ export function ChatView() {
       sessionError,
       setMobileScreen,
       setSessionMode,
-      setSessionId,
       resumeSession,
       scrollToBottom,
       pushSessionUrl,
@@ -718,17 +671,9 @@ export function ChatView() {
   );
 
   const [pairPickerOpen, setPairPickerOpen] = useState(false);
-  /* UNIT_BOUNDARY_DESCRIPTION: the CurveBender notice asks which provider to use, so the panel it opens lands on that row rather than on the harness. */
-  const [pairPickerFocus, setPairPickerFocus] = useState<"provider" | null>(
-    null,
-  );
-  const setPickerOpen = (open: boolean) => {
-    setPairPickerOpen(open);
-    if (!open) setPairPickerFocus(null);
-  };
   useEffect(() => {
     if (!sessionId) return;
-    setPickerOpen(false);
+    setPairPickerOpen(false);
   }, [sessionId]);
   const handleNewSession = useCallback(
     (pickPair = false) => {
@@ -773,27 +718,19 @@ export function ChatView() {
     if (!chatRequest) return;
     requestChat(null);
     if (chatRequest.kind === "new") handleNewSession();
-    else openSession(chatRequest.sessionId, chatRequest.mode ?? undefined);
+    else openSession(chatRequest.sessionId);
   }, [chatRequest, requestChat, handleNewSession, openSession]);
-
-  const handleNewTerminal = useCallback(() => {
-    resetSession();
-    const id = crypto.randomUUID();
-    terminalFreshRef.current = true;
-    setSessionMode(SessionMode.Terminal);
-    setSessionId(id);
-    setMobileScreen("chat");
-  }, [resetSession, setSessionId, setSessionMode, setMobileScreen]);
 
   const canOpenBrowser =
     agentView?.requireConnectionAddress === true && !agentDisabled;
+  const browserInUse = useBrowserInUse(selectedAgent, canOpenBrowser);
   const sessionsElsewhere =
     agentView === null ||
-    holds(agentView.access, "terminal") ||
-    holds(agentView.access, "channels");
+    holds(agentView.access, "sessions:manage") ||
+    holds(agentView.access, "channels:manage");
   const changesAvailable =
     useChangesAvailable(selectedAgent, sessionId) && !agentDisabled;
-  // UNIT_BOUNDARY_DESCRIPTION: the browser, changes and delegation docks belong to one agent, so a dock left by a previously selected agent counts as nothing docked here, and neither does a Git Changes panel while the agent has no repository.
+  // UNIT_BOUNDARY_DESCRIPTION: the browser, changes and processes docks belong to one agent, so a dock left by a previously selected agent counts as nothing docked here, and neither does a Git Changes panel while the agent has no repository.
   const shownDock =
     dock === null ||
     (agentDisabled && (dock.kind === "file" || dock.kind === "process-output"))
@@ -802,39 +739,17 @@ export function ChatView() {
           dock.kind === "changes" ||
           dock.kind === "processes"
         ? dock.agentId === selectedAgent &&
+          (dock.kind !== "browser" || canOpenBrowser) &&
           (dock.kind !== "processes" || processesEnabled) &&
           (dock.kind !== "changes" || changesAvailable)
           ? dock
           : null
-        : dock.kind === "delegation"
-          ? dock.driverAgentId === selectedAgent
-            ? dock
-            : null
-          : dock.kind === "process-output" && !processesEnabled
-            ? null
-            : dock;
-  const docked: DockedItems = {
-    file: shownDock?.kind === "file",
-    artifact: shownDock?.kind === "artifact",
-    processOutput:
-      shownDock?.kind === "process-output" && selectedAgent !== null,
-    changes: shownDock?.kind === "changes",
-    processes: shownDock?.kind === "processes",
-    browser: shownDock?.kind === "browser" && canOpenBrowser,
-    delegation: shownDock?.kind === "delegation",
-  };
-  const appTabs = useAppSidePanelTabs();
-  const hiddenTabs = hiddenSidePanelTabs({
-    agent: true,
-    artifacts: true,
-    canOpenBrowser,
-    changes: changesAvailable,
-    processesEnabled,
-  });
-  const dockedTab = dockedItemTab(docked);
-  const classicTab = classicAppTab(sidePanelTab, hiddenTabs);
-  const shownClassicPanel = classicPanel(dockedTab !== null);
-  const dockedItem = dockedTab && dockKey(shownDock);
+        : dock.kind === "process-output" &&
+            (!processesEnabled || selectedAgent === null)
+          ? null
+          : dock;
+  const shownClassicPanel = shownDock !== null ? ("dock" as const) : null;
+  const dockedItem = dockKey(shownDock);
   const [phoneHiddenDock, setPhoneHiddenDock] = useState<string | null>(null);
   const dockHiddenOnPhone =
     phoneHiddenDock !== null && phoneHiddenDock === dockedItem;
@@ -842,12 +757,12 @@ export function ChatView() {
     setPhoneHiddenDock(null);
     if (selectedAgent)
       rememberAgentDock(selectedAgent, rememberedDock(shownDock));
-    if (classicTab !== null) setSidePanelTab(null);
+    if (approvalsOpen) setApprovalsOpen(false);
   };
   const classicToggle = (item: "browser" | "changes" | "processes") =>
     classicDockToggle({
-      docked: docked[item],
-      front: dockedTab === item,
+      docked: shownDock?.kind === item,
+      front: shownDock?.kind === item,
       panel: shownClassicPanel,
       hiddenOnPhone: dockHiddenOnPhone,
     });
@@ -895,12 +810,6 @@ export function ChatView() {
         agentId={shownDock.agentId}
         agentName={selectedAgentName ?? shownDock.agentId}
       />
-    ) : shownDock?.kind === "delegation" ? (
-      <DockedDelegationPanel
-        key={shownDock.id}
-        driverAgentId={shownDock.driverAgentId}
-        id={shownDock.id}
-      />
     ) : shownDock?.kind === "file" ? (
       <DockedFilePanel onOpenFile={openFileHandler} />
     ) : shownDock?.kind === "artifact" ? (
@@ -930,7 +839,6 @@ export function ChatView() {
 
   const notices = (
     <>
-      {runtimeOutdated && <RuntimeOutdatedNotice agentId={selectedAgent} />}
       <ContributionGapNotice agentId={selectedAgent} />
       <WorkspaceFailureNotice agentId={selectedAgent} />
     </>
@@ -939,508 +847,461 @@ export function ChatView() {
   const emptyChat =
     !loadingSession &&
     !sessionError &&
-    conversationEmpty(messages, queuedPrompts) &&
-    continuesInvocation === undefined &&
-    copy === null;
+    conversationEmpty(messages, queuedPrompts);
 
-  const conversation =
-    sessionMode === SessionMode.Terminal && selectedAgent && sessionId ? (
-      <div className="flex min-h-0 flex-1 flex-col">
-        <Terminal
-          key={sessionId}
-          agentId={selectedAgent}
-          sessionId={sessionId}
-          fresh={terminalFreshRef.current}
-          autoConnect={!terminalPaused && agentOperable}
-          onConnected={() => {
-            terminalFreshRef.current = false;
-            setTerminalPaused(false);
-          }}
-          onFirstSubmit={() => {
-            optimisticInsertSession(
-              selectedAgent,
-              sessionId,
-              SessionMode.Terminal,
-              true,
-            );
-            queryClient.invalidateQueries({
-              queryKey: acpSessionsKeys.agent(selectedAgent),
-            });
-          }}
-          onSubmit={() => setSessionRunning(selectedAgent, sessionId, true)}
-          onSessionMoved={setSessionId}
-        />
-      </div>
-    ) : (
-      <>
-        <div className="@container relative flex flex-1 flex-col min-h-0">
-          {channelProblem && (
-            <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center px-4">
-              <AgentReconnectingNotice
-                name={selectedAgentName ?? "the agent"}
-                state={sendWaits === "reconnecting" ? "lost" : "connecting"}
-                onRetry={retryChannel}
-              />
-            </div>
-          )}
-          <div ref={messagesRef} className="flex-1 overflow-y-auto">
-            <ChatColumn className="px-2 @xs/chat:px-4 @xl/chat:px-8 py-8 flex flex-col gap-8 min-h-full">
-              {!historyShown && !sessionError && (
-                <div className="py-20 flex items-center justify-center gap-3 text-sm text-muted-foreground">
-                  <Spinner size={20} />
-                  {sessionOpenWaitLabel(agentDisplay?.state)}
-                </div>
-              )}
-              {loadingSession && startNotice && (
-                <div className="flex justify-center">{startNotice}</div>
-              )}
-              {!loadingSession && sessionError && (
-                <SessionErrorCard
-                  error={sessionError}
-                  onRetry={() => resumeSession(sessionError.sessionId)}
-                  onDelete={async () => {
-                    if (!(await deleteSession(sessionError.sessionId))) return;
-                    setSessionError(null);
-                  }}
-                />
-              )}
-              {emptyChat && greeting.kind === "greeting" && selectedAgent && (
-                <AssistantGreeting
-                  greeting={greeting.copy}
-                  avatar={agentView?.avatar ?? null}
-                  agentId={selectedAgent}
-                  sessionId={sessionId}
-                  onConfigure={handleConfigureSandbox}
-                  onPicked={() => textareaRef.current?.focus()}
-                />
-              )}
-              {emptyChat && greeting.kind === "loading" && (
-                <div className="flex-1" />
-              )}
-              {emptyChat && greeting.kind === "none" && (
-                <div className="flex flex-1 flex-col items-center justify-center text-center">
-                  <h2 aria-label={selectedAgentName ?? undefined}>
-                    <button
-                      type="button"
-                      onClick={handleConfigureSandbox}
-                      aria-label={`${selectedAgentName ?? "Agent"} settings`}
-                      className="group mb-2 flex cursor-pointer flex-col items-center rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      {agentView && (
-                        <AgentAvatar
-                          name={agentView.name}
-                          avatar={agentView.avatar}
-                          size={96}
-                          mood={avatarMood(agentDisplay?.state, agentView)}
-                          className="transition-opacity group-hover:opacity-80"
-                        />
-                      )}
-                      <span className="mt-3 flex items-center gap-2">
-                        <span className="text-xl font-bold text-foreground underline-offset-4 group-hover:underline">
-                          {selectedAgentName}
-                        </span>
-                      </span>
-                    </button>
-                  </h2>
-                  <p className="text-sm text-muted-foreground">
-                    {agentDisabled
-                      ? `${selectedAgentName} is disabled. Enable it to chat or open a session.`
-                      : sessionsElsewhere
-                        ? "Send a message to begin or open a new session in:"
-                        : "Send a message to begin."}
-                  </p>
-                  {agentView && !agentDisabled && (
-                    <NewSessionOptions
-                      agent={agentView}
-                      onNewTerminal={handleNewTerminal}
-                    />
-                  )}
-                  {startNotice && <div className="mt-6">{startNotice}</div>}
-                </div>
-              )}
-              {copyInView && (
-                <ContinuedFromPrelude
-                  copy={copy}
-                  avatarAgent={agentView ?? undefined}
-                />
-              )}
-              {copyUnavailable !== null && selectedAgent && (
-                <ContinuedFromUnavailable
-                  reason={copyUnavailable}
-                  onDrop={() => dropDraftContinuation(selectedAgent)}
-                />
-              )}
-              <A2uiActionProvider value={sendFormPrompt}>
-                <A2uiConversationProvider value={a2uiConversation}>
-                  <DelegationOwnersProvider value={delegationOwners}>
-                    {items.map((item) => {
-                      if (item.kind === "divider") {
-                        return (
-                          <ThreadDivider
-                            key={item.key}
-                            label={dividerLabel(item, now, names.nameOf)}
-                          />
-                        );
-                      }
-                      if (userRuns.inner.has(item.message.id)) return null;
-                      const turn = turnForMessage.get(item.message.id);
-                      const members = userRuns.runs.get(item.message.id) ?? [
-                        item.message,
-                      ];
-                      const lastIndex = item.index + members.length - 1;
-                      const chatMessage = (actions?: ReactNode) => {
-                        const bubbles = members.map((m, k) =>
-                          m.id === setupMessageId ? (
-                            <SetupInstructionsCard
-                              key={m.id}
-                              message={m}
-                              purpose={sessionView?.purpose}
-                            />
-                          ) : (
-                            <ChatMessage
-                              key={m.id}
-                              message={m}
-                              continued={k > 0}
-                              arriving={arrived.has(m.id)}
-                              avatarAgent={agentView ?? undefined}
-                              onAgentClick={handleConfigureSandbox}
-                              footer={
-                                k === members.length - 1 ? actions : undefined
-                              }
-                              isLast={item.index + k === shown.length - 1}
-                              workingFor={workingFor}
-                              showModel={runStarts.length > 0}
-                              {...timeProps(m.at, now)}
-                              hasPendingPermission={hasPendingPermission}
-                              pendingNotice={
-                                item.index + k === shown.length - 1
-                                  ? startNotice
-                                  : undefined
-                              }
-                              onRetry={sendPrompt}
-                              onFileClick={openFileHandler}
-                              onDelete={deleteMessage}
-                              onLoadOlder={loadOlderKeepingScroll}
-                              turn={turn}
-                              turnSpend={
-                                turn ? turnSpend?.get(turn.turnId) : undefined
-                              }
-                              agentId={selectedAgent ?? undefined}
-                              sessionId={sessionId ?? undefined}
-                            />
-                          ),
-                        );
-                        return members.length === 1 ? (
-                          bubbles[0]
-                        ) : (
-                          <div className="flex flex-col gap-5">{bubbles}</div>
-                        );
-                      };
-                      const runMessage: Message =
-                        members.length === 1
-                          ? item.message
-                          : {
-                              ...item.message,
-                              parts: members.flatMap((m) =>
-                                m.parts.filter((p) => p.kind === "text"),
-                              ),
-                            };
-                      const upTo = rewritePoints.get(item.message.id);
-                      const editingHere =
-                        rewriting?.messageId === item.message.id;
-                      const doomed =
-                        rewriting?.mode === "rewind" &&
-                        rewriteIndex !== -1 &&
-                        item.index > rewriteIndex;
-                      const content =
-                        canRewrite && rewritePoints.has(item.message.id) ? (
-                          <RewritableMessage
-                            message={runMessage}
-                            enabled={queueEmpty && !busy}
-                            onRewrite={(mode, text) =>
-                              rewriteFrom({
-                                messageId: item.message.id,
-                                upToMessageId: upTo,
-                                mode,
-                                text,
-                                title: sessionView?.title ?? null,
-                              })
-                            }
-                          >
-                            {chatMessage}
-                          </RewritableMessage>
-                        ) : (
-                          chatMessage()
-                        );
-                      return (
-                        <Fragment key={item.message.id}>
-                          {doomed ? (
-                            <div className="opacity-30 grayscale">
-                              {content}
-                            </div>
-                          ) : (
-                            content
-                          )}
-                          {editingHere && rewriting && (
-                            <RewriteMarker
-                              mode={rewriting.mode}
-                              following={shown.length - 1 - lastIndex}
-                            />
-                          )}
-                        </Fragment>
-                      );
-                    })}
-                  </DelegationOwnersProvider>
-                </A2uiConversationProvider>
-              </A2uiActionProvider>
-              {selectedAgent && (
-                <LiveDelegationBlock
-                  driverAgentId={selectedAgent}
-                  sessionId={sessionId}
-                  busy={busy}
-                  claimed={delegationOwners}
-                />
-              )}
-              {!agentStarting && (
-                <QuietTurnLine templateId={sessionTemplateId} />
-              )}
-              <QueuedPrompts onFileClick={openFileHandler} />
-              {telemetryEnabled && sessionTurns.isError && (
-                <p className="py-1 text-2xs text-muted-foreground/70">
-                  Telemetry for this session could not be read.
-                </p>
-              )}
-              {turnsUnavailable && (
-                <p className="py-1 text-2xs text-muted-foreground/70">
-                  {turnsUnavailable}
-                </p>
-              )}
-              {turnsTruncated && (
-                <p className="py-1 text-2xs text-muted-foreground/70">
-                  Older turns in this session are past the telemetry display cap
-                  and are not shown.
-                </p>
-              )}
-              {!statusLineInThread && <PermissionStatusLine />}
-              <ProviderStatusLine templateId={sessionTemplateId} busy={busy} />
-            </ChatColumn>
+  const conversation = (
+    <>
+      <div className="@container relative flex flex-1 flex-col min-h-0">
+        {channelProblem && (
+          <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center px-4">
+            <AgentReconnectingNotice
+              name={selectedAgentName ?? "the agent"}
+              state={sendWaits === "reconnecting" ? "lost" : "connecting"}
+              onRetry={retryChannel}
+            />
           </div>
-
-          {showJump && (
-            <button
-              onClick={scrollToBottom}
-              className="absolute left-1/2 -translate-x-1/2 bottom-3 z-raised hidden @[11rem]:inline-flex items-center whitespace-nowrap gap-1.5 h-[35px] rounded-full border border-border bg-background px-3 text-sm font-normal text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)] hover:bg-muted transition-colors"
-            >
-              <ArrowDown size={16} />
-              Jump to latest
-            </button>
-          )}
-        </div>
-
-        {agentView?.disabled ? (
-          <div className="pb-4">
-            <AgentDisabledNotice agent={agentView} />
-          </div>
-        ) : (
-          <div className="pb-4">
-            {assistantChat && (
-              <AssistantUnlockCelebration
-                covered={providerPromptOpen || dialog !== null}
+        )}
+        <div ref={messagesRef} className="flex-1 overflow-y-auto">
+          <ChatColumn className="px-2 @xs/chat:px-4 @xl/chat:px-8 py-8 flex flex-col gap-8 min-h-full">
+            {!historyShown && !sessionError && (
+              <div className="py-20 flex items-center justify-center gap-3 text-sm text-muted-foreground">
+                <Spinner size={20} />
+                {sessionOpenWaitLabel(agentDisplay?.state)}
+              </div>
+            )}
+            {loadingSession && startNotice && (
+              <div className="flex justify-center">{startNotice}</div>
+            )}
+            {!loadingSession && sessionError && (
+              <SessionErrorCard
+                error={sessionError}
+                onRetry={() => resumeSession(sessionError.sessionId)}
+                onDelete={async () => {
+                  if (!(await deleteSession(sessionError.sessionId))) return;
+                  setSessionError(null);
+                }}
               />
             )}
-            <KitUpdateBar agentId={selectedAgent} />
-            <HomeVolumeBar agentId={selectedAgent} />
-            <CurveBenderAlert
-              variant={notice}
-              onTry={curveBender.tryIt}
-              onPickProvider={() => {
-                setPairPickerFocus("provider");
-                setPairPickerOpen(true);
-              }}
-            />
-            {assistantChat &&
-              selectedAgent &&
-              !(emptyChat && greeting.kind !== "none") && (
-                <div className="px-2 @xs/chat:px-4 @xl/chat:px-8">
-                  <ChatColumn>
-                    <TrySomethingNew
-                      key={sessionId ?? "new"}
-                      ideas={ideasNotStarted(ideas, messages)}
-                      agentId={selectedAgent}
-                      sessionId={sessionId}
-                      onPicked={() => textareaRef.current?.focus()}
-                    />
-                  </ChatColumn>
-                </div>
-              )}
-            <ChatInputArea
-              textareaRef={textareaRef}
-              busy={busy}
-              loadingSession={loadingSession}
-              onSend={sendPrepared}
-              onStop={stopAgent}
-              onTakeBack={takeBack}
-              blockedReason={block?.reason ?? null}
-              sendWaits={sendWaits}
-              stopBlockedReason={
-                channelBlocked
-                  ? "Waiting for the agent's connection — Stop works once it is up."
-                  : null
-              }
-              channelLive={channelLive}
-              harness={sendHarness ?? null}
-              emptyPlaceholder={
-                (loadingSession || sendWaits === "opening") &&
-                messages.length === 0
-                  ? "Loading the conversation — your message sends once it opens."
-                  : greeting.kind === "greeting"
-                    ? greeting.copy.placeholder
-                    : null
-              }
-              examples={
-                emptyChat && greeting.kind === "none" ? EXAMPLE_PROMPTS : null
-              }
-              onOpenSettings={openSettings}
-              onBlockedClick={
-                block?.kind === "connect"
-                  ? () => setProvidersModal(true)
-                  : block?.kind === "attach"
-                    ? () => setPairPickerOpen(true)
-                    : undefined
-              }
-            />
-            {!hasPendingPermission &&
-              (choice.kind === "picker" || choice.kind === "pending") && (
-                <div className="px-2 @xs/chat:px-4 @xl/chat:px-8">
-                  <ChatColumn>
-                    {choice.kind === "picker" ? (
-                      <SessionPairPicker
-                        agentId={choice.agentId}
-                        carried={choice.carried}
-                        defaultHarness={choice.defaultHarness}
-                        routed={choice.routed}
-                        open={pairPickerOpen}
-                        initialFocus={pairPickerFocus ?? undefined}
-                        onOpenChange={setPickerOpen}
-                        onConnectProviders={() => setProvidersModal(true)}
-                        onManageProviders={() => openSettings("providers")}
-                      />
-                    ) : (
-                      <SessionPairPicker
-                        agentId={choice.agentId}
-                        agentHarness={agentView?.harness}
-                        pending
-                        open={pairPickerOpen}
-                        onOpenChange={setPickerOpen}
-                        onConnectProviders={() => setProvidersModal(true)}
+            {emptyChat && greeting.kind === "greeting" && selectedAgent && (
+              <AssistantGreeting
+                greeting={greeting.copy}
+                avatar={agentView?.avatar ?? null}
+                agentId={selectedAgent}
+                sessionId={sessionId}
+                onConfigure={handleConfigureSandbox}
+                onPicked={() => textareaRef.current?.focus()}
+              />
+            )}
+            {emptyChat && greeting.kind === "loading" && (
+              <div className="flex-1" />
+            )}
+            {emptyChat && greeting.kind === "none" && (
+              <div className="flex flex-1 flex-col items-center justify-center text-center">
+                <h2 aria-label={selectedAgentName ?? undefined}>
+                  <button
+                    type="button"
+                    onClick={handleConfigureSandbox}
+                    aria-label={`${selectedAgentName ?? "Agent"} settings`}
+                    className="group mb-2 flex cursor-pointer flex-col items-center rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {agentView && (
+                      <AgentAvatar
+                        name={agentView.name}
+                        avatar={agentView.avatar}
+                        size={96}
+                        mood={avatarMood(agentDisplay?.state, agentView)}
+                        className="transition-opacity group-hover:opacity-80"
                       />
                     )}
-                  </ChatColumn>
-                </div>
-              )}
-            {!hasPendingPermission &&
-              choice.kind !== "picker" &&
-              choice.kind !== "pending" && (
-                <div className="px-2 @xs/chat:px-4 @xl/chat:px-8">
-                  <ChatColumn>
-                    {choice.kind === "outdated" ? (
-                      <SessionPairOutdatedNotice agentId={choice.agentId} />
-                    ) : choice.kind === "session" &&
-                      selectedAgent &&
-                      currentSession ? (
-                      <div className="flex min-w-0 items-center justify-between gap-3">
-                        <ModelIndicator
-                          agentId={selectedAgent}
-                          sessionId={sessionId}
-                          harness={choice.harness}
-                          provider={currentSession.provider ?? null}
-                          model={currentSession.model ?? null}
-                          settings={currentSession.settings}
-                          carried={harnessStatus?.harnesses ?? []}
-                          routed={harnessStatus?.modelRouter ?? false}
-                          turnRunning={busy}
-                          onChoose={(value, change = {}) => {
-                            const remember = () =>
-                              rememberSessionChoice(
-                                defaultKindOf(sessionView?.type),
-                                {
-                                  harness: choice.harness,
-                                  provider: currentSession.provider ?? null,
-                                  model: value,
-                                  settings: applySettingChanges(
-                                    currentSession.settings ?? {},
-                                    change,
-                                  ),
-                                },
-                              );
-                            void chooseSessionModel(value, () =>
-                              Object.keys(change).length > 0
-                                ? void configureSession(
-                                    change,
-                                    null,
-                                    false,
-                                    remember,
-                                  )
-                                : remember(),
-                            );
-                          }}
-                          onConfigure={(change) =>
-                            void configureSession(change, null, false, () =>
-                              rememberSessionChoice(
-                                defaultKindOf(sessionView?.type),
-                                {
-                                  harness: choice.harness,
-                                  provider: currentSession.provider ?? null,
-                                  model: currentSession.model ?? null,
-                                  settings: applySettingChanges(
-                                    currentSession.settings ?? {},
-                                    change,
-                                  ),
-                                },
-                              ),
-                            )
-                          }
-                          onToolApproval={(change) =>
-                            void configureSession(change)
-                          }
-                          onNewSession={() => handleNewSession(true)}
-                          onManageProviders={() => openSettings("providers")}
+                    <span className="mt-3 flex items-center gap-2">
+                      <span className="text-xl font-bold text-foreground underline-offset-4 group-hover:underline">
+                        {selectedAgentName}
+                      </span>
+                    </span>
+                  </button>
+                </h2>
+                <p className="text-sm text-muted-foreground">
+                  {agentDisabled
+                    ? `${selectedAgentName} is disabled. Enable it to chat or open a session.`
+                    : sessionsElsewhere
+                      ? "Send a message to begin or open a new session in:"
+                      : "Send a message to begin."}
+                </p>
+                {agentView && !agentDisabled && (
+                  <NewSessionOptions agent={agentView} />
+                )}
+                {startNotice && <div className="mt-6">{startNotice}</div>}
+              </div>
+            )}
+            <A2uiActionProvider value={sendFormPrompt}>
+              <A2uiConversationProvider value={a2uiConversation}>
+                {items.map((item) => {
+                  if (item.kind === "divider") {
+                    return (
+                      <ThreadDivider
+                        key={item.key}
+                        label={dividerLabel(item, now, names.nameOf)}
+                      />
+                    );
+                  }
+                  if (userRuns.inner.has(item.message.id)) return null;
+                  const turn = turnForMessage.get(item.message.id);
+                  const members = userRuns.runs.get(item.message.id) ?? [
+                    item.message,
+                  ];
+                  const lastIndex = item.index + members.length - 1;
+                  const chatMessage = (actions?: ReactNode) => {
+                    const bubbles = members.map((m, k) =>
+                      m.id === setupMessageId ? (
+                        <SetupInstructionsCard
+                          key={m.id}
+                          message={m}
+                          purpose={sessionView?.purpose}
                         />
-                        <SessionPullRequests
-                          repositories={currentSession.repositories}
+                      ) : (
+                        <ChatMessage
+                          key={m.id}
+                          message={m}
+                          continued={k > 0}
+                          arriving={arrived.has(m.id)}
+                          avatarAgent={agentView ?? undefined}
+                          onAgentClick={handleConfigureSandbox}
+                          footer={
+                            k === members.length - 1 ? actions : undefined
+                          }
+                          isLast={item.index + k === shown.length - 1}
+                          workingFor={workingFor}
+                          syncing={
+                            syncing &&
+                            !waitsToStart &&
+                            item.index + k === shown.length - 1
+                          }
+                          showModel={runStarts.length > 0}
+                          {...timeProps(m.at, now)}
+                          hasPendingPermission={hasPendingPermission}
+                          pendingNotice={
+                            item.index + k === shown.length - 1
+                              ? startNotice
+                              : undefined
+                          }
+                          onRetry={sendPrompt}
+                          onFileClick={openFileHandler}
+                          onDelete={deleteMessage}
+                          onLoadOlder={loadOlderKeepingScroll}
+                          turn={turn}
+                          turnSpend={
+                            turn ? turnSpend?.get(turn.turnId) : undefined
+                          }
+                          agentId={selectedAgent ?? undefined}
+                          sessionId={sessionId ?? undefined}
                         />
-                      </div>
-                    ) : choice.kind === "defaults" ? (
-                      <Button
-                        variant="link"
-                        size="inline"
-                        tone="muted"
-                        className="pl-3 text-sm"
-                        onClick={() => openSettings("providers")}
-                      >
-                        {harnessCurrent?.model
-                          ? `${harnessCurrent.model} · Configure defaults`
-                          : "Configure defaults"}
-                      </Button>
-                    ) : null}
-                  </ChatColumn>
-                </div>
-              )}
-            {!hasPendingPermission && selectedAgent && (
+                      ),
+                    );
+                    return members.length === 1 ? (
+                      bubbles[0]
+                    ) : (
+                      <div className="flex flex-col gap-5">{bubbles}</div>
+                    );
+                  };
+                  const runMessage: Message =
+                    members.length === 1
+                      ? item.message
+                      : {
+                          ...item.message,
+                          parts: members.flatMap((m) =>
+                            m.parts.filter((p) => p.kind === "text"),
+                          ),
+                        };
+                  const upTo = rewritePoints.get(item.message.id);
+                  const editingHere = rewriting?.messageId === item.message.id;
+                  const doomed =
+                    rewriting?.mode === "rewind" &&
+                    rewriteIndex !== -1 &&
+                    item.index > rewriteIndex;
+                  const content = rewritePoints.has(item.message.id) ? (
+                    <RewritableMessage
+                      message={runMessage}
+                      enabled={canRewrite && queueEmpty && !busy}
+                      onRewrite={(mode, text) =>
+                        rewriteFrom({
+                          messageId: item.message.id,
+                          upToMessageId: upTo,
+                          mode,
+                          text,
+                          title: sessionView?.title ?? null,
+                        })
+                      }
+                    >
+                      {chatMessage}
+                    </RewritableMessage>
+                  ) : (
+                    chatMessage()
+                  );
+                  return (
+                    <Fragment key={item.message.id}>
+                      {doomed ? (
+                        <div className="opacity-30 grayscale">{content}</div>
+                      ) : (
+                        content
+                      )}
+                      {editingHere && rewriting && (
+                        <RewriteMarker
+                          mode={rewriting.mode}
+                          following={shown.length - 1 - lastIndex}
+                        />
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </A2uiConversationProvider>
+            </A2uiActionProvider>
+            {!agentStarting && <QuietTurnLine templateId={sessionTemplateId} />}
+            <QueuedPrompts onFileClick={openFileHandler} />
+            {tailReply && (
+              <ChatMessage
+                message={tailReply}
+                avatarAgent={agentView ?? undefined}
+                onAgentClick={handleConfigureSandbox}
+                isLast
+                syncing={tailReply === SYNCING_REPLY}
+                hasPendingPermission={false}
+                onRetry={sendPrompt}
+                onFileClick={openFileHandler}
+                onDelete={deleteMessage}
+              />
+            )}
+            {telemetryEnabled && sessionTurns.isError && (
+              <p className="py-1 text-2xs text-muted-foreground/70">
+                Telemetry for this session could not be read.
+              </p>
+            )}
+            {turnsUnavailable && (
+              <p className="py-1 text-2xs text-muted-foreground/70">
+                {turnsUnavailable}
+              </p>
+            )}
+            {turnsTruncated && (
+              <p className="py-1 text-2xs text-muted-foreground/70">
+                Older turns in this session are past the telemetry display cap
+                and are not shown.
+              </p>
+            )}
+            {!statusLineInThread && <PermissionStatusLine />}
+            <ProviderStatusLine templateId={sessionTemplateId} busy={busy} />
+          </ChatColumn>
+        </div>
+
+        {showJump && (
+          <button
+            onClick={scrollToBottom}
+            className="absolute left-1/2 -translate-x-1/2 bottom-3 z-raised hidden @[11rem]:inline-flex items-center whitespace-nowrap gap-1.5 h-[35px] rounded-full border border-border bg-background px-3 text-sm font-normal text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)] hover:bg-muted transition-colors"
+          >
+            <ArrowDown size={16} />
+            Jump to latest
+          </button>
+        )}
+      </div>
+
+      {agentView?.disabled ? (
+        <div className="pb-4">
+          <AgentDisabledNotice agent={agentView} />
+        </div>
+      ) : (
+        <div className="pb-4">
+          {assistantChat && (
+            <AssistantUnlockCelebration
+              covered={
+                providerPromptOpen || dialog?.open === true || welcome.open
+              }
+            />
+          )}
+          <KitUpdateBar agentId={selectedAgent} />
+          <HomeVolumeBar agentId={selectedAgent} />
+          {assistantChat &&
+            selectedAgent &&
+            !(emptyChat && greeting.kind !== "none") && (
               <div className="px-2 @xs/chat:px-4 @xl/chat:px-8">
                 <ChatColumn>
-                  <DefaultModelNotice agentId={selectedAgent} />
+                  <TrySomethingNew
+                    key={sessionId ?? "new"}
+                    ideas={ideasNotStarted(ideas, messages)}
+                    agentId={selectedAgent}
+                    sessionId={sessionId}
+                    onPicked={() => textareaRef.current?.focus()}
+                  />
                 </ChatColumn>
               </div>
             )}
-          </div>
-        )}
-      </>
-    );
+          <ChatInputArea
+            textareaRef={textareaRef}
+            busy={busy}
+            loadingSession={loadingSession}
+            onSend={sendPrepared}
+            onStop={stopAgent}
+            onTakeBack={takeBack}
+            blockedReason={block?.reason ?? null}
+            sendWaits={sendWaits}
+            stopBlockedReason={
+              channelBlocked
+                ? "Waiting for the agent's connection — Stop works once it is up."
+                : null
+            }
+            channelLive={channelLive}
+            harness={sendHarness ?? null}
+            emptyPlaceholder={
+              (loadingSession || sendWaits === "opening") &&
+              messages.length === 0
+                ? "Loading the conversation — your message sends once it opens."
+                : greeting.kind === "greeting"
+                  ? greeting.copy.placeholder
+                  : null
+            }
+            examples={
+              emptyChat && greeting.kind === "none" ? EXAMPLE_PROMPTS : null
+            }
+            onOpenSettings={openSettings}
+            onBlockedClick={
+              block?.kind === "connect"
+                ? () => setProvidersModal(true)
+                : block?.kind === "attach"
+                  ? () => setPairPickerOpen(true)
+                  : undefined
+            }
+          />
+          {!hasPendingPermission &&
+            (choice.kind === "picker" || choice.kind === "pending") && (
+              <div className="px-2 @xs/chat:px-4 @xl/chat:px-8">
+                <ChatColumn>
+                  {choice.kind === "picker" ? (
+                    <SessionPairPicker
+                      agentId={choice.agentId}
+                      carried={choice.carried}
+                      defaultHarness={choice.defaultHarness}
+                      routed={choice.routed}
+                      open={pairPickerOpen}
+                      onOpenChange={setPairPickerOpen}
+                      onConnectProviders={() => setProvidersModal(true)}
+                      onManageProviders={() => openSettings("providers")}
+                    />
+                  ) : (
+                    <SessionPairPicker
+                      agentId={choice.agentId}
+                      agentHarness={agentView?.harness}
+                      pending
+                      open={pairPickerOpen}
+                      onOpenChange={setPairPickerOpen}
+                      onConnectProviders={() => setProvidersModal(true)}
+                    />
+                  )}
+                </ChatColumn>
+              </div>
+            )}
+          {!hasPendingPermission &&
+            choice.kind !== "picker" &&
+            choice.kind !== "pending" && (
+              <div className="px-2 @xs/chat:px-4 @xl/chat:px-8">
+                <ChatColumn>
+                  {choice.kind === "outdated" ? (
+                    <SessionPairOutdatedNotice agentId={choice.agentId} />
+                  ) : choice.kind === "session" &&
+                    selectedAgent &&
+                    currentSession ? (
+                    <div className="flex min-w-0 items-center justify-between gap-3">
+                      <ModelIndicator
+                        agentId={selectedAgent}
+                        sessionId={sessionId}
+                        harness={choice.harness}
+                        provider={currentSession.provider ?? null}
+                        model={currentSession.model ?? null}
+                        settings={currentSession.settings}
+                        carried={harnessStatus?.harnesses ?? []}
+                        routed={harnessStatus?.modelRouter ?? false}
+                        turnRunning={busy}
+                        onChoose={(value, change = {}) => {
+                          const remember = () =>
+                            rememberSessionChoice(
+                              defaultKindOf(sessionView?.type),
+                              {
+                                harness: choice.harness,
+                                provider: currentSession.provider ?? null,
+                                model: value,
+                                settings: applySettingChanges(
+                                  currentSession.settings ?? {},
+                                  change,
+                                ),
+                              },
+                            );
+                          void chooseSessionModel(value, () =>
+                            Object.keys(change).length > 0
+                              ? void configureSession(
+                                  change,
+                                  null,
+                                  false,
+                                  remember,
+                                )
+                              : remember(),
+                          );
+                        }}
+                        onConfigure={(change) =>
+                          void configureSession(change, null, false, () =>
+                            rememberSessionChoice(
+                              defaultKindOf(sessionView?.type),
+                              {
+                                harness: choice.harness,
+                                provider: currentSession.provider ?? null,
+                                model: currentSession.model ?? null,
+                                settings: applySettingChanges(
+                                  currentSession.settings ?? {},
+                                  change,
+                                ),
+                              },
+                            ),
+                          )
+                        }
+                        onToolApproval={(change) =>
+                          void configureSession(change)
+                        }
+                        onNewSession={() => handleNewSession(true)}
+                        onManageProviders={() => openSettings("providers")}
+                      />
+                      <SessionPullRequests
+                        repositories={currentSession.repositories}
+                      />
+                    </div>
+                  ) : choice.kind === "defaults" ? (
+                    <Button
+                      variant="link"
+                      size="inline"
+                      tone="muted"
+                      className="pl-3 text-sm"
+                      onClick={() => openSettings("providers")}
+                    >
+                      {harnessCurrent?.model
+                        ? `${harnessCurrent.model} · Configure defaults`
+                        : "Configure defaults"}
+                    </Button>
+                  ) : null}
+                </ChatColumn>
+              </div>
+            )}
+          {!hasPendingPermission && selectedAgent && (
+            <div className="px-2 @xs/chat:px-4 @xl/chat:px-8">
+              <ChatColumn>
+                <DefaultModelNotice agentId={selectedAgent} />
+              </ChatColumn>
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
 
   return (
     <div className="flex flex-col h-full bg-background relative overflow-hidden">
       {}
+      {welcome.open && selectedAgent && (
+        <AssistantWelcome agentId={selectedAgent} />
+      )}
       {providerPromptOpen && (
         <ProviderSettingsModal
           agentId={newSessionAgent}
@@ -1466,7 +1327,10 @@ export function ChatView() {
                   }
             }
             browser={
-              canOpenBrowser && selectedAgent
+              /* UNIT_BOUNDARY_DESCRIPTION: the agent menu lists the browser while it has a page open, from any chat of the Agent, and while its panel is open here, so the panel can still be closed from it; the command palette reaches it on a fresh browser. */
+              canOpenBrowser &&
+              selectedAgent &&
+              (browserInUse || shownDock?.kind === "browser")
                 ? {
                     open: browserToggle.pressed,
                     onToggle: () => {
@@ -1535,15 +1399,7 @@ export function ChatView() {
             </Button>
           ) : null
         }
-        activity={
-          <SidePanelTabButtons
-            tabs={appSidePanelTabs(hiddenTabs)}
-            active={classicTab}
-            onSelect={(tab) => setSidePanelTab(tab === classicTab ? null : tab)}
-            placement="top-bar"
-            {...appTabs}
-          />
-        }
+        activity={<ApprovalsBellButton showActive />}
         notices={notices}
         agentId={selectedAgent}
         agentName={selectedAgentName}
@@ -1553,20 +1409,12 @@ export function ChatView() {
         panel={shownClassicPanel}
         dockHiddenOnPhone={dockHiddenOnPhone}
         dock={dockPanel}
-        maximizable={
-          shownClassicPanel === "dock"
-            ? maximizableView(
-                dockedTab,
-                true,
-                shownDock?.kind === "file" ? shownDock.path : null,
-                shownDock?.kind === "artifact" ? shownDock.id : null,
-              )
-            : null
-        }
+        maximizable={maximizableView(shownDock)}
         onClosePanel={() => {
           setPhoneHiddenDock(dockedItem);
           if (selectedAgent) rememberAgentDock(selectedAgent, undefined);
-          setSidePanelTab(null);
+          setApprovalsOpen(false);
+          setSidePanelMaximized(null);
           setMobileScreen("chat");
         }}
       >

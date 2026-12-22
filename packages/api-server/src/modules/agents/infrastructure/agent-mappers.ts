@@ -10,7 +10,6 @@ import {
   NODE_FAULT_REASONS,
   MACHINE_FAILURE_REASONS,
 } from "../domain/wake-failure.js";
-import { type RuntimeFeatures } from "agent-runtime-api";
 import type {
   WorkspaceFailure,
   OnboardingStep,
@@ -31,16 +30,13 @@ import type {
 import type { KubeObject } from "./k8s.js";
 import {
   ANN_AGENT_KIND,
-  ANN_KB_SHARE_ROOTS,
   ANN_KB_TEMPLATE,
-  ANN_LIFETIME_MS,
-  ANN_SWEEPABLE,
+  ANN_RESTRICTED,
   GROUP,
   KIND_AGENT,
   LABEL_OWNER,
   LABEL_TEMPLATE_REF,
   ACTIVE_SESSION_KEY,
-  INVOCATIONS_ACTIVE_KEY,
   LAST_ACTIVITY_KEY,
   RECLAIMED_AT_KEY,
   MACHINE_STOPPING_REASON,
@@ -105,11 +101,9 @@ export interface InfraAgent {
   templateId?: string;
   owner?: string;
   spec: AgentSpec;
-  sweepable: boolean;
-  lifetimeMs: number;
+  restricted: boolean;
   kind?: AgentKind;
   kbTemplateId?: string;
-  kbShareRoots?: string[];
   starterKit?: string;
   starterKitOnboarded?: string;
   starterKitSeed?: SeedStamp;
@@ -127,7 +121,6 @@ export interface InfraAgent {
   ready: boolean;
   hibernated: boolean;
   stopRequested: boolean;
-  pinned: boolean;
   disabled: boolean;
   disabledAt?: string;
   disabledBy?: string;
@@ -246,9 +239,7 @@ export function parseInfraAgent(obj: KubeObject): InfraAgent {
   const hibernated =
     ready?.status === "False" && ready.reason === READY_REASON_HIBERNATED;
   const annotations = obj.metadata?.annotations ?? {};
-  const kbShareRoots = splitRoots(annotations[ANN_KB_SHARE_ROOTS]);
   const disabledAt = validDate(annotations[DISABLED_KEY]);
-  const lifetimeMs = Number.parseInt(annotations[ANN_LIFETIME_MS] ?? "", 10);
   const kindParse = agentKindSchema.safeParse(annotations[ANN_AGENT_KIND]);
   const hibernatedSince = hibernated
     ? validDate(ready?.lastTransitionTime)
@@ -284,9 +275,7 @@ export function parseInfraAgent(obj: KubeObject): InfraAgent {
           : undefined;
   const readySince =
     ready?.status === "True" ? validDate(ready.lastTransitionTime) : undefined;
-  const pinned =
-    annotations[ACTIVE_SESSION_KEY] === "true" ||
-    annotations[INVOCATIONS_ACTIVE_KEY] === "true";
+  const pinned = annotations[ACTIVE_SESSION_KEY] === "true";
   const quietSince = pinned
     ? undefined
     : validDate(annotations[LAST_ACTIVITY_KEY]);
@@ -298,13 +287,11 @@ export function parseInfraAgent(obj: KubeObject): InfraAgent {
     templateId: obj.metadata?.labels?.[LABEL_TEMPLATE_REF],
     owner: agentOwner(obj),
     spec,
-    sweepable: annotations[ANN_SWEEPABLE] === "true",
-    lifetimeMs: Number.isFinite(lifetimeMs) && lifetimeMs > 0 ? lifetimeMs : 0,
+    restricted: annotations[ANN_RESTRICTED] === "true",
     ...(kindParse.success ? { kind: kindParse.data } : {}),
     ...(annotations[ANN_KB_TEMPLATE]
       ? { kbTemplateId: annotations[ANN_KB_TEMPLATE] }
       : {}),
-    ...(kbShareRoots ? { kbShareRoots } : {}),
     ...(annotations[ANN_STARTER_KIT_ONBOARDED]
       ? { starterKitOnboarded: annotations[ANN_STARTER_KIT_ONBOARDED] }
       : {}),
@@ -346,7 +333,6 @@ export function parseInfraAgent(obj: KubeObject): InfraAgent {
     ready: ready?.status === "True",
     hibernated,
     stopRequested: !!annotations[STOP_REQUESTED_KEY],
-    pinned,
     disabled: !!annotations[DISABLED_KEY],
     ...(annotations[DISABLED_KEY] &&
       annotations[DISABLED_BY_KEY] && {
@@ -432,7 +418,6 @@ export function assembleAgent(
   idleTimeoutMinutes: number,
   preparingWorkspace: boolean,
   templateUpdate: TemplateUpdate | undefined,
-  features: RuntimeFeatures,
   unsupportedContributionKinds: ContributionKind[],
   workspaceFailures: WorkspaceFailure[],
   onboardingSteps?: OnboardingStep[],
@@ -470,8 +455,8 @@ export function assembleAgent(
     workspaceFailures,
     channels,
     kind: infra.kind,
+    restricted: infra.restricted,
     kbTemplateId: infra.kbTemplateId,
-    kbShareRoots: infra.kbShareRoots,
     starterKit: infra.starterKit,
     starterKitOnboarded: infra.starterKitOnboarded,
     starterKitSeed: infra.starterKitSeed,
@@ -481,7 +466,7 @@ export function assembleAgent(
     kitUpdatePending: infra.kitUpdatePending,
     kitUpdateSkipped: infra.kitUpdateSkipped,
     ...(onboardingSteps ? { onboardingSteps } : {}),
-    features,
+    features: { liveUpdates: true },
   };
 }
 
@@ -508,13 +493,4 @@ export function buildAgentObject(
     },
     spec,
   };
-}
-
-function splitRoots(raw: string | undefined): string[] | undefined {
-  if (!raw) return undefined;
-  const roots = raw
-    .split(",")
-    .map((root) => root.trim())
-    .filter((root) => root.length > 0);
-  return roots.length > 0 ? roots : undefined;
 }

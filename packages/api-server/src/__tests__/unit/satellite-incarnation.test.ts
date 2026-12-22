@@ -1,14 +1,11 @@
 import { TRPCError } from "@trpc/server";
 import {
   claimFencedInputSchema,
-  claimInputSchema,
   connectFencedInputSchema,
   drainFencedInputSchema,
   drainInputSchema,
   heartbeatFencedInputSchema,
-  heartbeatInputSchema,
   reportFencedInputSchema,
-  reportInputSchema,
   satelliteConnectInputSchema,
 } from "api-server-api";
 import { satelliteGrants, satelliteJobs, satellites } from "db";
@@ -33,8 +30,7 @@ import { stubFileChannel } from "../helpers/satellite-fakes.js";
  * lease or settle anything.
  *
  * The statements themselves are exercised by their own SQL; what these specs
- * pin is that the identity travels into them at all, and that a worker which
- * names nothing keeps working as it did before the identity existed.
+ * pin is that the identity travels into them at all.
  */
 
 const OLD = "11111111-1111-4111-8111-111111111111";
@@ -81,16 +77,18 @@ function harness(repo: Record<string, unknown> = {}) {
     } as never,
     fileChannel: stubFileChannel(),
     maxConcurrentCeiling: 8,
-    deliverOutcome: async () => {},
+    deliverOutcome: async (...args: unknown[]) => {
+      await record("deliverOutcome")(...args);
+    },
   });
   return { worker, calls };
 }
 
-function done(incarnation?: string) {
+function done(incarnation: string) {
   return {
     satellite: "gpu-box",
     sequence: 1,
-    ...(incarnation === undefined ? {} : { incarnation }),
+    incarnation,
     outcome: {
       status: "done" as const,
       isError: false,
@@ -118,23 +116,7 @@ describe("a satellite's registration", () => {
       calls.settle?.[0]?.at(-1),
       "the settle itself is fenced, not a read before it",
     ).toBe(OLD);
-  });
-
-  it("records an outcome only for this registration's job", async () => {
-    const { worker } = harness({ settle: async () => null });
-    await worker.report("alice", done(OLD));
-  });
-
-  /**
-   * TEST_SCENARIO: A CLI from before the registration identity sends no
-   * incarnation. It cannot be fenced, and refusing it would break every old
-   * worker on the deployment, so the legacy path stays open and settles by name
-   * and sequence as it always did.
-   */
-  it("settles a report from a worker that names no registration", async () => {
-    const { worker, calls } = harness();
-    await worker.report("alice", done());
-    expect(calls.settle?.[0]?.at(-1)).toBeUndefined();
+    expect(calls.deliverOutcome).toBeUndefined();
   });
 
   it("registers a name no worker has served before", async () => {
@@ -202,16 +184,6 @@ describe("a satellite's registration", () => {
       incarnation: OLD,
     });
     expect(calls.claimQueued?.[0]?.at(-1)).toBe(OLD);
-  });
-
-  it("claims by name for a worker that names no registration", async () => {
-    const { worker, calls } = harness();
-    await worker.claim("alice", {
-      satellite: "gpu-box",
-      capacity: 2,
-      waitMs: 0,
-    });
-    expect(calls.claimQueued?.[0]?.at(-1)).toBeUndefined();
   });
 
   /**
@@ -397,11 +369,36 @@ describe("writes derived from a snapshot", () => {
       owner: "alice",
       agentBinding: "*",
       isAgentOwnedBy: async () => true,
+      isRestrictedAgent: async () => false,
       deliverOutcome: async () => {},
       stopDispatch: async () => {},
     });
     await service.cancelJob("gpu-box", 1);
     expect(requested[0]?.at(-1)).toBe(OLD);
+  });
+
+  // TEST_SCENARIO: a Restricted Agent is given no Satellite, by anyone: what it sent there would leave the platform's network control. Nothing is written.
+  it("gives a Restricted Agent no Satellite", async () => {
+    const granted: unknown[][] = [];
+    const service = createSatellitesService({
+      repo: {
+        get: async () => satellite(),
+        grant: async (...args: unknown[]) => {
+          granted.push(args);
+        },
+      } as never,
+      fileChannel: stubFileChannel(),
+      owner: "alice",
+      agentBinding: "*",
+      isAgentOwnedBy: async () => true,
+      isRestrictedAgent: async (agentId) => agentId === "vault",
+      deliverOutcome: async () => {},
+      stopDispatch: async () => {},
+    });
+    await expect(service.grant("gpu-box", "vault")).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    expect(granted).toEqual([]);
   });
 });
 
@@ -474,6 +471,7 @@ describe("the statements that own a registration", () => {
         owner: "alice",
         satellite: "gpu-box",
         agentId: "agent-1",
+        sessionId: null,
         tool: "run",
         args: {},
         status: "queued",
@@ -606,12 +604,11 @@ describe("the procedures a worker can call", () => {
   const report = { satellite: "gpu-box", sequence: 1, outcome };
 
   /**
-   * TEST_SCENARIO: The plain procedures are the compatibility path for a call
-   * that names no registration. An identity sent to one of them would be read by
-   * a server that does not fence, so the schema refuses it instead: a caller
-   * that has an identity must use the procedure that requires it.
+   * TEST_SCENARIO: Plain connect and drain take no registration id. An
+   * identity sent to either must be refused so a caller that holds one uses
+   * connectFenced or drainFenced instead.
    */
-  it("refuses an identity on a plain procedure", () => {
+  it("refuses an identity on plain connect and drain", () => {
     expect(
       satelliteConnectInputSchema.safeParse({
         manifest,
@@ -620,35 +617,14 @@ describe("the procedures a worker can call", () => {
       }).success,
     ).toBe(false);
     expect(
-      claimInputSchema.safeParse({ ...claim, incarnation: REGISTRATION })
-        .success,
-    ).toBe(false);
-    expect(
-      heartbeatInputSchema.safeParse({
-        ...heartbeat,
-        incarnation: REGISTRATION,
-      }).success,
-    ).toBe(false);
-    expect(
-      reportInputSchema.safeParse({ ...report, incarnation: REGISTRATION })
-        .success,
-    ).toBe(false);
-    expect(
       drainInputSchema.safeParse({
         satellite: "gpu-box",
         incarnation: REGISTRATION,
       }).success,
     ).toBe(false);
-  });
-
-  /** TEST_SCENARIO: The plain procedures still take the calls they always did. */
-  it("accepts the identity-free calls it always did", () => {
     expect(
       satelliteConnectInputSchema.safeParse({ manifest, host: "h" }).success,
     ).toBe(true);
-    expect(claimInputSchema.safeParse(claim).success).toBe(true);
-    expect(heartbeatInputSchema.safeParse(heartbeat).success).toBe(true);
-    expect(reportInputSchema.safeParse(report).success).toBe(true);
     expect(drainInputSchema.safeParse("gpu-box").success).toBe(true);
   });
 

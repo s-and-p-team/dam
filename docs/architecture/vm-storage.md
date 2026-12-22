@@ -1,6 +1,6 @@
 # VM storage
 
-Last verified: 2026-12-04
+Last verified: 2026-12-07
 
 Each machine keeps one disk, its **Machine Disk**, on its owner's [VM runner](vm-runner.md), and all of an owner's disks sit on one claim.
 The disk holds the agent's home and the changes the agent made to its image's root, so both survive sleep, restarts and new images.
@@ -42,6 +42,8 @@ A generation is a key an image declares in its environment, and the runner compa
 The default image names one, and an image the platform builds on it appends its own segment.
 An image changes its key only when a change would break an older root.
 Any other key boots onto an empty upper layer, so what must outlast that belongs under `HOME`.
+The runner names the boot's generation in the share, or the image itself when it declares none, and the disk records the one its root holds.
+A boot that cannot read either record stops with the reason on the machine's console and leaves the kept root as it is.
 
 Nothing the platform writes at boot lands in the kept root, since a file written there would hide every later image's copy.
 So the CA bundle is built under `/run`, and the entry that maps the `agent` login to uid 0 is in a layer platform-init builds in memory at every boot.
@@ -76,10 +78,9 @@ So the controller trims the claim right before it scales an idle runner to zero 
 ### Restoring a claim
 
 The claim holds smolvm's database, which records every machine, beside the machines' directories and disks.
-The runner treats a machine directory that no database record owns as left over from a delete.
-It deletes that directory, disk and home included, when it next creates or deletes a machine under that name, so a new Agent never boots on a deleted one's home.
+The runner deletes a machine directory no database record owns, disk and home included, at its next create or delete under that name.
+This keeps a new Agent from booting on a deleted one's home.
 So a claim is restored whole, with the database and the disks from the same copy.
-A machine directory restored without its database record is deleted at the runner's next create or delete under that name.
 
 ### The runner holds each guest to the claim's room
 
@@ -90,12 +91,13 @@ The claim is overcommitted on purpose: agents that write at once may each write 
 A burst faster than that fills the claim, and every guest's writes then wait for room, as below.
 A guest that has used up its room may still write a small floor, so it can free its own files.
 A write past it fails inside the guest as on any full disk, and the claim stays writable for the owner's other agents.
+A stopped machine keeps a zero grant, written once; its start looks again before booting.
 
 ### Refusals
 
 Past 90% used, the runner creates and grows no machine.
-Past 95%, where guests' writes start to fail, it starts and restarts no machine either.
-Between the two, an owner whose agents all sleep can still wake one to clean it up.
+Past 95%, where guests' writes fail, it boots a machine only while no other is up, since more could drain the reserve.
+So an owner whose agents sleep can wake one to clean up.
 Each refusal says how full the storage is and how to free it.
 A refused start parks the Agent until space frees, while a running machine is never stopped for storage, since that would free nothing.
 The api-server refuses a new Agent once the claim is 90% used, and shows the owner which machine's disk fills it ([budgets](budgets.md)).
@@ -117,6 +119,7 @@ A flush is never retried, since a second fsync could report data written that th
 - A boot never seeds a fresh home onto a disk that held one.
 - Nothing from `HOME` is ever run by platform-init.
 - Nothing the platform writes at boot lands in the kept root.
+- A boot that cannot read the root generation record never clears the kept root.
 - Cache eviction deletes only from `HOME`'s `.cache` and `.npm`, and only whole entries.
 - A storage refusal never stops a running machine.
 - A guest write the claim has no room for waits instead of failing as a broken disk.

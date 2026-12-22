@@ -1,19 +1,16 @@
-import {
-  ArrowLeft,
-  Close,
-  Download,
-  RequestQuote,
-  Save,
-} from "@carbon/icons-react";
+import { Close, Download, RequestQuote, Save } from "@carbon/icons-react";
 import { useCallback, useEffect, useState } from "react";
 
+import { DockedPanelHeader } from "@/components/docked-panel-header";
 import { RenderToggle } from "@/components/render-toggle";
 import { Button } from "@/components/ui/button";
 
 import { TruncateStart } from "../../../components/truncate-start.js";
+import { useToggleSet } from "../../../hooks/use-toggle-set.js";
 import { useUnsavedGuard } from "../../../hooks/use-unsaved-guard.js";
 import { emitToast } from "../../../lib/toast.js";
 import { useStore } from "../../../store.js";
+import { useOutsideContent } from "../../agents/contexts/outside-content-context.js";
 import { useFilePromotion } from "../../artifacts/hooks/use-file-promotion.js";
 import { ArtifactIcon } from "../../artifacts/lib/artifact-icon.js";
 import { SidePanelCloseButton } from "../../sessions/components/side-panel-close-button.js";
@@ -30,63 +27,73 @@ interface Props {
 }
 
 const TOOLBAR_LABEL = "hidden @xl/file-toolbar:inline";
+const RENDERABLE_MIMES = new Set([
+  "text/markdown",
+  "image/svg+xml",
+  "text/html",
+]);
+
+interface EditDraft {
+  text: string;
+  baseMtimeMs: number | undefined;
+}
 
 export function FileViewer({ file, onClose, onOpenFile }: Props) {
   const { path, content, binary, mimeType: mime, tooLarge } = file;
-  const isMarkdown = mime === "text/markdown";
-  const isSvg = mime === "image/svg+xml";
-  const isHtml = mime === "text/html";
   const isPdf = mime === "application/pdf";
+  const outside = useOutsideContent();
+  const shownAsSource = outside === "held" && mime === "text/html";
+  const renderable =
+    mime !== undefined && RENDERABLE_MIMES.has(mime) && !shownAsSource;
   const platformInstructions = path === PLATFORM_INSTRUCTIONS_PATH;
   const editable = !binary && !tooLarge && !platformInstructions;
 
   const selectedAgent = useStore((s) => s.selectedAgent);
   const promotion = useFilePromotion(selectedAgent, file);
-  const setOpenFileDirty = useStore((s) => s.setOpenFileDirty);
+  const setDockDirty = useStore((s) => s.setDockDirty);
   const showConfirm = useStore((s) => s.showConfirm);
-  const openFileEdit = useStore((s) => s.openFileEdit);
-  const setOpenFileEdit = useStore((s) => s.setOpenFileEdit);
+  const dockEdit = useStore((s) => s.dockEdit);
+  const setDockEdit = useStore((s) => s.setDockEdit);
 
-  const [renderMd, setRenderMd] = useState(true);
-  const [renderSvg, setRenderSvg] = useState(true);
-  const [renderHtml, setRenderHtml] = useState(true);
-  const [editMode, setEditMode] = useState(editable && openFileEdit);
-  const [draft, setDraft] = useState(content);
-  const [baseMtimeMs, setBaseMtimeMs] = useState<number | undefined>(
-    file.mtimeMs,
+  const { selected: sourceMimes, toggle: toggleSourceMime } =
+    useToggleSet<string>();
+  const rendered = !renderable || !sourceMimes.has(mime);
+  const [edit, setEdit] = useState<EditDraft | null>(() =>
+    editable && dockEdit ? { text: content, baseMtimeMs: file.mtimeMs } : null,
   );
 
   useEffect(() => {
-    if (openFileEdit) {
-      if (editable) setEditMode(true);
-      setOpenFileEdit(false);
+    if (dockEdit) {
+      if (editable) {
+        setEdit((prev) => prev ?? { text: content, baseMtimeMs: file.mtimeMs });
+      }
+      setDockEdit(false);
     }
-  }, [openFileEdit, editable, setOpenFileEdit]);
+  }, [dockEdit, editable, content, file.mtimeMs, setDockEdit]);
 
-  const dirty = editMode && draft !== content;
+  const editMode = edit !== null;
+  const dirty = edit !== null && edit.text !== content;
   const changedOnDisk =
-    editMode &&
+    edit !== null &&
     file.mtimeMs != null &&
-    baseMtimeMs != null &&
-    file.mtimeMs !== baseMtimeMs;
+    edit.baseMtimeMs != null &&
+    file.mtimeMs !== edit.baseMtimeMs;
   useUnsavedGuard(dirty);
   useEffect(() => {
-    setOpenFileDirty(dirty);
-    return () => setOpenFileDirty(false);
-  }, [dirty, setOpenFileDirty]);
+    setDockDirty(dirty);
+    return () => setDockDirty(false);
+  }, [dirty, setDockDirty]);
 
-  useEffect(() => {
-    if (!editMode) {
-      setDraft(content);
-      setBaseMtimeMs(file.mtimeMs);
-    }
-  }, [content, file.mtimeMs, editMode, path]);
+  const setDraftText = useCallback(
+    (text: string) => setEdit((prev) => (prev ? { ...prev, text } : prev)),
+    [],
+  );
 
   const writeMutation = useFileWriteMutation(selectedAgent);
 
   const save = useCallback(async () => {
-    if (!selectedAgent || !editable) return;
-    const outcome = await saveFileDraft(draft, baseMtimeMs, {
+    if (!selectedAgent || !editable || !edit) return;
+    const outcome = await saveFileDraft(edit.text, edit.baseMtimeMs, {
       write: (input) => writeMutation.mutateAsync({ path, ...input }),
       confirmOverwrite: () =>
         showConfirm(
@@ -95,21 +102,12 @@ export function FileViewer({ file, onClose, onOpenFile }: Props) {
         ),
     });
     if (outcome.kind === "saved") {
-      setBaseMtimeMs(outcome.mtimeMs);
-      setEditMode(false);
+      setEdit(null);
       emitToast({ kind: "success", message: `Saved ${path}` });
     } else if (outcome.kind === "failed") {
       emitToast({ kind: "error", message: outcome.message });
     }
-  }, [
-    selectedAgent,
-    editable,
-    writeMutation,
-    path,
-    draft,
-    baseMtimeMs,
-    showConfirm,
-  ]);
+  }, [selectedAgent, editable, edit, writeMutation, path, showConfirm]);
 
   const cancelEdit = async () => {
     if (dirty) {
@@ -124,20 +122,19 @@ export function FileViewer({ file, onClose, onOpenFile }: Props) {
       );
       if (!ok) return;
     }
-    setDraft(content);
-    setEditMode(false);
+    setEdit(null);
   };
 
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
   useEffect(() => {
-    if (!isPdf || !content) {
+    if (!isPdf || !content || outside === "held") {
       setPdfBlobUrl(null);
       return;
     }
     const url = URL.createObjectURL(base64ToBlob(content, "application/pdf"));
     setPdfBlobUrl(url);
     return () => URL.revokeObjectURL(url);
-  }, [content, isPdf]);
+  }, [content, isPdf, outside]);
 
   const promotionLabel = promotion.pending
     ? "Publishing…"
@@ -147,17 +144,7 @@ export function FileViewer({ file, onClose, onOpenFile }: Props) {
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
-      <div className="@container/file-toolbar flex items-center gap-2 pl-2 pr-4 h-12 border-b border-border shrink-0">
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="shrink-0"
-          onClick={onClose}
-          aria-label="Back to files"
-          tooltip="Back to files"
-        >
-          <ArrowLeft size={16} />
-        </Button>
+      <DockedPanelHeader className="@container/file-toolbar">
         <TruncateStart
           className="text-sm font-medium text-foreground flex-1 min-w-0"
           title={path}
@@ -217,7 +204,9 @@ export function FileViewer({ file, onClose, onOpenFile }: Props) {
                 variant="ghost"
                 size="xs"
                 className="text-sm font-normal"
-                onClick={() => setEditMode(true)}
+                onClick={() =>
+                  setEdit({ text: content, baseMtimeMs: file.mtimeMs })
+                }
                 aria-label="Edit"
                 tooltip="Edit"
               >
@@ -238,28 +227,10 @@ export function FileViewer({ file, onClose, onOpenFile }: Props) {
                 <span className={TOOLBAR_LABEL}>Download</span>
               </Button>
             )}
-            {isSvg && (
+            {renderable && (
               <RenderToggle
-                rendered={renderSvg}
-                onToggle={() => setRenderSvg((p) => !p)}
-                variant="ghost"
-                className="text-sm"
-                labelClassName={TOOLBAR_LABEL}
-              />
-            )}
-            {isMarkdown && (
-              <RenderToggle
-                rendered={renderMd}
-                onToggle={() => setRenderMd((p) => !p)}
-                variant="ghost"
-                className="text-sm"
-                labelClassName={TOOLBAR_LABEL}
-              />
-            )}
-            {isHtml && (
-              <RenderToggle
-                rendered={renderHtml}
-                onToggle={() => setRenderHtml((p) => !p)}
+                rendered={rendered}
+                onToggle={() => toggleSourceMime(mime)}
                 variant="ghost"
                 className="text-sm"
                 labelClassName={TOOLBAR_LABEL}
@@ -267,12 +238,18 @@ export function FileViewer({ file, onClose, onOpenFile }: Props) {
             )}
           </>
         )}
-        <SidePanelCloseButton />
-      </div>
+        <SidePanelCloseButton onClose={onClose} />
+      </DockedPanelHeader>
       {platformInstructions && (
         <p className="px-4 py-2 border-b border-border text-xs text-muted-foreground">
           This file holds the platform's instructions and is read-only. Put your
           own instructions in <code>work/AGENTS.md</code>.
+        </p>
+      )}
+      {!editMode && shownAsSource && (
+        <p className="px-4 py-2 border-b border-border text-xs text-muted-foreground">
+          Shown as source: a page can send data outside your organization when
+          it opens.
         </p>
       )}
       <div
@@ -282,13 +259,10 @@ export function FileViewer({ file, onClose, onOpenFile }: Props) {
       >
         <FilePreviewBody
           file={file}
-          editMode={editMode}
-          draft={draft}
-          onDraftChange={setDraft}
+          draft={edit?.text ?? null}
+          onDraftChange={setDraftText}
           onSave={save}
-          renderSvg={renderSvg}
-          renderMd={renderMd}
-          renderHtml={renderHtml}
+          rendered={rendered}
           pdfBlobUrl={pdfBlobUrl}
           onOpenFile={onOpenFile}
         />

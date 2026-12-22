@@ -7,14 +7,13 @@ import {
   ANN_AGENT_KIND,
   ANN_IMAGE_UPDATE_FROM,
   ANN_IMAGE_UPDATE_REFUSED,
-  ANN_KB_SHARE_ROOTS,
   ANN_KB_TEMPLATE,
   ANN_KIT_UPDATE_PENDING,
   ANN_KIT_UPDATE_SKIPPED,
-  ANN_LIFETIME_MS,
   ANN_MACHINE_DOWN,
   ANN_MACHINE_UP,
   ANN_MEMORY_WAIT_UNTIL,
+  ANN_RESTRICTED,
   ANN_ROLL_REV,
   ANN_RUNNER_OOM_KILL,
   ANN_RUNNER_OOM_RECOVERED,
@@ -22,10 +21,8 @@ import {
   ANN_STARTER_KIT_DEFAULT_MODEL,
   ANN_STARTER_KIT_ONBOARDED,
   ANN_STARTER_KIT_SEED,
-  ANN_SWEEPABLE,
   DISABLED_BY_KEY,
   DISABLED_KEY,
-  INVOCATIONS_ACTIVE_KEY,
   LABEL_OWNER,
   LABEL_TEMPLATE_REF,
   LAST_ACTIVITY_KEY,
@@ -33,7 +30,10 @@ import {
   STOP_REQUESTED_KEY,
 } from "../agents/infrastructure/labels.js";
 
-export type AgentRecord = typeof controlAgents.$inferSelect;
+export type AgentRecord = Omit<
+  typeof controlAgents.$inferSelect,
+  "sweepable" | "lifetimeMs" | "telemetryAttributionId" | "kbShareRoots"
+>;
 
 export interface SignalRecord {
   agentId: string;
@@ -41,8 +41,6 @@ export interface SignalRecord {
   lastActivityAt: Date | null;
   lastActivityToken: string | null;
   sessionPinned: boolean;
-  invocationPinned: boolean;
-  invocationPinVersion: number;
   stopRequestToken: string | null;
   stopRequestedAt: Date | null;
   disabledAt: Date | null;
@@ -133,14 +131,13 @@ const KNOWN_ANNOTATIONS = new Set([
   ANN_AGENT_KIND,
   ANN_IMAGE_UPDATE_FROM,
   ANN_IMAGE_UPDATE_REFUSED,
-  ANN_KB_SHARE_ROOTS,
   ANN_KB_TEMPLATE,
   ANN_KIT_UPDATE_PENDING,
   ANN_KIT_UPDATE_SKIPPED,
-  ANN_LIFETIME_MS,
   ANN_MACHINE_DOWN,
   ANN_MACHINE_UP,
   ANN_MEMORY_WAIT_UNTIL,
+  ANN_RESTRICTED,
   ANN_ROLL_REV,
   ANN_RUNNER_OOM_KILL,
   ANN_RUNNER_OOM_RECOVERED,
@@ -148,10 +145,8 @@ const KNOWN_ANNOTATIONS = new Set([
   ANN_STARTER_KIT_DEFAULT_MODEL,
   ANN_STARTER_KIT_ONBOARDED,
   ANN_STARTER_KIT_SEED,
-  ANN_SWEEPABLE,
   DISABLED_BY_KEY,
   DISABLED_KEY,
-  INVOCATIONS_ACTIVE_KEY,
   LAST_ACTIVITY_KEY,
   RECLAIMED_AT_KEY,
   STOP_REQUESTED_KEY,
@@ -386,11 +381,6 @@ export function rowsFromResource(
   const timeoutNs =
     parsedTimeout !== null && parsedTimeout < 0n ? 0n : parsedTimeout;
 
-  const lifetimeRaw = annotations[ANN_LIFETIME_MS];
-  const lifetimeMs = lifetimeRaw === undefined ? null : Number(lifetimeRaw);
-  if (lifetimeMs !== null && !Number.isFinite(lifetimeMs))
-    return refuse("the lifetime annotation is not a number of milliseconds");
-
   const listedHosts = Array.isArray(spec.l7Hosts)
     ? (spec.l7Hosts as unknown[]).filter(
         (host): host is string => typeof host === "string",
@@ -538,21 +528,15 @@ export function rowsFromResource(
         requireConnectionAddress: spec.requireConnectionAddress === true,
         webSearchControl: spec.webSearchControl === true,
         sentry: spec.sentry === true,
-        telemetryAttributionId: nullable(spec.telemetryAttributionId),
         cpuLimit,
         memoryLimit,
         diskSize,
         memoryFallbackBytes: null,
         diskFloorBytes: null,
         unsupportedPersistentPaths: [],
-        sweepable: annotations[ANN_SWEEPABLE] === "true",
-        lifetimeMs,
+        restricted: annotations[ANN_RESTRICTED] === "true",
         kind: nullable(annotations[ANN_AGENT_KIND]),
         kbTemplateId: nullable(annotations[ANN_KB_TEMPLATE]),
-        kbShareRoots: (annotations[ANN_KB_SHARE_ROOTS] ?? "")
-          .split(",")
-          .map((root) => root.trim())
-          .filter((root) => root !== ""),
         imageUpdateFrom: nullable(annotations[ANN_IMAGE_UPDATE_FROM]),
         imageUpdateRefused: nullable(annotations[ANN_IMAGE_UPDATE_REFUSED]),
         generation: Number(metadata.generation ?? 1),
@@ -568,8 +552,6 @@ export function rowsFromResource(
         // UNIT_BOUNDARY_DESCRIPTION: the token names the activity a reclaim mark was stamped for, and the controller's compare-and-set needs one to consume. A row written with an activity and no token could never be reclaimed, so the writer mints one here — create and the absorb are both writers of this mapping.
         lastActivityToken: lastActivityAt === null ? null : randomUUID(),
         sessionPinned: annotations[ACTIVE_SESSION_KEY] === "true",
-        invocationPinned: annotations[INVOCATIONS_ACTIVE_KEY] === "true",
-        invocationPinVersion: 0,
         stopRequestToken: null,
         stopRequestedAt: flaggedAt(annotations[STOP_REQUESTED_KEY]),
         disabledAt: flaggedAt(annotations[DISABLED_KEY]),
@@ -641,7 +623,6 @@ export function resourceFromRows(
 
   put(LAST_ACTIVITY_KEY, TIME_OF(signals.lastActivityAt));
   if (signals.sessionPinned) put(ACTIVE_SESSION_KEY, "true");
-  if (signals.invocationPinned) put(INVOCATIONS_ACTIVE_KEY, "true");
   put(STOP_REQUESTED_KEY, TIME_OF(signals.stopRequestedAt));
   put(DISABLED_KEY, TIME_OF(signals.disabledAt));
   put(DISABLED_BY_KEY, signals.disabledBy ?? undefined);
@@ -653,16 +634,9 @@ export function resourceFromRows(
     reclaimedApplies ? TIME_OF(signals.reclaimedAt) : undefined,
   );
   put(ANN_ROLL_REV, signals.rollRev);
-  if (agent.sweepable) put(ANN_SWEEPABLE, "true");
-  if (agent.lifetimeMs !== null) put(ANN_LIFETIME_MS, String(agent.lifetimeMs));
+  if (agent.restricted) put(ANN_RESTRICTED, "true");
   put(ANN_AGENT_KIND, agent.kind ?? undefined);
   put(ANN_KB_TEMPLATE, agent.kbTemplateId ?? undefined);
-  put(
-    ANN_KB_SHARE_ROOTS,
-    agent.kbShareRoots === null || agent.kbShareRoots.length === 0
-      ? undefined
-      : agent.kbShareRoots.join(","),
-  );
   put(ANN_IMAGE_UPDATE_FROM, agent.imageUpdateFrom ?? undefined);
   put(ANN_IMAGE_UPDATE_REFUSED, agent.imageUpdateRefused ?? undefined);
   if (kit) {
@@ -725,7 +699,6 @@ export function resourceFromRows(
   if (agent.webSearchControl || complete)
     spec.webSearchControl = agent.webSearchControl;
   if (agent.sentry || complete) spec.sentry = agent.sentry;
-  putSpec("telemetryAttributionId", agent.telemetryAttributionId);
   putSpec("environmentOf", agent.environmentOf);
   putSpec("linkFrom", agent.linkFrom);
   putSpec("storageSize", agent.diskSize);
