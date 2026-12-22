@@ -134,26 +134,23 @@ urls:
   ui: "" # default: {scheme}://{domain}{:port}
   api: "" # back-compat fallback for urls.ui; same host
   keycloak: "" # default: {scheme}://keycloak.{domain}{:port}
-  # Public share host for the artifact library (and a by-link knowledge-base
-  # MCP endpoint kept for external use). Always served from its own origin so
-  # user-generated content never shares the app origin's cookies or tokens;
-  # routed to the api-server, which host-gates it onto the share-host app.
-  # This host is browser-facing only — consumer agents read shared knowledge
-  # bases over the in-cluster harness channel, never by dialing this host, so
-  # it does not need to be resolvable from a machine.
+  # Public share host for the artifact library. Always served from its own
+  # origin so user-generated content never shares the app origin's cookies or
+  # tokens; routed to the api-server, which host-gates it onto the share-host
+  # app.
   share: "" # default: {scheme}://share.{domain}{:port}
   # Content host that serves only artifact documents and raw bytes, framed by
   # the share host. A second origin so artifact code can never act on the
   # share host (no cookie, no sign-in, no app route there). Routed to the
   # api-server, which host-gates it onto the content app.
   content: "" # default: {scheme}://content.{domain}{:port}
-  # Environment addresses, with `{host}` where each address's
+  # App addresses, with `{host}` where each address's
   # `<endpoint>-<environment>` label goes. Only with `environments.domain`,
   # whose host it must name: `{host}.<environments.domain>`.
   environments: "" # default: {scheme}://{host}.{environments.domain}{:port}
 
-# -- A second address set, for an install inside an Environment: the agent
-# that installed it reaches it only through the Environment Link, at addresses
+# -- A second address set, for an install inside an App: the agent
+# that installed it reaches it only through the App Link, at addresses
 # on its own machine, while reviewers use the public ones above. On, the
 # install also answers on `<domain>`, `keycloak.<domain>`, `share.<domain>`
 # and `content.<domain>`, with `scheme` and `port` here; sign-in, the API and
@@ -214,6 +211,17 @@ istio:
   # Service. Istio's mesh-controller synthesises the waypoint Deployment
   # + Pod from the Gateway resource declared in apiserver/waypoint.yaml.
   waypointName: apiserver-waypoint
+  waypoint:
+    # Patched onto the istio-proxy container of the Deployment Istio renders,
+    # key by key: CPU is left out, so it keeps Istio's own 100m / 2. Every
+    # replica holds the xDS of every agent's Service and AuthorizationPolicy,
+    # ~0.3 MiB per owner, and has reached 0.72 GiB; Istio's 128Mi / 1Gi
+    # OOM-killed it once. `resources: null` keeps Istio's own.
+    resources:
+      requests:
+        memory: 256Mi
+      limits:
+        memory: 2Gi
   # Where a kubelet probe of a pod in the mesh arrives from. istio-cni rewrites
   # the source of a host probe to one fixed link-local address, so ztunnel can
   # tell a probe from a workload's traffic; an owner gateway's ingress policy
@@ -258,34 +266,32 @@ istio:
 # memory limit against `reserveMiB`, egress that reaches the cluster's own
 # ranges — logs what it finds, and names any problem on an agent whose
 # runner is not ready.
-# -- Environments: sandboxes an agent creates for others to open, one per pull
+# -- Apps: sandboxes an agent creates for others to open, one per pull
 # request for example.
 environments:
-  # -- Domain under which each Environment endpoint gets an address of its
+  # -- Domain under which each App endpoint gets an address of its
   # own, `<endpoint>-<environment>.<domain>`: one wildcard DNS name and one
-  # wildcard certificate cover them all. Empty: Environments get no addresses.
+  # wildcard certificate cover them all. Empty: Apps get no addresses.
   # Their URLs take `scheme` and `port` unless `urls.environments` sets them.
   domain: ""
-  # -- Most Environments one agent may hold at once.
-  maxPerAgent: 5
-  # -- Furthest ahead an Environment's expiry may be set, in days. Its owner or
+  # -- Furthest ahead an App's expiry may be set, in days. Its owner or
   # agent may still keep one with no expiry.
   expiryMaxDays: 30
-  # -- How long an Environment may sit idle before it sleeps, when its agent
+  # -- How long an App may sit idle before it sleeps, when its agent
   # gives no idle timeout of its own. Longer than the agents' `vmIdleTimeout`,
-  # since what an Environment runs takes minutes to come back.
+  # since what an App runs takes minutes to come back.
   idleTimeout: "60m"
-  # -- Longest idle timeout an agent may give an Environment; a longer one is
+  # -- Longest idle timeout an agent may give an App; a longer one is
   # cut to it. Its agent may still keep one awake with "never".
   idleTimeoutMax: "24h"
-  # -- A person's own OAuth clients — an MCP client in an IDE, a desktop app,
-  # a CLI — sign in to an Environment with their platform account, in
+  # -- A person's own OAuth clients — an MCP client in an IDE, a desktop application,
+  # a CLI — sign in to an App with their platform account, in
   # Keycloak, and get a token for that one address. Rendered only with a
   # domain.
   oauth:
     # -- Callbacks a client may register itself with. A loopback entry allows
     # any port and path on it (RFC 8252); an https entry, any path under that
-    # site; `<scheme>:` an app's own scheme. Anything else is refused.
+    # site; `<scheme>:` a client's own scheme. Anything else is refused.
     redirects:
       - http://localhost
       - http://127.0.0.1
@@ -303,7 +309,7 @@ environments:
     # deletes those unused for 30 days.
     maxClients: 5000
   # -- The one wildcard Ingress for `*.<domain>`, which sends every
-  # Environment address to the api-server; visitors sign in on the share
+  # App address to the api-server; visitors sign in on the share
   # host (`urls.share`), which hands each address a session of its own. Rendered only with a domain. On OpenShift it becomes a
   # wildcard Route, which the cluster must allow once:
   # `oc patch ingresscontroller/default -n openshift-ingress-operator --type=merge -p '{"spec":{"routeAdmission":{"wildcardPolicy":"WildcardsAllowed"}}}'`.
@@ -473,12 +479,12 @@ virtualization:
     # machines whose Agent asks for them (spec.backend.vm.nestedVirtualization,
     # or controller.agent.harnessTemplateDefaults.nestedVirtualization for all),
     # so that guest can run KVM itself — e.g. an agent that hosts its own
-    # install, or an Environment that runs one. Every other machine boots
+    # install, or an App that runs one. Every other machine boots
     # without them. A runner
     # nests only where the node's KVM allows it, which is the kernel default
     # (kvm_intel and kvm_amd `nested=1`) and needs a module reload to change,
     # so this value is the install's switch. On by default, with the template
-    # default below, so every agent and Environment gets /dev/kvm. A nesting
+    # default below, so every agent and App gets /dev/kvm. A nesting
     # guest reaches the host kernel's nested-virtualization code, which has
     # had guest-to-host escapes: an install that does not want that risk sets
     # this to false. Changing this value rolls every runner, which reboots its
@@ -701,7 +707,10 @@ virtualization:
   # the install default can read it; one only a per-template Secret reads is
   # fetched when a machine first needs it. Size `budget` to hold the preloaded
   # set with room to spare: pins are never evicted, so a budget below their
-  # total leaves the cache permanently over it and saying so in its log.
+  # total leaves the cache permanently over it and saying so in its log. An
+  # image whose size cannot be read may take half of it: one that unpacks past
+  # that half is refused as an image the cache cannot serve, and one that
+  # unpacks past a cap the room left cut it to is refused as out of capacity.
   imageCache:
     # The root the node image caches live under: on every node a runner runs
     # on, the chart keeps this install's cache in its own subdirectory of it,
@@ -713,16 +722,6 @@ virtualization:
     # `runner.releaseHostPath`'s per-install subdirectory, which the release
     # stager prunes.
     hostPath: ""
-    # The directory a previous release served, kept alive while the runners
-    # that release gave their mounts are still rolling out: the rollout waits
-    # out a busy owner's turn (`runner.rollout.idleWait`, a day by default), and
-    # until it reaches a runner, that runner dials the socket in the old
-    # directory. Setting this runs a second cache service over that directory,
-    # which preloads nothing; remove it once every runner has rolled. It has to
-    # be the whole host directory the previous release served, and to hold this
-    # install's new cache directory neither directly nor from above — so the
-    # new root is normally a sibling of it, not the same one.
-    legacyPath: ""
     budget: 20Gi
     # The share of the cache directory's filesystem, in percent, that a fetch
     # must leave free, counting the fetches under way. The kubelet evicts pods
@@ -733,7 +732,9 @@ virtualization:
     # /var and imagefs evicts at 15%). The five points over that cover what
     # else grows while a fetch runs: pod logs, image pulls, and the blocks a
     # tree takes beyond the bytes it streamed. A fetch that would end inside
-    # it is refused as out of capacity.
+    # it is refused as out of capacity, and so is one made while fewer than
+    # this share of the filesystem's inodes are free, so keep it above the
+    # kubelet's `nodefs.inodesFree` too.
     minFreePercent: 20
     preloadInterval: 5m
     # How the service resolves the registries it fetches from. `ClusterFirst`
@@ -798,8 +799,8 @@ createAgentNamespace: true
 # -- OpenShift-specific knobs. No-op on vanilla Kubernetes.
 openshift:
   # true = this cluster is OpenShift. The chart renders no SCC of its own, so
-  # this tells the chart to require the built-in SCCs `virtualization.runner.scc`
-  # and `virtualization.imageCache.scc` name (both mount hostPaths no
+  # this tells the chart to require the built-in SCC `virtualization.runner.scc`
+  # names (the runner and the node image cache both mount hostPaths no
   # restrictive SCC admits) and to run the node image cache as spc_t, so it can
   # label the directory it serves.
   enabled: false
@@ -816,7 +817,7 @@ postgres:
   # build it pulled first until the reference changes. `mise run
   # image:bump-bases` re-pins it, and the nightly "Base image pins are behind"
   # issue says when it is due.
-  image: registry.access.redhat.com/hi/postgresql:18@sha256:82aa15b3d6a770eac08bdb9ce9fd786527ddef4b3340b7758339136d95a7766e
+  image: registry.access.redhat.com/hi/postgresql:18@sha256:eff6ee6e64ad05da5f826cc555d3bbc7bb55dc4b7c3f3610eb043dbd433a1306
 
   # -- Four Postgres login roles: one per service, the controller's, plus a
   # dedicated SUPERUSER for DBA work. The app roles are NOSUPERUSER and own only
@@ -840,8 +841,8 @@ postgres:
   # The role/database layout is applied by the idempotent SQL in
   # `postgres.yaml` (ConfigMap key `01-roles.sql`), run both on first PGDATA
   # init and by the post-install/post-upgrade migration Job
-  # (`postgres-migrate-roles.yaml`); the latter converges an existing
-  # single-superuser cluster with no manual SQL.
+  # (`postgres-migrate-roles.yaml`); the latter converges roles and grants on
+  # an existing cluster with no manual SQL.
   apiserverUser: platform_apiserver
   apiserverPassword: null
   keycloakUser: platform_keycloak
@@ -946,7 +947,7 @@ redis:
   annotations: {}
   podAnnotations: {}
   # Tag and digest, like postgres.image.
-  image: registry.access.redhat.com/hi/valkey:9.0@sha256:8ec03397aef24a08ed708b9f116f96d5a32a98d960f9d757a45ac76b820fac4c
+  image: registry.access.redhat.com/hi/valkey:9.0@sha256:483846daebf2dfee3440246d2809b367c80cd3304e9281b2c8dc50fc0bd90da6
   port: 6379
   storage: 1Gi
   storageClass: ""
@@ -1009,6 +1010,9 @@ monitoring:
     # The users' runner memory limits against the memory the nodes that can
     # run a runner hold.
     overcommit: 1.5
+    # Share of its memory limit a release container's resident memory may hold
+    # for 15 minutes. Needs the cAdvisor and kube-state-metrics series.
+    memory: 0.8
 
 # -- Agent-telemetry backend (ClickStack). Off by default. Requires the ClickHouse and MongoDB
 # operator charts installed out-of-band first (the cluster:install task). See docs/architecture/observability.md.
@@ -1026,7 +1030,7 @@ clickstack:
     podAnnotations: {}
     # Mirror of otel/opentelemetry-collector-contrib. Registered in
     # .mise/tasks/image/mirror, which CI runs on every main push.
-    image: quay.io/dam-agents/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
+    image: quay.io/dam-agents/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
     # Retention for the otel_* tables, matching the ClickStack bundled collector's
     # default. Only applied when the exporter creates the tables — changing it later
     # requires ALTER TABLE ... MODIFY TTL by hand.
@@ -1041,14 +1045,18 @@ clickstack:
     # which upstream defines as limit_percentage minus spike_limit_percentage
     # of this limit — 55% with the values in templates/clickstack/collector-config.yaml.
     # At 512Mi that put refusal at 281Mi with the collector idling at 387Mi,
-    # which is how it accumulated 99 SIGKILLs. At 1Gi the soft limit is 563Mi.
+    # which is how it accumulated 99 SIGKILLs. Ingest grows ~0.5 MiB per owner
+    # (p90) plus bursts from large pushes: at 3Gi the soft limit is 1.65Gi.
+    # GOMEMLIMIT is set to half the limit, so Go collects before uncollected
+    # heap counts against the soft limit. Go keeps GOMAXPROCS at 2 or more, so a
+    # CPU limit under 2 throttles it.
     resources:
       requests:
         cpu: 100m
-        memory: 448Mi
-      limits:
-        cpu: "1"
         memory: 1Gi
+      limits:
+        cpu: "2"
+        memory: 3Gi
 
   # --- forwarded to the clickstack subchart ---
   # Third-party images pinned to the quay.io/dam-agents mirror. Their upstreams
@@ -1095,18 +1103,32 @@ clickstack:
     # Without an explicit image the operator injects its built-in default
     # (docker.io/clickhouse/clickhouse-keeper:latest) — pin to the mirror and
     # match the server tag. Merges over the subchart's keeper.spec defaults.
+    # Exception to the 7-day floor: 26.8.52.10 (2026-12-01 15:50 UTC) clears
+    # CVE-2026-4738, CVE-2026-88822, CVE-2026-88823, CVE-2026-95691,
+    # CVE-2026-95692 and CVE-2026-107496 of 26.8.37.168. Drop this note on
+    # 2026-12-09.
     keeper:
       spec:
         containerTemplate:
           image:
             repository: quay.io/dam-agents/clickhouse-keeper
-            tag: "26.8.37.168-alpine@sha256:21d7d5fb6e3e6b8307f5b6af6331884faf2d867b2a66251f9eb2bea03beddc68"
+            tag: "26.8.52.10-alpine@sha256:65277cb775d9ab4b6d0f087b9e4df82719bfbc0b70f7f09da2ea19d4c6e9fb5d"
+          # The operator's 512Mi / 512Mi left Keeper at 71–86% of its limit,
+          # growing slowly with owners and uptime. The operator fills in its
+          # CPU defaults only when this block is empty, so they are repeated.
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
     cluster:
       spec:
         containerTemplate:
           image:
             repository: quay.io/dam-agents/clickhouse-server
-            tag: "26.8.37.168-alpine@sha256:1ce2d087a317a6e17369d2e358d496c04ba34cdf9f60593a85031218e98b60ff"
+            tag: "26.8.52.10-alpine@sha256:15a5921f4b26a2ff49cc63a9cfca2f655d9f54b611b8865de85872bfa3bdbf32"
         dataVolumeClaimSpec:
           resources:
             requests:
@@ -1141,10 +1163,7 @@ keycloak:
     tag: "" # @ci-pin keycloak-image-tag
     pullPolicy: IfNotPresent
   # Named by the tool release and the Keycloak line it supports, not by the
-  # mutable latest-26.8.1 it duplicates byte for byte. Exception to the 7-day
-  # floor: 6.6.0 (2026-11-24 14:43 UTC) clears 58 high and critical findings
-  # of the 6.5.1 build (CVE-2026-109518, CVE-2026-111497, CVE-2026-111943,
-  # among others). Drop this note on 2026-12-02.
+  # mutable latest-26.8.1 it duplicates byte for byte.
   configCliImage: quay.io/adorsys/keycloak-config-cli:6.6.0-26.8.1
   port: 8080
 
@@ -1561,20 +1580,6 @@ apiServer:
     # must remain stable. Provide your own (≥32 chars) for cross-cluster
     # consistency or compliance audit trails.
     hmacKey: ""
-  # -- Agent case-study editions (submitted by the agent-case-study skill).
-  caseStudies:
-    # -- Days an edition is kept past the end of the week it covers before
-    # the retention sweep deletes it. Editions are weekly, so one agent
-    # produces roughly 52 rows a year.
-    # Pending final retention rules from the data-collection legal review
-    # (#3262).
-    retentionDays: 365
-    # -- Days a withdrawn (tombstoned) edition is kept before the same sweep
-    # purges it for good. Shorter than retentionDays: withdrawal is an explicit
-    # owner action, and the grace window exists only to make it recoverable.
-    # Retention stays the outer bound — a withdrawal near the retention
-    # horizon is purged by age rather than kept the full grace.
-    tombstoneGraceDays: 30
   # -- API keys for headless / CI use.
   apiKeys:
     # -- HMAC pepper for at-rest API-key token digests. Leave empty to have
@@ -1582,22 +1587,6 @@ apiServer:
     # every existing API key, so it must remain stable. Provide your own
     # (≥32 chars) for cross-cluster consistency.
     hmacKey: ""
-  # -- Knowledge base sharing: caps for the published read-only snapshots.
-  # Consumers read them over the in-cluster harness route
-  # (/api/agents/:id/kb); the same serving app is also reachable on the share
-  # host as a by-link endpoint. Needs object storage to be configured.
-  kbShares:
-    # -- Largest single text file a publish includes (bytes).
-    perFileMaxBytes: 2097152
-    # -- Total text content cap per published snapshot (bytes).
-    totalMaxBytes: 209715200
-    # -- Most files a publish includes before it fails loudly.
-    maxFiles: 5000
-    # -- Hard deadline for one consumer grep call; the worker thread running
-    # the consumer-supplied regex is terminated when it lapses (ms).
-    grepDeadlineMs: 2000
-    # -- Most shared-knowledge-base connections one account may hold.
-    maxConnectionsPerOwner: 20
   # -- The offer of a cost review in an owner's Approvals: an agent at least
   # 7 days old, with scheduled or channel spend on 3 of the last 7 days,
   # qualifies when it spent at least one of these amounts of Metered Spend
@@ -1636,6 +1625,13 @@ apiServer:
     agentMaxOpen: 20
     # -- Most one-time schedules an agent may create in a sliding hour.
     agentMaxPerHour: 30
+
+  # -- Sub-agents: agents an agent makes to hand work to, one level deep.
+  subAgents:
+    # -- Most sub-agents one agent may hold at once, its Apps
+    # counted among them. One more is refused until one is deleted. The
+    # agent's owner is bound by it too.
+    maxPerAgent: 10
 
   # -- Prices of the model calls that the gateway meters, and the default
   # Spend Ceiling.
@@ -1695,6 +1691,37 @@ apiServer:
   # environments without NetworkPolicy support (e.g. some bare clusters).
   networkPolicy:
     enabled: true
+
+  # Hosts inside the organization. A Restricted Agent reaches these without
+  # asking, and no other host unless a Connection of its own gives it. An entry
+  # is a host name or a `*.parent` wildcard; a bare `*` is refused, since it
+  # would make every host inside. Unlike trustedHosts the list is not copied
+  # to an agent: the api-server reads it at start, so a change reaches every
+  # Restricted Agent with the next rollout. Empty by default: a Restricted
+  # Agent then reaches only its Connections.
+  insideHosts: []
+
+  # Connections a Restricted Agent may hold, besides the platform's own
+  # Connection, an in-house model provider and a custom MCP server. Each entry
+  # names a connection template (`dam connection templates`) and the hosts such
+  # a Connection opens for a Restricted Agent, as host names or `*.parent`
+  # wildcards; a bare `*` is refused. A Connection of that template is granted
+  # only when one of its hosts is listed, and its other hosts are handled as
+  # the network of a Restricted Agent handles any host. Read at start, like
+  # insideHosts. Empty by default: a Restricted Agent then holds no other
+  # Connection. Example:
+  #   - template: github-enterprise
+  #     hosts: [github.example.com, api.github.example.com]
+  restrictedConnections: []
+
+  # The CA certificate the api-server signs a Restricted Agent's gateway
+  # certificates with, issued by the gateway CA (controller.envoyMitm).
+  # cert-manager renews it with a new key; the api-server reads the renewed
+  # files without a restart. A gateway leaf lives two days, so renewBefore
+  # must stay above that.
+  gatewayIntermediate:
+    duration: 2160h # 90d
+    renewBefore: 720h # 30d
 
   # -- Hosts seeded into the `trusted` egress preset.
   # Each entry becomes an active `(agent, host, *, *, allow, source=preset:trusted)`
@@ -1977,17 +2004,19 @@ apiServer:
     # -- Path-style addressing, needed by SeaweedFS and most self-hosted
     # stores. Set false for AWS S3.
     forcePathStyle: true
-  # Every session stream, agent status poll and driver request funnels through
+  # Every session stream, agent status poll and agent request funnels through
   # this one pod, so it is sized as a control plane and not as a chat backend.
   # Half a core let the event loop miss its health probe under load, and the
-  # kubelet restart took every in-flight request with it.
+  # kubelet restart took every in-flight request with it. Memory grows ~0.2 MiB
+  # per owner on every replica, more replicas do not lower it, and 1Gi was
+  # OOM-killed at ~1,160 owners.
   resources:
     requests:
       cpu: "500m"
-      memory: 512Mi
+      memory: 768Mi
     limits:
       cpu: "2"
-      memory: 1Gi
+      memory: 2Gi
   # -- The OPA sidecar that decides the tool access of every MCP tool call the
   # egress gate checks. It runs in the api-server's pod and listens on the
   # pod's loopback only; the api-server pushes the tool rules to it as data,
@@ -2310,7 +2339,7 @@ controller:
       imagePullSecrets: [] # must exist in agentNamespace
 
       # Lifecycle. A machine starts fast, so every agent takes this unless
-      # its spec carries a hibernationTimeout of its own, as an Environment's
+      # its spec carries a hibernationTimeout of its own, as an App's
       # does (`environments.idleTimeout`); "0s" disables hibernation.
       vmIdleTimeout: "5m"
 
@@ -2348,7 +2377,7 @@ controller:
       # its owner's pool. Set `MEM_REAPER=off` to disable.
       env: []
       # true = every agent asks for nested virtualization, as if its Agent
-      # set spec.backend.vm.nestedVirtualization, Environments included. It is
+      # set spec.backend.vm.nestedVirtualization, Apps included. It is
       # only an ask: a machine
       # nests only when `virtualization.runner.nestedVirtualization` lets the
       # runners nest and the node's KVM allows it. Applied at reconcile, so
@@ -2371,6 +2400,8 @@ controller:
   # Envoy publishes only to Docker Hub; pulled via mirror.gcr.io (Google's
   # pull-through cache, higher anonymous rate limits) — byte-identical to
   # envoyproxy/envoy:distroless-v1.40.2 (same manifest digest).
+  # Needs Envoy 1.37 or later: every gateway refuses its configuration on an
+  # older one.
   envoyImage: mirror.gcr.io/envoyproxy/envoy:distroless-v1.40.2
   # -- For e2e diagnosis: one JSON line per request on each agent gateway's
   # stdout with the method, the host the chain was rendered for, the path
@@ -2397,8 +2428,11 @@ controller:
   # cannot carry the agent into the cluster, the node, or the cloud metadata
   # endpoint. A gateway reaches the public internet minus 10/8, 172.16/12,
   # 192.168/16, 100.64/10, 127/8, 169.254/16, 0/8 (and ::1, fc00::/7,
-  # fe80::/10), plus the platform's own pods it dials (api-server, harness
-  # waypoint, object store, telemetry collector) and the cluster DNS pods.
+  # fe80::/10, plus those IPv4 ranges under the well-known NAT64 prefix
+  # 64:ff9b::/96; an install with a network-specific NAT64 prefix must enforce
+  # private and metadata exclusions at its translator), plus the platform's own
+  # pods it dials (api-server, harness waypoint, object store, telemetry
+  # collector) and the cluster DNS pods.
   gatewayEgress:
     # Private ranges a gateway may also reach — enterprise services agents
     # call through their gateway: an internal Git host, an in-house API, a
@@ -2438,7 +2472,6 @@ controller:
   # Requires cert-manager to be installed in the cluster (platform's cluster:install
   # task does this).
   envoyMitm:
-    enabled: true
     # -- Name of the bootstrap cluster issuer. Cluster-scoped, so consider
     # collisions with other charts. The CA issuer is named by `caIssuerName`,
     # which the controller reads as ENVOY_MITM_CA_ISSUER.
@@ -2461,13 +2494,17 @@ controller:
   # under `clickstack.enabled`), falling back to the controller's inherited
   # OTEL_* env for BYO collectors; sampling always comes from the relayed
   # OTEL_TRACES_SAMPLER. With no OTLP endpoint present, gateways emit nothing.
+  # Its informer caches grow ~0.7 MiB per owner: 0.88 GiB at ~1,000 owners. Go
+  # keeps GOMAXPROCS at 2 or more, so a CPU limit under 2 throttles it. The
+  # memory request stays at the old limit, so an install that set only a
+  # limit never ends up with a request above it.
   resources:
     requests:
       cpu: 100m
-      memory: 128Mi
-    limits:
-      cpu: 500m
       memory: 256Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
 
 # -- Agent templates, keyed by template name. Override values files merge
 # per entry; set an entry to `null` to drop it. Fields named identically to
@@ -2674,7 +2711,6 @@ starterKits:
       gepa: { enabled: true }
       adaevolve: { enabled: true }
       evox: { enabled: false }
-      k-search: { enabled: false }
       spotlights: { enabled: true }
   # External catalogs, read in order after the built-in one. Each names a
   # public repository holding catalog.yaml, with `ref` to pin a branch, tag or
@@ -2689,6 +2725,16 @@ starterKits:
       url: https://github.com/dam-agents/dam-starter-kits
       # ref: v1.4.0          # pin a branch, tag or commit
       # dir: catalogs/public # read catalog.yaml from a subdirectory
+  # Kits the Starter kits page features in its banner, in this order, each
+  # addressed as `<catalog>/<kit>`. An entry naming a catalog this install does
+  # not have is skipped with a warning at boot; a kit its catalog does not list
+  # is skipped in the UI. An entry that is not `<catalog>/<kit>` (e.g. a bare
+  # `llm-wiki`) stops the api-server from starting.
+  # Rendered as STARTER_KITS_FEATURED; empty = no banner.
+  featured:
+    - curated/llm-wiki
+    - curated/workstream-assistant
+    - curated/code-guardian
 
 # -- Platform-wide skill sources (shared catalog visible to all users).
 # Rendered into the api-server pod as SKILL_SOURCES_SEED. The same

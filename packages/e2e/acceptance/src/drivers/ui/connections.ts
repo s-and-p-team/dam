@@ -2,7 +2,7 @@ import { expect, type Page, test } from "@playwright/test";
 
 import { baseUrl } from "../../config.js";
 import type { Person } from "../../people.js";
-import { platformConnection } from "../../platform.js";
+import { keySwitchOf, platformConnection } from "../../platform.js";
 import { customHeader, type World } from "../../world.js";
 import type { ConnectionsDriver } from "../driver.js";
 import { openHome, type Pages, untilShown } from "./pages.js";
@@ -53,6 +53,29 @@ export function uiConnections(world: World, pages: Pages): ConnectionsDriver {
     },
     async expectGrantRefused() {
       test.skip(true, "no UI driver for granting a connection yet");
+    },
+    async lookForConnectionsToAdd(person, agentName) {
+      const page = await pages.of(person);
+      const agent = world.agent(agentName);
+      await openAgentConnections(page, agent.id, agent.name);
+      await openCustomHeaders(page);
+    },
+    async expectNotOffered(person, connectionName) {
+      const dialog = (await pages.of(person)).getByRole("dialog");
+      await expect(
+        dialog.getByTestId("catalog-provider-custom-header"),
+      ).toBeVisible();
+      await expect(
+        dialog.getByTestId(
+          `catalog-connection-${world.connection(connectionName).id}`,
+        ),
+      ).toHaveCount(0);
+    },
+    async tryToAllowWrites() {
+      test.skip(true, "no UI driver for a connection's tool access yet");
+    },
+    async take() {
+      test.skip(true, "no UI driver for taking a connection from an agent yet");
     },
     async make(person, name, host, forAgent) {
       const page = await pages.of(person);
@@ -128,6 +151,72 @@ export function uiConnections(world: World, pages: Pages): ConnectionsDriver {
     },
     async takePlatform() {
       test.skip(true, "no UI driver for taking a connection from an agent yet");
+    },
+    async tryToHoldPlatformAsOwner() {
+      test.skip(
+        true,
+        "the web app offers no way to hold the platform's connection as its owner",
+      );
+    },
+    async switchOffOnKey(person, agentName, side, permission) {
+      const page = await pages.of(person);
+      const agent = world.agent(agentName);
+      const connectionId = await platformConnection(person);
+      const before = (
+        await person.api.connections.getAgentConnections.query({
+          agentId: agent.id,
+        })
+      ).connections.find((c) => c.connectionId === connectionId)?.scope;
+      await openAgentConnections(page, agent.id, agent.name);
+      await page.getByTestId(`grant-scope-${connectionId}`).click();
+      const toggle = page
+        .getByTestId(`platform-key-switch-${keySwitchOf(side, permission).id}`)
+        .getByRole("switch");
+      await expect(toggle).toHaveAttribute("aria-checked", "true");
+      await toggle.click();
+      await page.getByTestId("grant-platform-key-submit").click();
+      await expect(page.getByTestId("grant-platform-key-submit")).toHaveCount(
+        0,
+      );
+      if (before)
+        world.undo.push(() =>
+          person.api.connections.setGrantScope.mutate({
+            agentId: agent.id,
+            connectionId,
+            scope: before,
+          }),
+        );
+      world.note({ step: "key switch off", agentName, side, permission });
+    },
+    async switchOnKey(person, agentName, switchId) {
+      const page = await pages.of(person);
+      const agent = world.agent(agentName);
+      const connectionId = await platformConnection(person);
+      const before = (
+        await person.api.connections.getAgentConnections.query({
+          agentId: agent.id,
+        })
+      ).connections.find((c) => c.connectionId === connectionId)?.scope;
+      await openAgentConnections(page, agent.id, agent.name);
+      await page.getByTestId(`grant-scope-${connectionId}`).click();
+      const toggle = page
+        .getByTestId(`platform-key-switch-${switchId}`)
+        .getByRole("switch");
+      if ((await toggle.getAttribute("aria-checked")) !== "true")
+        await toggle.click();
+      await page.getByTestId("grant-platform-key-submit").click();
+      await expect(page.getByTestId("grant-platform-key-submit")).toHaveCount(
+        0,
+      );
+      if (before)
+        world.undo.push(() =>
+          person.api.connections.setGrantScope.mutate({
+            agentId: agent.id,
+            connectionId,
+            scope: before,
+          }),
+        );
+      world.note({ step: "key switch on", agentName, switchId });
     },
     async expectPlatformHeld(person, agentName, asItself) {
       const page = await pages.of(person);

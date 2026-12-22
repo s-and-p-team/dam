@@ -17,7 +17,7 @@ import {
   createToolAccessGate,
   type ToolAccessPerson,
 } from "../../modules/approvals/services/tool-access-gate.js";
-import type { ModelCallBody } from "../../modules/approvals/services/web-search-gate.js";
+import type { GatewayBody } from "../../modules/approvals/domain/check-body.js";
 import {
   heldToolAccess,
   toolAccessFor,
@@ -144,6 +144,7 @@ function world(
   const sentry = opts.sentry ?? true;
   const held: AnsweredGrant[] = [
     {
+      channels: null,
       connection: CONNECTION,
       toolAccess: opts.access ?? {
         read: "allow",
@@ -183,7 +184,6 @@ function world(
     spend: { checkCall: async () => ({ verdict: "allow" as const }) },
     questions: { ask: async () => {} },
     platformAllowedAuthorities: [],
-    waitingRuleSpeaksFor: () => false,
     toolAccess: createToolAccessGate({
       connections: {
         forAgent: async () => ({
@@ -269,7 +269,7 @@ function world(
   return { approvals, ruleReads, send, approve };
 }
 
-function bodyOf(value: unknown): ModelCallBody {
+function bodyOf(value: unknown): GatewayBody {
   return {
     sent: true,
     partial: false,

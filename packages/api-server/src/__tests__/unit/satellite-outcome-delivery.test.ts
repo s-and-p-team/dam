@@ -31,6 +31,7 @@ function job(patch: Partial<JobRow> = {}): JobRow {
     satellite: "gpu-box",
     sequence: 7,
     agentId: "agent-1",
+    sessionId: null,
     tool: "run",
     args: { cmd: ["./process.sh", "sales.db"] },
     status: "done",
@@ -312,6 +313,7 @@ describe("reporting an outcome reaches the wake", () => {
     await workerOps.report("alice", {
       satellite: "gpu-box",
       sequence: 7,
+      incarnation: "11111111-1111-4111-8111-111111111111",
       outcome: {
         status: "done",
         isError: false,

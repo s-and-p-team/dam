@@ -1,5 +1,6 @@
 import type { Connection, ToolMode } from "api-server-api";
 import {
+  mcpHostOf,
   mcpServerOf,
   readToolsOf,
   type ToolAccessTemplate,
@@ -32,12 +33,13 @@ export interface ScopedToolRule {
   readonly answer: StoredToolAnswer | null;
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: every grant of the install, the granted Connections and every tool rule, as one consistent read of the database saw them. Grants are in the order the read gave them. */
+/* UNIT_BOUNDARY_DESCRIPTION: every grant of the install, the granted Connections and every tool rule, as one consistent read of the database saw them. Grants are in the order the read gave them, each saying whether its owner limited it to some Slack channels. */
 export interface ToolAccessSnapshot {
   readonly connections: readonly Connection[];
   readonly grants: readonly {
     readonly agentId: string;
     readonly connectionId: string;
+    readonly channelLimited: boolean;
   }[];
   readonly rules: readonly ScopedToolRule[];
 }
@@ -62,6 +64,7 @@ export interface ToolAccessDataRule {
 
 export interface ToolAccessDataConnection {
   readonly host: string;
+  readonly restricted_only: boolean;
   readonly default_mode: ToolMode | null;
   readonly read_tools: readonly string[];
   readonly rules: readonly ToolAccessDataRule[];
@@ -69,6 +72,7 @@ export interface ToolAccessDataConnection {
 
 export interface ToolAccessDataGrant {
   readonly connection: string;
+  readonly channel_limited: boolean;
   readonly rules: readonly ToolAccessDataRule[];
 }
 
@@ -98,7 +102,7 @@ function dataRuleOf(rule: ScopedToolRule): ToolAccessDataRule {
   };
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the policy's data from one read of the database. The tool rules go as they are stored, each with its id, where it came from and its remembered answer, so the policy evaluates them as data and the gate can name the rules an answer is remembered for. What the database does not hold comes with each Connection: its MCP host, its Template's default tool mode, and its read tools (the Template's own read list where it declares one, else the stored tools the server marks as reading). Only a Connection whose requests the gateway reads can limit a tool call, so the others and their rules are left out; every grant goes in, so the policy can tell a Connection the Agent holds from one it does not. */
+/* UNIT_BOUNDARY_DESCRIPTION: the policy's data from one read of the database. The tool rules go as they are stored, each with its id, where it came from and its remembered answer, so the policy evaluates them as data and the gate can name the rules an answer is remembered for. What the database does not hold comes with each Connection: its MCP host, its Template's default tool mode, and its read tools (the Template's own read list where it declares one, else the stored tools the server marks as reading). Only a Connection whose requests the gateway reads can limit a tool call, so the others and their rules are left out: that is an MCP Connection with a Secret, and, marked `restricted_only`, one without, whose requests only a Restricted Agent's gateway reads; every grant goes in, so the policy can tell a Connection the Agent holds from one it does not. */
 export function toolAccessDataOf(
   snapshot: ToolAccessSnapshot,
   templateOf: (templateId: string) => ToolAccessTemplate | null | undefined,
@@ -117,11 +121,12 @@ export function toolAccessDataOf(
   }
   const connections: Record<string, ToolAccessDataConnection> = {};
   for (const connection of snapshot.connections) {
-    const server = mcpServerOf(connection);
-    if (!server) continue;
+    const host = mcpServerOf(connection)?.host ?? mcpHostOf(connection);
+    if (host === undefined) continue;
     const template = templateOf(connection.templateId);
     connections[connection.id] = {
-      host: server.host,
+      host,
+      restricted_only: !mcpServerOf(connection),
       default_mode: template?.defaultToolMode ?? null,
       read_tools: readToolsOf(connection, template),
       rules: modeRules.get(connection.id) ?? [],
@@ -131,6 +136,7 @@ export function toolAccessDataOf(
   for (const grant of snapshot.grants)
     (grants[grant.agentId] ??= []).push({
       connection: grant.connectionId,
+      channel_limited: grant.channelLimited,
       rules: Object.hasOwn(connections, grant.connectionId)
         ? (grantRules.get(`${grant.agentId}\n${grant.connectionId}`) ?? [])
         : [],

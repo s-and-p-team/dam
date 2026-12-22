@@ -3,10 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import { configureLogger } from "../../core/logger.js";
 import * as securityLogModule from "../../core/security-log.js";
-import type { PendingApprovalRow } from "../../modules/approvals/domain/types.js";
-import type { ApprovalsRepository } from "../../modules/approvals/infrastructure/approvals-repository.js";
-import { createApprovalsService } from "../../modules/approvals/services/approvals-service.js";
 import { createEgressProposals } from "../../modules/approvals/services/egress-proposals.js";
+import {
+  allowMethods,
+  makeFakeApprovalsRepo,
+  makeTestApprovalsService,
+} from "../helpers/approvals-fakes.js";
 
 /**
  * TEST_OVERVIEW: an Agent proposes an egress rule to its owner ahead of need. The proposal waits as an approval; the same rule proposed again joins it, only the owner's verdict writes a rule, and the Agent reads back the verdict.
@@ -14,33 +16,14 @@ import { createEgressProposals } from "../../modules/approvals/services/egress-p
 
 configureLogger({ level: "error", write: () => {} });
 
-function world(opts: { allowed?: boolean } = {}) {
-  const rows: PendingApprovalRow[] = [];
+function world(opts: { allowed?: boolean; restricted?: boolean } = {}) {
+  const repo = allowMethods(makeFakeApprovalsRepo().repo, [
+    "insertPending",
+    "getPending",
+    "listPendingForInstance",
+    "resolvePending",
+  ]);
   const written: { host: string; method: string; pathPattern: string }[] = [];
-  const repo = {
-    insertPending: async (row) => {
-      if (rows.some((r) => r.id === row.id)) return false;
-      rows.push({
-        ...row,
-        createdAt: new Date(),
-        resolvedAt: null,
-        verdict: null,
-        decidedBy: null,
-        status: "pending",
-        deliveredAt: null,
-      });
-      return true;
-    },
-    getPending: async (id) => rows.find((r) => r.id === id) ?? null,
-    listPendingForInstance: async (agentId) =>
-      rows.filter((r) => r.agentId === agentId && r.status === "pending"),
-    resolvePending: async (id, verdict, decidedBy) => {
-      const row = rows.find((r) => r.id === id && r.status === "pending");
-      if (!row) return false;
-      Object.assign(row, { status: "resolved", verdict, decidedBy });
-      return true;
-    },
-  } as Partial<ApprovalsRepository> as ApprovalsRepository;
   const proposals = createEgressProposals({
     repo,
     ruleMatcher: {
@@ -54,10 +37,10 @@ function world(opts: { allowed?: boolean } = {}) {
     },
     agentId: "agent-1",
     ownerSub: "owner-1",
+    ...(opts.restricted ? { isRestricted: async () => true } : {}),
   });
-  const approvals = createApprovalsService({
+  const approvals = makeTestApprovalsService({
     repo,
-    webSearchRuleWriter: { write: async () => {} },
     egressRuleWriter: {
       insert: async (input) => {
         written.push(input);
@@ -67,12 +50,6 @@ function world(opts: { allowed?: boolean } = {}) {
         };
       },
     },
-    wrapperFrameSender: { send: async () => {} },
-    isAgentOwnedBy: async () => true,
-    ownerSub: "owner-1",
-    actor: "owner-1",
-    actorEmail: null,
-    agentBinding: "*",
   });
   return { proposals, approvals, written };
 }
@@ -136,6 +113,21 @@ describe("egress proposals", () => {
     expect(await world({ allowed: true }).proposals.propose(issues)).toEqual({
       status: "already-allowed",
     });
+  });
+
+  // TEST_SCENARIO: nobody can allow a rule for a Restricted Agent, so its proposal is refused with that reason, and asking again is refused again: nothing was filed to join. A host a Connection already gives it still answers "already allowed".
+  it("refuses a Restricted Agent's proposal and tells it why", async () => {
+    const w = world({ restricted: true });
+    await expect(w.proposals.propose(issues)).rejects.toThrow(
+      "this agent is restricted, so nobody can allow a network rule for it",
+    );
+    await expect(w.proposals.propose(issues)).rejects.toThrow("restricted");
+
+    expect(
+      await world({ restricted: true, allowed: true }).proposals.propose(
+        issues,
+      ),
+    ).toEqual({ status: "already-allowed" });
   });
 
   // TEST_SCENARIO: the owner reads the agent's path and reason in a terminal too, so a control character that could rewrite what the owner sees is refused.

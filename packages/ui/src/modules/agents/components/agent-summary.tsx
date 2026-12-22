@@ -1,4 +1,4 @@
-import { Gift } from "@carbon/icons-react";
+import { Gift, Locked } from "@carbon/icons-react";
 import { isStartRefusal } from "api-server-api";
 import type { ReactNode } from "react";
 
@@ -20,6 +20,7 @@ import {
   ContributionFailuresBadge,
 } from "./contribution-failures-badge.js";
 import { GatewayFailureBadge } from "./gateway-failure-badge.js";
+import { RestrictedAgentBadge } from "./restricted-agent-badge.js";
 import { UnsupportedContributionsBadge } from "./unsupported-contributions-badge.js";
 import { UsagePairs } from "./usage-pairs.js";
 
@@ -35,10 +36,9 @@ interface Props {
   nameTags?: ReactNode;
   chips?: ReactNode;
   inButton?: boolean;
-  children?: ReactNode;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: an agent as every list shows it — its avatar, its name with its kind and problems, a second line of its status, starter kit and usage, and its channels — so an agent reads the same on Home and in a picker. `title` replaces the plain name, `nameTags` adds tags that act on the agent, and `chips` adds chips after the channels. A card that is one button (`inButton`) holds phrasing content alone and nothing focusable, so its boxes are spans and its usage is plain text.
+// UNIT_BOUNDARY_DESCRIPTION: an agent as every list shows it — its avatar, its name with its kind, its Restricted mark and its problems, a second line of its status, starter kit and usage, and its channels — so an agent reads the same on Home and in a picker. `title` replaces the plain name, `nameTags` adds tags that act on the agent, and `chips` adds chips after the channels. A card that is one button (`inButton`) holds phrasing content alone and nothing focusable, so its boxes are spans and its usage is plain text.
 export function AgentSummary({
   agent,
   display,
@@ -48,7 +48,6 @@ export function AgentSummary({
   nameTags,
   chips,
   inButton = false,
-  children,
 }: Props) {
   const kindBadge = agentKindBadge(agent);
   const kitBadge = starterKitBadge(agent);
@@ -76,6 +75,19 @@ export function AgentSummary({
               {kindBadge.label}
             </Badge>
           )}
+          {agent.restricted &&
+            (inButton ? (
+              <Badge
+                variant="muted"
+                className="shrink-0 gap-1"
+                data-testid="restricted-agent-badge"
+              >
+                <Locked size={12} aria-hidden />
+                Restricted
+              </Badge>
+            ) : (
+              <RestrictedAgentBadge />
+            ))}
           {nameTags}
           <ContributionFailuresBadge failures={agentFailures(agent)} />
           <GatewayFailureBadge agent={agent} />
@@ -119,7 +131,6 @@ export function AgentSummary({
         <AgentChannelChips agent={agent} className="mt-2">
           {chips}
         </AgentChannelChips>
-        {children}
       </Box>
     </>
   );

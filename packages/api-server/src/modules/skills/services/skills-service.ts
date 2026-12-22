@@ -25,6 +25,7 @@ import type {
 } from "api-server-api";
 import {
   canonicalSourceLocation,
+  normalizeGitUrl,
   parseGithubRepo,
   planSourceFetch,
 } from "agent-runtime-api";
@@ -63,6 +64,7 @@ import {
 import type { RuntimeMutator } from "../../runtime-delivery/index.js";
 import type { UnitOfWork } from "../../../core/unit-of-work.js";
 import {
+  PublicArchiveLinkError,
   PublicArchiveNotFoundError,
   PublicArchiveTooLargeError,
   SkillSourcePathError,
@@ -217,6 +219,11 @@ function sortSources(list: SkillSource[]): SkillSource[] {
 function canonicalPath(path: string | null | undefined): string | undefined {
   const dir = path?.split("/").filter(Boolean).join("/");
   return dir || undefined;
+}
+
+function withCanonicalSource<T extends { source: string }>(entry: T): T {
+  const gitUrl = normalizeGitUrl(entry.source)?.gitUrl;
+  return gitUrl === undefined ? entry : { ...entry, source: gitUrl };
 }
 
 function sourceIdentity(s: { gitUrl: string; path?: string }): string {
@@ -437,6 +444,8 @@ async function runScanForSource(
       );
       return { skills, scannedAt, viaPod: false, visibility: "public" };
     } catch (err) {
+      if (err instanceof PublicArchiveLinkError)
+        throw scanFailureError("source_has_links");
       if (err instanceof PublicArchiveTooLargeError)
         throw scanFailureError("source_too_large");
       if (!(err instanceof PublicArchiveNotFoundError)) throw err;
@@ -513,7 +522,9 @@ export function createSkillsService(deps: SkillsServiceDeps): SkillsService {
     input: SkillApplyBatchInput,
     knownSources?: SkillSource[],
   ): Promise<SkillRef[]> => {
-    const { agentId, install, uninstall } = input;
+    const { agentId } = input;
+    const install = input.install.map(withCanonicalSource);
+    const uninstall = input.uninstall.map(withCanonicalSource);
 
     if (install.length === 0 && uninstall.length === 0) {
       if (!(await deps.agentsRepo.get(agentId, deps.owner))) {
@@ -891,7 +902,8 @@ export function createSkillsService(deps: SkillsServiceDeps): SkillsService {
       }
     },
 
-    async install(input: SkillInstallInput) {
+    async install(requested: SkillInstallInput) {
+      const input = withCanonicalSource(requested);
       await ensureAgentReachable(deps.agentsRepo, input.agentId, deps.owner);
 
       const path = installPath(
@@ -946,7 +958,8 @@ export function createSkillsService(deps: SkillsServiceDeps): SkillsService {
       ];
     },
 
-    async uninstall(input: SkillUninstallInput) {
+    async uninstall(requested: SkillUninstallInput) {
+      const input = withCanonicalSource(requested);
       await ensureAgentReachable(deps.agentsRepo, input.agentId, deps.owner);
 
       await deps.unitOfWork(async (tx) => {
@@ -1234,14 +1247,6 @@ export function createSkillsService(deps: SkillsServiceDeps): SkillsService {
           message: "skill source not found",
         });
       deps.invalidateScan(source.gitUrl, source.path);
-    },
-
-    async listLocal(agentId: string): Promise<LocalSkill[]> {
-      const infra = await deps.agentsRepo.get(agentId, deps.owner);
-      if (!infra) return [];
-      if (computeAgentState(infra) !== "running") return [];
-      const tracked = await deps.agentSkillsRepo.listSkills(agentId);
-      return standaloneFor(deps, agentId, tracked);
     },
 
     async getState(agentId: string): Promise<SkillsState> {

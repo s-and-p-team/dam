@@ -6,7 +6,7 @@ import {
   type ToolAccessDecisions,
   type ToolAccessQuery,
 } from "../../modules/approvals/services/tool-access-gate.js";
-import type { ModelCallBody } from "../../modules/approvals/services/web-search-gate.js";
+import type { GatewayBody } from "../../modules/approvals/domain/check-body.js";
 import {
   heldToolAccess,
   toolAccessFor,
@@ -38,6 +38,7 @@ const templateOf = (templateId: string) =>
   templateId === "notes" ? template : undefined;
 
 const grant: GrantedConnection = {
+  channels: null,
   connection: {
     id: "conn-a",
     ownerId: "alice-sub",
@@ -66,7 +67,7 @@ const grant: GrantedConnection = {
 const alice = { sub: "alice-sub", username: "alice", roles: ["developer"] };
 const bob = { sub: "bob-sub", username: "bob", roles: ["tester"] };
 
-function bodyOf(tool: string): ModelCallBody {
+function bodyOf(tool: string): GatewayBody {
   return {
     sent: true,
     partial: false,

@@ -1,9 +1,9 @@
 # Runtime delivery and the runtime channel
 
-Last verified: 2026-12-02
+Last verified: 2026-12-11
 
 **Runtime delivery** is how an Agent's desired configuration reaches its running machine, and how one-shot directives run there exactly once.
-Agents, connections, harness configuration, invocations, knowledge bases, schedules and skills all produce what it delivers, and none of them owns the path.
+Agents, connections, harness configuration, knowledge bases, schedules and skills all produce what it delivers, and none of them owns the path.
 The **runtime channel** is the set of calls between the api-server and agent-runtime that carries it.
 What each kind of Contribution is belongs to [connections](connections.md); everything from the outbox onward is here.
 
@@ -18,6 +18,7 @@ A delivery carries three things:
 - **Events**, ordered one-shot directives the agent runs once.
   Their kinds include a Schedule's trigger, seeding a repository into the workspace, running a setup command, the agent's Session defaults and writes to the harness's own config file.
   They also open the agent's first Session at create, deliver a sub-agent's or satellite's outcome, carry a message between Sessions, and write the Startup Items a kit declares.
+  Another tells the agent that a Connection's credential changed.
 - **A version**, one counter per agent, bumped on every Contribution edit and every new event.
   It is the one cursor the agent acknowledges.
 
@@ -71,7 +72,7 @@ Each producer sets when its events expire, so a stale backlog never replays, and
 An event settles when its handler accepts it, not when the work finishes.
 `applyState` runs one at a time per agent, so a slow handler would stop every other delivery for that agent.
 A handler whose work can outlive the call settles at once and reports the outcome later over the event report.
-A Schedule's Precheck, a sub-agent's trigger and a script sub-agent's run work this way.
+A Schedule's Precheck works this way.
 That work is lost if the machine stops before it ends, because the event has already settled.
 
 A handler that fails leaves its event unsettled, and it is delivered again until it succeeds or expires.
@@ -86,15 +87,21 @@ A workspace event that fails holds back the agent's later events, so a first Ses
 The runtime reports the reason, and the chat shows it with the attempt it is on.
 Retries are bounded: once they run out, the event is recorded as failed, the agent leaves *preparing workspace*, and the chat offers a retry.
 
+### Re-listing a Connection's models
+
+The owner replaces a model provider's key, and the gateway injects it once it has synced the Secret, seconds later.
+An agent that already failed to list that provider would wait minutes for its next try, so the api-server sends each agent granted the Connection a `connection-credential-changed` event.
+It names the Connection, carries no part of the credential, and expires after ten minutes.
+The runtime starts a model catalog refresh and settles the event at once, so the delivery never waits for a gateway round trip.
+
 ### Reports from the agent
 
 The **event report** carries an event's outcome back: **ok**, **declined**, or **failed** with a reason.
 The api-server finds the event by its id and the calling agent, which is the ownership check, and routes it to the subsystem that produced it.
 A report is idempotent and not durable: one that fails to send is logged, and the outcome is never recorded.
 
-Three other reports ride the same channel and belong to their own pages:
+Two other reports ride the same channel and belong to their own pages:
 
-- which Session produced an artifact ([artifact-library](artifact-library.md));
 - the kinds of Sessions an agent holds ([metrics](metrics.md));
 - permission requests nobody can answer ([home-feed](home-feed.md)).
 
@@ -120,7 +127,6 @@ The api-server drops the kinds an agent does not advertise when it builds the pa
 The Agent then shows its owner what its runtime refused, and the update that fixes it when one exists.
 A `hello` that advertises other kinds raises the version, so an image update delivers the parts the old image refused.
 A dropped workspace event is recorded as failed at once, so the agent never waits for it.
-A capability can also gate a whole flow, such as publishing a knowledge base, which then fails visibly with a hint to update the agent.
 
 ## Guarantees
 
@@ -135,7 +141,6 @@ A capability can also gate a whole flow, such as publishing a knowledge base, wh
 
 - [connections](connections.md): what each Contribution kind is and where it comes from.
 - [schedules](schedules.md): trigger events and the Precheck.
-- [invocations](invocations.md): sub-agent triggers and script runs.
 - [harness-config](harness-config.md): the harness config event and the settings panel.
 - [skills](skills.md): skill installs as Contributions.
 - [agent-lifecycle](agent-lifecycle.md): when an agent is `Ready`.

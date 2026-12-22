@@ -1,6 +1,6 @@
 # Agent lifecycle
 
-Last verified: 2026-12-04
+Last verified: 2026-12-10
 
 An **Agent** is the durable, owned, runnable resource.
 The api-server owns its definition and the controller writes what it observes, both in the Agent Store ([persistence](persistence.md)).
@@ -30,7 +30,7 @@ It is the plain create with the kit's grants, followed by the kit's Schedules an
 A plain create boots on the harness of the owner's default for new agents, else on the install's default harness.
 It grants one provider Connection of the caller's that this harness runs on, not every fitting one, and says which one it chose.
 A create may instead name the provider, the harness and the model, checked against the granted Connections before anything is written.
-Only a Template create gets a default provider: a bare image and a [sub-agent](invocations.md) hold only what they name.
+Only a Template create gets a default provider: a bare image holds only what it names, a [sub-agent](sub-agents.md) only what its parent holds.
 Connecting a provider grants it to each of the owner's Agents that holds none, when it is the first of the owner's providers that Agent's harness runs on.
 
 The definition carries the image, the harness, limits, the disk, secret references and grants, but no desired state.
@@ -62,7 +62,6 @@ The controller's `Ready` condition is the one answer to "can I call this Agent?"
 That step bumps the Agent's activity in the Agent Store (steps 1 and 2).
 The controller sees the change and starts any Agent with recent activity, its gateway first because it starts slower (steps 3 to 6).
 The gateway keeps starting while the machine waits for the node's memory.
-Gateway pods prefer the node with the fewest gateways, so a node that cannot start pods holds up fewer wakes.
 Waits on one Agent share one wake, and every successful call bumps the activity again, so any caller keeps the Agent warm.
 When the owner's runner was [scaled to zero](vm-runner-scale-to-zero.md), the wake starts its pod first, which adds a few seconds.
 
@@ -90,30 +89,29 @@ The idle checker hibernates an Agent only when two independent checks agree it i
 2. **agent-runtime's idle flag.** The checker asks the machine, which answers for its own work with one yes or no.
    A probe that gets no answer never permits hibernation on its own while the runner reports the machine running.
 
-The checker also leaves alone a machine a [runner roll](vm-runner-upgrades.md) waits on, and an [Invocation](invocations.md) target still parked for room.
+The checker also leaves alone a machine a [runner roll](vm-runner-upgrades.md) waits on.
 Until the checker decides, a machine past its idle timeout keeps running and keeps publishing its own readiness.
 
 ### What counts as activity
 
-Four signals keep an Agent awake, each catching what the others miss:
+Three signals keep an Agent awake:
 
 - **agent-runtime's idle flag** reads busy while a turn, an [Autonomous Turn](sessions.md) or queued prompts run, and while a request waits for the user.
-  Kept background work, a script sub-agent, an open [Environment Link](environments.md) and a live terminal count too.
+  Kept background work and an open [App Link](apps.md) count too.
   It tracks work, not watchers.
-- **Active session** counts open chat, terminal, SSH and browser connections at the api-server, so a chat merely open keeps the Agent awake.
-- **Last activity** is bumped by relay traffic, an explicit wake and a Schedule fire, and the idle timeout measures from it.
+- **Active session** counts open chat and browser connections at the api-server, so a chat merely open keeps the Agent awake.
+- **Last activity** is bumped by relay traffic, a wake and a Schedule fire, and the idle timeout measures from it.
   A fire whose Precheck declines puts the previous value back, so a frequent check cannot hold an Agent awake.
-- **The Invocation Pin** holds an Agent that drives a running Invocation, or whose own run as a target waits to start.
 
 Work that nothing reports is the blind spot.
-A job detached with a plain `nohup` survives the user leaving, but no signal sees it, and hibernation kills it mid-job.
+A job detached with a plain `nohup` survives the user leaving, but no signal sees it, so hibernation kills it.
 Work that must outlive a Session is [kept](agent-processes.md#keeping-work), and holds the Agent awake while it runs.
 A running Agent held awake only by kept work shows *Background work* instead of *Idle*.
 
 ### The idle timeout
 
 Every regular Agent sleeps on the install's idle timeout and has no window of its own.
-Only an [Environment](environments.md) and an Invocation target carry an override, and `0` disables hibernation.
+Only an [App](apps.md) carries an override, and `0` disables hibernation.
 The clock starts when the Agent turned `Ready`, so a slow first boot is not cut short.
 
 ### Sleep and reclaim
@@ -128,7 +126,7 @@ A reclaimed Agent stays down until a newer activity arrives.
 
 ## Delete
 
-The api-server deletes the Agent's definition and its rows; the Agent Sweep skips a pinned or waking Agent, but not a stopped one.
+The api-server deletes the Agent's definition and its rows.
 The controller removes the owned parts and asks the runner to delete the machine and its disk, retrying until it can.
 Sessions are files on that disk and go with it.
 The api-server never touches the machine's disk.

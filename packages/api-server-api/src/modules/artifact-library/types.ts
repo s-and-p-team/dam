@@ -1,6 +1,20 @@
 import type { z } from "zod";
 import type { SessionChoiceSlots } from "../harness-config/types.js";
 import type {
+  ArtifactPageState,
+  PageDataListResult,
+  PageDataPiece,
+  PageDataReadResult,
+  PageDataWrite,
+} from "./page-data.js";
+import type { Principal } from "../access/principals.js";
+import type {
+  ArtifactListConversationsInput,
+  ArtifactListConversationsResult,
+  ArtifactOpenConversationInput,
+  ArtifactOpenConversationResult,
+} from "./conversation.js";
+import type {
   artifactCallAgentApiInputSchema,
   artifactPromptChoiceInputSchema,
   artifactCallAgentApiResultSchema,
@@ -96,6 +110,7 @@ export interface ArtifactCreateInput {
   expiresInHours?: number | null;
   sourcePath?: string;
   agentId?: string;
+  sessionId?: string;
 }
 
 export interface ArtifactUpdateInput {
@@ -108,6 +123,7 @@ export interface ArtifactUpdateInput {
   contentType?: string;
   sourcePath?: string;
   expectedVersion?: number;
+  sessionId?: string;
 }
 
 export interface ArtifactSharingInput {
@@ -122,24 +138,48 @@ export interface FolderUpdateInput {
   name?: string;
 }
 
+/* UNIT_BOUNDARY_DESCRIPTION: a short-lived link to PUT one file's bytes to, and the reference a create, an update or a page data write takes in their place. The bytes are named with `contentType`, so the library previews them. */
 export interface ArtifactUploadTicket {
   url: string;
   uploadRef: string;
+  contentType: string;
   expiresSeconds: number;
   maxBytes: number;
 }
 
+/* UNIT_BOUNDARY_DESCRIPTION: a short-lived link that an Agent's sandbox GETs one version's bytes from. */
+export interface ArtifactDownloadTicket {
+  url: string;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number;
+  version: number;
+  expiresSeconds: number;
+}
+
+/**
+ * UNIT_BOUNDARY_DESCRIPTION: the document the app shows for an artifact, and
+ * whether it was rendered as a Sealed Page. What is on screen decides what the
+ * page may do, so the app reads sealing from here, never from a flag it reads
+ * later.
+ */
+export interface ArtifactPreview {
+  html: string;
+  sealed: boolean;
+}
+
 export interface ArtifactLibraryService {
-  listTouches(input: {
-    agentId: string;
-    sessionIds: readonly string[];
-    limit?: number;
-  }): Promise<ArtifactTouch[]>;
   list(filter?: ArtifactListFilter): Promise<LibraryArtifact[]>;
   get(id: string): Promise<LibraryArtifact | null>;
   getContent(id: string, version?: number): Promise<ArtifactContent | null>;
-  getPreviewHtml(id: string, version?: number): Promise<string | null>;
+  getPreview(id: string, version?: number): Promise<ArtifactPreview | null>;
   listVersions(id: string): Promise<ArtifactVersionInfo[]>;
+  listPageData(id: string, prefix?: string): Promise<PageDataPiece[]>;
+  readPiece(id: string, name: string): Promise<PageDataReadResult>;
+  listPieceNames(id: string, prefix?: string): Promise<PageDataListResult>;
+  getSnapshotCheckHtml(id: string): Promise<string | null>;
+  refreshSnapshot(id: string): Promise<void>;
+  pageState(id: string): Promise<ArtifactPageState | null>;
   create(
     input: ArtifactCreateInput,
     attribution?: {
@@ -147,15 +187,23 @@ export interface ArtifactLibraryService {
       agentId?: string;
       internal?: boolean;
     },
+    data?: PageDataWrite,
   ): Promise<LibraryArtifact>;
   update(
     id: string,
     input: ArtifactUpdateInput,
     attribution?: ArtifactWriteAttribution,
+    data?: PageDataWrite,
   ): Promise<LibraryArtifact>;
+  writePageData(id: string, input: PageDataWrite): Promise<PageDataPiece[]>;
   setSharing(id: string, input: ArtifactSharingInput): Promise<LibraryArtifact>;
   delete(id: string): Promise<void>;
   createUploadUrl(fileName: string): Promise<ArtifactUploadTicket>;
+  createAgentDownloadUrl(
+    id: string,
+    version?: number,
+    actor?: Principal,
+  ): Promise<ArtifactDownloadTicket>;
 
   listFolders(): Promise<ArtifactFolder[]>;
   createFolder(name: string): Promise<ArtifactFolder>;
@@ -170,6 +218,14 @@ export interface ArtifactLibraryService {
     input: ArtifactSendPromptInput,
     caller: { agentIds: readonly string[] | "*" },
   ): Promise<ArtifactSendPromptResult>;
+  openConversation(
+    input: ArtifactOpenConversationInput,
+    caller: { agentIds: readonly string[] | "*"; actor: Principal },
+  ): Promise<ArtifactOpenConversationResult>;
+  listConversations(
+    input: ArtifactListConversationsInput,
+    caller: { agentIds: readonly string[] | "*"; actor: Principal },
+  ): Promise<ArtifactListConversationsResult>;
   promptChoice(
     id: string,
     caller: { agentIds: readonly string[] | "*" },
@@ -188,23 +244,6 @@ export interface ArtifactPromptChoiceRow {
   id: string;
   title: string;
   choice: SessionChoiceSlots;
-}
-
-export interface ArtifactTouch {
-  artifactId: string;
-  version: number;
-  sessionId: string;
-  touchedAt: string;
-  fileName: string;
-}
-
-export interface ArtifactTouchService {
-  recordTouch(input: {
-    agentId: string;
-    sessionId: string;
-    artifactId: string;
-    version: number;
-  }): Promise<boolean>;
 }
 
 export type ArtifactCallAgentApiInput = z.infer<

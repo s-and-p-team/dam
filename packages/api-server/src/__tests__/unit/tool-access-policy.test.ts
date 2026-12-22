@@ -184,6 +184,7 @@ function singleConnectionCases(): Case[] {
             {
               connection: connectionOf(id, templateId, mode),
               toolAccess: access,
+              channels: null,
               answers,
             },
           ];
@@ -208,11 +209,13 @@ function twoConnectionCases(): Case[] {
         {
           connection: connectionOf(a, "notes", "needs-approval"),
           toolAccess: first,
+          channels: null,
           answers: everyAnswers(first)[n % 4] ?? [],
         },
         {
           connection: connectionOf(b, "custom", undefined),
           toolAccess: second,
+          channels: null,
         },
         {
           connection: connectionOf(
@@ -222,6 +225,7 @@ function twoConnectionCases(): Case[] {
             "other.example.com",
           ),
           toolAccess: null,
+          channels: null,
         },
       ];
       for (const tool of TOOLS)
@@ -293,6 +297,7 @@ function operationCases(
             },
           },
           toolAccess: access,
+          channels: null,
           answers: everyAnswers(access)[n % 4] ?? [],
         },
       ];

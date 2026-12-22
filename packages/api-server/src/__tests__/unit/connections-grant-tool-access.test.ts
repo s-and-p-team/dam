@@ -1,4 +1,4 @@
-// TEST_OVERVIEW: the tool access of one grant: one Agent on one MCP Connection. Only the Connection's owner sets it, only for an Agent that holds the Connection, and only on a Connection whose requests the gateway reads. A change for one Agent leaves every other Agent's access as it was. A tool that does several things through its arguments takes a rule per operation it does, and a rule of an operation nothing reads from a call is refused. An override equal to the rule of its tool's group is dropped, and so is a rule of an operation equal to its tool's; the number of overrides and operation rules and the length of a tool name are capped. A rule that limits tool calls writes the Connection's Secret again first, so an older Secret asks the gateway for request bodies. A new grant starts safe: read only on a Template whose default mode is read only, as the Slack Account, and reads allowed with every other tool asking elsewhere. Each grant's access comes with the Agent's Connections: the stored access, else the access of the Connection's mode, and none for a Connection the gateway does not read. A grant that is new when it is written starts safe, also when another request revoked it after the first read. A new grant never starts looser than its Connection's tool mode: each group takes the stricter rule of the safe start and the mode. A grant mirrored to a child Agent copies what the parent's grant stores, nothing included, and a later change of the parent's access reaches the grants of its mirroring children. A child that takes its connections from a parent, mirrored or a subset, copies the parent's grant at create too, and a Connection the parent does not hold takes the starting access; only a mirroring child follows a later change of the parent's access.
+// TEST_OVERVIEW: the tool access of one grant: one Agent on one MCP Connection. Only the Connection's owner sets it, only for an Agent that holds the Connection, and only on a Connection whose requests the gateway reads. A change for one Agent leaves every other Agent's access as it was. A tool that does several things through its arguments takes a rule per operation it does, and a rule of an operation nothing reads from a call is refused. An override equal to the rule of its tool's group is dropped, and so is a rule of an operation equal to its tool's; the number of overrides and operation rules and the length of a tool name are capped. A rule that limits tool calls writes the Connection's Secret again first, so an older Secret asks the gateway for request bodies. A new grant starts safe: read only on a Template whose default mode is read only, as the Slack Account, and reads allowed with every other tool asking elsewhere. Each grant's access comes with the Agent's Connections: the stored access, else the access of the Connection's mode, and none for a Connection the gateway does not read. A grant that is new when it is written starts safe, also when another request revoked it after the first read. A new grant never starts looser than its Connection's tool mode: each group takes the stricter rule of the safe start and the mode. A new grant of a sub-agent copies what its parent's grant of that Connection stores, nothing included, and a Connection the parent does not hold takes the starting access; a later change of the parent's access does not reach the sub-agent.
 import { describe, expect, it } from "vitest";
 import type { Connection, GrantToolAccess } from "api-server-api";
 import { buildCatalog } from "../../modules/connections/domain/catalog.js";
@@ -47,17 +47,20 @@ function harness(
     store?: ConnectionsStore;
     lock?: XactLock;
     children?: Record<string, string[]>;
-    subsetChildren?: Record<string, string[]>;
-    fanOutApply?: (agentId: string) => Promise<void>;
+    grantSetFails?: (connectionId: string) => boolean;
+    fanOutApply?: (
+      agentId: string,
+      ownedSourceIds: ReadonlySet<string>,
+    ) => Promise<void>;
     fanOutPublish?: (agentId: string) => Promise<void>;
     fanOutProject?: (agentId: string, connectionIds: string[]) => Promise<void>;
+    restricted?: readonly string[];
   } = {},
 ) {
   const parentOf = async (agentId: string) =>
-    [
-      ...Object.entries(opts.children ?? {}),
-      ...Object.entries(opts.subsetChildren ?? {}),
-    ].find(([, kids]) => kids.includes(agentId))?.[0] ?? null;
+    Object.entries(opts.children ?? {}).find(([, kids]) =>
+      kids.includes(agentId),
+    )?.[0] ?? null;
   return serviceHarness({
     parentOf,
     templates,
@@ -66,13 +69,15 @@ function harness(
     ...(opts.ownerId ? { ownerId: opts.ownerId } : {}),
     ...(opts.store ? { store: opts.store } : {}),
     ...(opts.lock ? { lock: opts.lock } : {}),
+    ...(opts.grantSetFails ? { grantSetFails: opts.grantSetFails } : {}),
     ...(opts.fanOutApply ? { fanOutApply: opts.fanOutApply } : {}),
     ...(opts.fanOutPublish ? { fanOutPublish: opts.fanOutPublish } : {}),
     ...(opts.fanOutProject ? { fanOutProject: opts.fanOutProject } : {}),
-    ...(opts.children
+    ...(opts.restricted
       ? {
-          mirroredChildren: async (agentId: string) =>
-            opts.children?.[agentId] ?? [],
+          isRestrictedAgent: async (id: string) =>
+            opts.restricted!.includes(id),
+          insideHosts: ["mcp.example.com"],
         }
       : {}),
   });
@@ -90,6 +95,31 @@ async function connectNotes(h: Harness): Promise<Connection> {
     value: "notes-key",
   });
   return h.rows.get(id)!;
+}
+
+function credentialedMcp(id: string): Connection {
+  return {
+    id,
+    ownerId: "owner",
+    templateId: "custom-mcp-none",
+    name: id,
+    inputs: {},
+    auth: {
+      kind: "header",
+      valueRef: { storeId: "test", path: `secret-of-${id}`, field: "value" },
+      headerName: "Authorization",
+      valueFormat: "Bearer {value}",
+    },
+    contributions: [
+      {
+        kind: "egress-inject",
+        host: "made.example.com",
+        headerName: "Authorization",
+        valueFormat: "Bearer {value}",
+      },
+      { kind: "mcp-entry", name: id, url: "https://made.example.com/mcp" },
+    ],
+  } as unknown as Connection;
 }
 
 async function connectSlack(h: Harness): Promise<Connection> {
@@ -156,6 +186,25 @@ describe("setting the tool access of one grant", () => {
     });
     expect(await accessOf(h, "agent-1", notes.id)).toEqual(ALLOW_ALL);
     expect(await accessOf(h, "agent-2", notes.id)).toEqual(ASK_WRITES);
+  });
+
+  // TEST_SCENARIO: a Restricted Agent and an ordinary Agent hold the same Connection, and the owner sets its tool mode to allow all. The Restricted Agent's grant answers with the access the gate enforces, where every write asks, the ordinary Agent's with the mode's; and nobody sets the Restricted Agent's writes to allow.
+  it("answers a Restricted Agent's grant as enforced, and refuses a write allow", async () => {
+    const h = harness({ restricted: ["vault"] });
+    const notes = await connectNotes(h);
+    await h.svc.setAgentConnections("vault", [notes.id]);
+    await h.svc.setAgentConnections("agent-1", [notes.id]);
+
+    await h.svc.setToolMode({ id: notes.id, mode: "allow-all" });
+    expect(await accessOf(h, "vault", notes.id)).toEqual(ASK_WRITES);
+    expect(await accessOf(h, "agent-1", notes.id)).toEqual(ALLOW_ALL);
+    await expect(
+      h.svc.setGrantToolAccess({
+        agentId: "vault",
+        connectionId: notes.id,
+        access: ALLOW_ALL,
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 
   // TEST_SCENARIO: someone who is not the Connection's owner sets the access, also an Editor of the Agent, whose own service does not find the owner's Connection. The call is refused and the grant keeps its access.
@@ -418,6 +467,91 @@ describe("revoking a grant", () => {
   });
 });
 
+// TEST_SCENARIO: the second Connection of a set fails to be written. The rows of one set are written together, so neither lands, and the grants the Agent already held stay as they were.
+it("grants nothing when one grant of the set fails", async () => {
+  let failing: string | null = null;
+  const h = harness({ grantSetFails: (id) => id === failing });
+  const notes = await connectNotes(h);
+  const slack = await connectSlack(h);
+  await h.svc.setAgentConnections("agent-2", [notes.id]);
+  await h.svc.setGrantToolAccess({
+    agentId: "agent-2",
+    connectionId: notes.id,
+    access: ALLOW_ALL,
+  });
+  failing = slack.id;
+  await expect(
+    h.svc.setAgentConnections("agent-1", [notes.id, slack.id]),
+  ).rejects.toThrow(/grant failed/);
+  expect(h.grants.has(`${notes.id}|agent-1`)).toBe(false);
+  expect(h.grants.has(`${slack.id}|agent-1`)).toBe(false);
+  expect(h.grantAccess.get(`${notes.id}|agent-2`)).toEqual(ALLOW_ALL);
+});
+
+// TEST_SCENARIO: a Connection the owner makes while the set is written is granted to the Agent and taken away again by the same write. The owner's Connections the egress sync reads come from inside the lock, so the sync removes that Connection's derived allow rule rather than skipping it as a Connection the owner no longer has.
+it("tells the egress sync about a Connection made while the set was written", async () => {
+  const store = newConnectionsStore();
+  let appear: { row: Connection; grant: string } | null = null;
+  const lock: XactLock = async (key, fn) => {
+    if (appear && key === "agent:connections:agent-1") {
+      store.rows.set(appear.row.id, appear.row);
+      store.grants.add(appear.grant);
+      appear = null;
+    }
+    return fn();
+  };
+  let ownedSourceIds: ReadonlySet<string> = new Set();
+  const h = harness({
+    store,
+    lock,
+    fanOutApply: async (agentId, owned) => {
+      if (agentId === "agent-1") ownedSourceIds = owned;
+    },
+  });
+  const notes = await connectNotes(h);
+  await h.svc.setAgentConnections("agent-1", [notes.id]);
+  const made = await h.svc.createFromTemplate({
+    templateId: "custom-mcp-none",
+    authKind: "none",
+    name: "my-made",
+    url: "https://made.example.com/mcp",
+    headerName: "X-Api-Key",
+    value: "made-key",
+  });
+  appear = {
+    row: store.rows.get(made)!,
+    grant: `${made}|agent-1`,
+  };
+  store.rows.delete(made);
+  ownedSourceIds = new Set();
+
+  await h.svc.setAgentConnections("agent-1", [notes.id]);
+  expect(ownedSourceIds.has(made)).toBe(true);
+  expect(h.grants.has(`${made}|agent-1`)).toBe(false);
+});
+
+// TEST_SCENARIO: the owner makes a Connection and the set keeps it while the write runs, so the Connection is in the set but was not in the owner's Connections the set read before its lock. The set must grant it rather than refuse it as one the owner does not have.
+it("grants a Connection made while the set was written", async () => {
+  const store = newConnectionsStore();
+  let appear: { row: Connection; grant: string } | null = null;
+  const lock: XactLock = async (key, fn) => {
+    if (appear && key === "agent:connections:agent-1") {
+      store.rows.set(appear.row.id, appear.row);
+      appear = null;
+    }
+    return fn();
+  };
+  const h = harness({ store, lock });
+  const notes = await connectNotes(h);
+  const made = "conn-made";
+  appear = { row: credentialedMcp(made), grant: `${made}|agent-1` };
+
+  await h.svc.setAgentConnections("agent-1", [notes.id, made]);
+  expect(h.grants.has(`${notes.id}|agent-1`)).toBe(true);
+  expect(h.grants.has(`${made}|agent-1`)).toBe(true);
+  expect(h.grantAccess.get(`${made}|agent-1`)).toEqual(ASK_WRITES);
+});
+
 describe("the tool access a new grant starts with", () => {
   // TEST_SCENARIO: a new grant starts safe. A Slack Account posts as the owner, so it starts read only; any other MCP Connection starts with reads allowed and writes asking. A Connection the gateway does not read stores nothing.
   it("starts safe", async () => {
@@ -542,62 +676,7 @@ describe("a new grant and its Connection's mode", () => {
   });
 });
 
-describe("the grants of a child that mirrors its parent", () => {
-  // TEST_SCENARIO: a sub-agent often cannot ask a person, so a grant mirrored to it copies the parent's grant instead of the starting access: the access the owner opened for the parent, the parent's starting access on a Connection it gets later, and nothing where the parent stores nothing, so both follow the Connection's mode.
-  it("copies what the parent's grant stores", async () => {
-    const h = harness({ children: { "agent-1": ["child-1"] } });
-    const notes = await connectNotes(h);
-    const slack = await connectSlack(h);
-    const other = await h.svc.createFromTemplate({
-      templateId: "custom-mcp-none",
-      authKind: "none",
-      name: "my-other",
-      url: "https://other.example.com/mcp",
-      headerName: "X-Api-Key",
-      value: "other-key",
-    });
-    await h.svc.setAgentConnections("agent-1", [notes.id, other]);
-    await h.svc.setGrantToolAccess({
-      agentId: "agent-1",
-      connectionId: notes.id,
-      access: ALLOW_ALL,
-    });
-    await h.svc.setToolMode({ id: other, mode: "allow-all" });
-    h.grantAccess.delete(`${notes.id}|child-1`);
-    h.grantAccess.delete(`${other}|child-1`);
-    h.grants.delete(`${notes.id}|child-1`);
-    h.grants.delete(`${other}|child-1`);
-
-    await h.svc.updateAgentConnections("agent-1", {
-      grant: [slack.id],
-      revoke: [],
-    });
-    expect(h.grantAccess.get(`${notes.id}|child-1`)).toEqual(ALLOW_ALL);
-    expect(h.grantAccess.get(`${slack.id}|child-1`)).toEqual(READ_ONLY);
-    expect(h.grantAccess.has(`${other}|child-1`)).toBe(true);
-    expect(h.grantAccess.get(`${other}|child-1`)).toBeNull();
-  });
-
-  // TEST_SCENARIO: the owner tightens the parent's access after its children hold the Connection. The change reaches every child that mirrors the parent, and through it the child's own mirroring child, so none of them stays looser than the parent. An Agent that only holds the Connection on its own is not touched.
-  it("passes a later change of the parent's access to its children", async () => {
-    const h = harness({
-      children: { "agent-1": ["child-1"], "child-1": ["grandchild-1"] },
-    });
-    const notes = await connectNotes(h);
-    await h.svc.setAgentConnections("agent-1", [notes.id]);
-    await h.svc.setAgentConnections("agent-2", [notes.id]);
-    expect(h.grantAccess.get(`${notes.id}|grandchild-1`)).toEqual(ASK_WRITES);
-
-    await h.svc.setGrantToolAccess({
-      agentId: "agent-1",
-      connectionId: notes.id,
-      access: READ_ONLY,
-    });
-    expect(h.grantAccess.get(`${notes.id}|child-1`)).toEqual(READ_ONLY);
-    expect(h.grantAccess.get(`${notes.id}|grandchild-1`)).toEqual(READ_ONLY);
-    expect(h.grantAccess.get(`${notes.id}|agent-2`)).toEqual(ASK_WRITES);
-  });
-
+describe("the grants of a sub-agent", () => {
   async function parentWithThreeGrants(h: Harness) {
     const notes = await connectNotes(h);
     const slack = await connectSlack(h);
@@ -627,8 +706,8 @@ describe("the grants of a child that mirrors its parent", () => {
     return { notes: notes.id, slack: slack.id, other, unheld };
   }
 
-  // TEST_SCENARIO: a sub-agent launched with all its parent's connections gets its grants at create. Each copies the parent's grant: the access the owner opened for the parent, looser than the safe start, the parent's read only on Slack, and nothing where the parent stores nothing. A Connection the parent does not hold takes the starting access.
-  it("copies the parent's access at create for a mirroring child", async () => {
+  // TEST_SCENARIO: a sub-agent gets its grants at create. Each copies the parent's grant: the access the owner opened for the parent, looser than the safe start, the parent's read only on Slack, and nothing where the parent stores nothing. A Connection the parent does not hold takes the starting access.
+  it("copies the parent's access at create", async () => {
     const children: Record<string, string[]> = {};
     const h = harness({ children });
     const ids = await parentWithThreeGrants(h);
@@ -646,12 +725,12 @@ describe("the grants of a child that mirrors its parent", () => {
     expect(h.grantAccess.get(`${ids.unheld}|child-1`)).toEqual(ASK_WRITES);
   });
 
-  // TEST_SCENARIO: a sub-agent launched with a subset of its parent's connections copies the parent's grants at create the same way. Its grant set is not kept in step with the parent's, and neither is its access: a later change of the parent's access does not reach it.
-  it("copies the parent's access at create for a subset child, once", async () => {
-    const subsetChildren: Record<string, string[]> = {};
-    const h = harness({ subsetChildren });
+  // TEST_SCENARIO: a sub-agent given some of its parent's connections copies the parent's grants at create the same way. Its grant set is not kept in step with the parent's, and neither is its access: a later change of the parent's access does not reach it.
+  it("copies the parent's access at create once", async () => {
+    const children: Record<string, string[]> = {};
+    const h = harness({ children });
     const ids = await parentWithThreeGrants(h);
-    subsetChildren["agent-1"] = ["child-1"];
+    children["agent-1"] = ["child-1"];
     await h.svc.setAgentConnections("child-1", [ids.notes, ids.other]);
     expect(h.grantAccess.get(`${ids.notes}|child-1`)).toEqual(ALLOW_ALL);
     expect(h.grantAccess.get(`${ids.other}|child-1`)).toBeNull();

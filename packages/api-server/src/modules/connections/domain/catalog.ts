@@ -15,7 +15,6 @@ import {
   IBM_LITELLM_HOST,
   CURVE_BENDER_HOST,
   BOB_HOST,
-  SHARED_KB_TEMPLATE_ID,
   S3_COMPATIBLE_TEMPLATE_ID,
   DAM_TEMPLATE_ID,
 } from "api-server-api";
@@ -360,19 +359,19 @@ const BOB: HeaderConnectionTemplate = {
       inputName: "instanceId",
       envName: "BOB_INSTANCE_ID",
       label: "Instance ID",
-      hint: "IBM tenant scoping: the Bob instance the agent's chat and terminal sessions run on.",
+      hint: "IBM tenant scoping: the Bob instance the agent's sessions run on.",
     },
     {
       inputName: "teamId",
       envName: "BOB_TEAM_ID",
       label: "Team ID",
-      hint: "Team ID for general-type API keys: the team the agent's chat and terminal sessions run on.",
+      hint: "Team ID for general-type API keys: the team the agent's sessions run on.",
     },
     {
       inputName: "maxCost",
       envName: "BOB_MAX_COINS",
       label: "Max cost",
-      hint: "Per-task cost cap for chat and terminal sessions, written to session.maxCost; Bob stops the task when exceeded.",
+      hint: "Per-task cost cap for sessions, written to session.maxCost; Bob stops the task when exceeded.",
       pattern: "^(?:[1-9]\\d*(?:\\.\\d+)?|0?\\.\\d*[1-9]\\d*)$",
       patternHint: "a positive amount, e.g. 0.50 or 5",
     },
@@ -380,7 +379,7 @@ const BOB: HeaderConnectionTemplate = {
       inputName: "chatMode",
       envName: "BOB_CHAT_MODE",
       label: "Mode",
-      hint: `Starting mode of terminal, channel and scheduled sessions unless the agent's Config panel sets one; a web chat carries the mode its session picker computes. One of: ${BOB_CHAT_MODES.join(", ")}.`,
+      hint: `Starting mode of channel and scheduled sessions unless the agent's Config panel sets one; a web chat carries the mode its session picker computes. One of: ${BOB_CHAT_MODES.join(", ")}.`,
       enumValues: BOB_CHAT_MODES,
     },
   ],
@@ -437,8 +436,7 @@ const MODAL: HeaderConnectionTemplate = {
   name: "Modal",
   category: "app",
   isCustom: false,
-  description:
-    "Modal cloud GPUs for kernel-evaluation workloads (e.g. K-Search).",
+  description: "Modal cloud GPUs for kernel-evaluation workloads.",
   iconSlug: "modal",
   authKind: "header",
   host: MODAL_HOST,
@@ -642,6 +640,12 @@ const SLACK_READ_TOOLS = [
   "slack_get_reactions",
 ];
 
+/* UNIT_BOUNDARY_DESCRIPTION: the tools a Slack channel limit covers, each mapped to the argument that names the channel it reads. Those tool names and arguments are unverified until a real `tools/list` capture, so this constant is the only place they live. */
+const SLACK_CHANNEL_READS = {
+  slack_read_channel: "channel_id",
+  slack_read_thread: "channel_id",
+};
+
 function slack(creds?: OAuthClientCredentials): OAuthConnectionTemplate {
   return {
     id: "slack",
@@ -650,7 +654,10 @@ function slack(creds?: OAuthClientCredentials): OAuthConnectionTemplate {
     isCustom: false,
     description:
       "Search and read Slack as you, backed by Slack's MCP server. Read only unless you let it post as you.",
-    toolAccess: { readTools: SLACK_READ_TOOLS },
+    toolAccess: {
+      readTools: SLACK_READ_TOOLS,
+      channelReads: SLACK_CHANNEL_READS,
+    },
     defaultToolMode: "read-only",
     iconSlug: "slack",
     authKind: "oauth",
@@ -1029,23 +1036,6 @@ const CUSTOM_MCP_NONE: NoneConnectionTemplate = {
   contributions: [],
 };
 
-function sharedKnowledgeBase(shareBaseUrl?: string): HeaderConnectionTemplate {
-  const url = shareBaseUrl ? new URL(shareBaseUrl) : null;
-  const host = url ? `${url.hostname}${url.port ? `:${url.port}` : ""}` : "";
-  return {
-    id: SHARED_KB_TEMPLATE_ID,
-    name: "Shared knowledge base",
-    category: "mcp",
-    isCustom: false,
-    description:
-      "Read-only access to a knowledge base someone shared with you, via its share link.",
-    iconSlug: "mcp",
-    authKind: "header",
-    host,
-    contributions: [],
-  };
-}
-
 function dam(
   baseUrl: string,
   brandName: string,
@@ -1087,7 +1077,6 @@ function assertContributionsParse(
 export function buildCatalog(
   creds: OperatorCredentials = {},
   opts: {
-    shareBaseUrl?: string;
     curveBenderDeployment?: boolean;
     damBaseUrl?: string;
     brandName?: string;
@@ -1102,7 +1091,6 @@ export function buildCatalog(
   return assertContributionsParse([
     ...(damTemplate ? [damTemplate] : []),
     ...(opts.curveBenderDeployment ? [CURVE_BENDER_DEPLOYMENT] : []),
-    sharedKnowledgeBase(opts.shareBaseUrl),
     ANTHROPIC,
     ANTHROPIC_OAUTH,
     OPENAI,

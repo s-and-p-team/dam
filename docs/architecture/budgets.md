@@ -1,6 +1,6 @@
 # Per-user resource budgets
 
-Last verified: 2026-12-02
+Last verified: 2026-12-10
 
 A **Budget** is a per-user pool of memory, CPU and storage that the user's agents share: the limits of their [VM runner](vm-runner.md).
 The cluster has a fixed compute pool, and without a pool per user the first users to start agents could starve everyone else.
@@ -46,7 +46,7 @@ The controller reads it from the Agent Store ([persistence](persistence.md)), so
 ### Enforcement at start
 
 Enforcement lives in the controller and the owner's runner, at the start of a machine.
-Every wake path ends in the controller's one admission: the UI, terminal relays, channels, the scheduler and a bare activity stamp.
+Every wake path ends in the controller's one admission: the UI, relays, channels, the scheduler and a bare activity stamp.
 No api-server path can bypass it.
 Kubernetes offers no per-user primitive for this, since all agents share one namespace.
 
@@ -60,7 +60,6 @@ The condition carries the controller's own sentence: how much of the owner's mem
 
 A parked Agent starts by itself once room frees, whatever woke it.
 A retry tick re-checks parked agents, so a controller restart or a runner roll that brings many agents back needs nobody to press Start again.
-An over-budget Invocation queues until room frees ([invocations](invocations.md)).
 If a parked Agent's activity window lapses, it becomes an ordinary sleeping Agent.
 
 Some waits read as a start in progress rather than a refusal.
@@ -70,6 +69,7 @@ The Agent then names what it waits for, and a wake waits rather than fails.
 A machine already running is never re-checked.
 A pool that falls is met by admission and reclaim, never by eviction.
 Creates are refused only for storage; a create the memory pool cannot start lands parked.
+A cache or port refusal parks and hibernates nothing; the runner's sentence is published.
 
 ### Reclaiming room
 
@@ -80,7 +80,7 @@ The same rules bound the passes that free memory on their own, when an owner's m
 
 Four rules bound a reclaim:
 
-- **Unattended only.** An Agent with a session pin, an active Invocation, or a driver waiting on its result is never a candidate.
+- **Unattended only.** An Agent with a session pin is never a candidate.
   Neither is an Agent set never to hibernate.
   Candidates are probed like any hibernation, and only one that reports itself idle is taken.
 - **An idle floor.** Nothing is reclaimed that was used moments ago, with a shorter floor when a blocked start asks.

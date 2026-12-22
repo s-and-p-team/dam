@@ -1,7 +1,7 @@
 import type { HeldKey, Outcome } from "./keys.js";
 import type { Persona } from "./people.js";
 
-export interface ConnectionRecord {
+interface ConnectionRecord {
   owner: Persona;
   name: string;
   id: string;
@@ -11,7 +11,7 @@ export interface ConnectionRecord {
 }
 
 /** UNIT_BOUNDARY_DESCRIPTION: the variable a custom-header connection of the examples sets: one per connection name, so two connections never write one variable. */
-export function envNameOf(name: string): string {
+function envNameOf(name: string): string {
   return `ACCEPTANCE_${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
 }
 
@@ -38,14 +38,21 @@ export function customHeader(
   };
 }
 
-export interface SessionRecord {
+interface SessionRecord {
   owner: Persona;
   agent: string;
   title: string;
   id: string;
 }
 
-export interface AgentRecord {
+interface ArtifactRecord {
+  owner: Persona;
+  title: string;
+  id: string;
+  shareUrl?: string;
+}
+
+interface AgentRecord {
   owner: Persona;
   name: string;
   id: string;
@@ -59,8 +66,9 @@ export class World {
   readonly agents = new Map<string, AgentRecord>();
   readonly connections = new Map<string, ConnectionRecord>();
   readonly sessions = new Map<string, SessionRecord>();
+  readonly artifacts = new Map<string, ArtifactRecord>();
   readonly made: {
-    kind: "agent" | "connection" | "session";
+    kind: "agent" | "connection" | "session" | "artifact";
     owner: Persona;
     id: string;
     agentId?: string;
@@ -79,6 +87,8 @@ export class World {
       results: Promise<{ status: number; body: string }>[];
     }
   >();
+  /** UNIT_BOUNDARY_DESCRIPTION: what a request an agent made on a person's word got back, by agent, when the step that made it waited for the answer. */
+  readonly fetched = new Map<string, { status: number; body: string }>();
   /** UNIT_BOUNDARY_DESCRIPTION: what puts a warm agent back as the example found it, run newest first when the example ends. */
   readonly undo: (() => Promise<unknown>)[] = [];
   readonly evidence: Record<string, unknown>[] = [];
@@ -119,6 +129,13 @@ export class World {
       agentId: this.agent(agent).id,
     });
     this.note({ step: "session opened", ...record });
+  }
+
+  artifact(title: string): ArtifactRecord {
+    const record = this.artifacts.get(title);
+    if (record === undefined)
+      throw new Error(`no Given step made an artifact "${title}"`);
+    return record;
   }
 
   nameOf(name: string): string {

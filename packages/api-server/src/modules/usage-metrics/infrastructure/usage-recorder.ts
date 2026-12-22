@@ -37,10 +37,8 @@ export interface UsageRecorder {
   }): void;
   skillChange(input: { action: SkillChangeAction; origin: SkillOrigin }): void;
   relayAttach(input: { relay: RelayKind; surface: UsageSurface }): void;
-  invocationSpawn(): void;
   entryPointChoice(input: { choice: EntryPointChoice }): void;
   approvalResolution(input: { resolution: ApprovalResolution }): void;
-  kbShare(input: { outcome: UsageOutcome }): void;
   skillSetChange(input: { action: SkillSetChangeAction }): void;
 }
 
@@ -73,10 +71,6 @@ export function createOtelUsageRecorder(meter: Meter): UsageRecorder {
   const relayAttaches = meter.createCounter("platform.relay.attach.total", {
     description: "Attachments to a running agent, by relay",
   });
-  const invocationSpawns = meter.createCounter(
-    "platform.invocation.spawn.total",
-    { description: "Invocation targets spawned by a driving agent" },
-  );
   const entryPointChoices = meter.createCounter(
     "platform.entry_point.choice.total",
     { description: "Ways in chosen from the empty home screen" },
@@ -86,9 +80,6 @@ export function createOtelUsageRecorder(meter: Meter): UsageRecorder {
     "platform.approval.resolution.total",
     { description: "Approval requests closed, by how they were closed" },
   );
-  const kbShares = meter.createCounter("platform.kb_share.publish.total", {
-    description: "Knowledge base share publishes, by outcome",
-  });
   const skillSetChanges = meter.createCounter(
     "platform.skill_set.change.total",
     { description: "Skill sets saved and deleted" },
@@ -138,9 +129,6 @@ export function createOtelUsageRecorder(meter: Meter): UsageRecorder {
         "platform.relay.surface": surface,
       });
     },
-    invocationSpawn() {
-      invocationSpawns.add(1);
-    },
     entryPointChoice({ choice }) {
       entryPointChoices.add(1, { "platform.entry_point.choice": choice });
     },
@@ -148,9 +136,6 @@ export function createOtelUsageRecorder(meter: Meter): UsageRecorder {
       approvalResolutions.add(1, {
         "platform.approval.resolution": resolution,
       });
-    },
-    kbShare({ outcome }) {
-      kbShares.add(1, { "platform.kb_share.outcome": outcome });
     },
     skillSetChange({ action }) {
       skillSetChanges.add(1, { "platform.skill_set.action": action });

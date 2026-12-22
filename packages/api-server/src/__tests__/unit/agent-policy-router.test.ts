@@ -1,61 +1,52 @@
-// TEST_OVERVIEW: who may read and save an Agent's policy through the app's API. Saving needs the Agent's `policy` permission, which only its owner holds: the owner saves a new version, each in the security log, and an Agent Editor, who may view the Agent, reads the policy and its rules but is refused the save before the service runs. Someone the Agent is not shared with finds no Agent.
+// TEST_OVERVIEW: who may read and save an Agent's policy through the app's API. Saving needs `agentPolicy:manage` on the Agent, which only its owner holds: the owner saves a new version, each in the security log, and an Agent Editor, who may view the Agent, reads the policy and its rules but is refused the save before the service runs. Someone the Agent is not shared with finds no Agent.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentPermission, ApiContext } from "api-server-api";
 import { appRouter } from "api-server-api/router";
 import { markTermsProven } from "api-server-api/trpc";
+import type { Authenticated } from "api-server-api";
 import * as securityLogModule from "../../core/security-log.js";
-import { permissionsOf } from "../../modules/agents/domain/agent-permissions.js";
 import { createAgentPolicyForUser } from "../../modules/agent-policy/services/agent-policy-service.js";
 import { memoryAgentPolicyRepository } from "../helpers/agent-policy.js";
+import { callerContext, signedIn } from "../helpers/caller-context.js";
 
-const OWNER: ApiContext["user"] = {
-  sub: "owner-1",
-  preferredUsername: "owner",
-  email: "owner@platform.local",
-  scopes: ["agents:manage"],
-  agentIds: "*",
-};
-const EDITOR: ApiContext["user"] = {
-  sub: "editor-1",
-  preferredUsername: "editor",
-  email: "editor@platform.local",
-  scopes: ["agents:manage"],
-  agentIds: "*",
-};
+const OWNER = signedIn("owner-1", { email: "owner@platform.local" });
+const EDITOR = signedIn("editor-1", { email: "editor@platform.local" });
+const STRANGER = signedIn("stranger-1", { email: "stranger@platform.local" });
 
 function setup() {
   const repo = memoryAgentPolicyRepository();
-  const contextOf = (
-    user: ApiContext["user"],
-    role: "owner" | "editor" | null,
-  ): ApiContext => {
-    const ctx = {
-      user,
-      agents: { isOwned: async () => role !== null },
-      agentPolicy: createAgentPolicyForUser({
-        repo,
-        forConnection: async () => ({
-          version: null,
-          agentWide: [],
-          tools: [],
+  const contextOf = (caller: Authenticated) => {
+    const ctx = callerContext(
+      {
+        agents: { isOwned: async () => true },
+        agentPolicy: createAgentPolicyForUser({
+          repo,
+          forConnection: async () => ({
+            version: null,
+            agentWide: [],
+            tools: [],
+          }),
+        })({
+          sub: caller.principal.id,
+          email:
+            caller.principal.kind === "user"
+              ? caller.principal.verifiedEmail
+              : null,
         }),
-      })({
-        sub: user.sub,
-        email: user.email ?? null,
-      }),
-      actOnAgent: async (_target: unknown, permission: AgentPermission) =>
-        role === "editor" && !permissionsOf("editor").includes(permission)
-          ? { ok: false as const }
-          : { ok: true as const, ctx },
-    } as unknown as ApiContext;
+      },
+      caller,
+      {
+        ownerOf: (agentId) => (agentId === "agent-q" ? "owner-1" : null),
+        editors: { "agent-q": ["editor@platform.local"] },
+      },
+    );
     markTermsProven(ctx);
     return ctx;
   };
   return {
     repo,
-    owner: appRouter.createCaller(contextOf(OWNER, "owner")),
-    editor: appRouter.createCaller(contextOf(EDITOR, "editor")),
-    stranger: appRouter.createCaller(contextOf(EDITOR, null)),
+    owner: appRouter.createCaller(contextOf(OWNER)),
+    editor: appRouter.createCaller(contextOf(EDITOR)),
+    stranger: appRouter.createCaller(contextOf(STRANGER)),
   };
 }
 

@@ -1,8 +1,8 @@
 # Profiles
 
-Last verified: 2026-12-02
+Last verified: 2026-12-10
 
-A **profile** is an owner's named choice of harness, provider template, model, platform sub-agent and settings, usable on all their agents.
+A **profile** is an owner's named choice of harness, provider template, model, subagent and settings, usable on all their agents.
 It names a kind of provider, not one Connection, so it runs on whichever Connection of that template the agent holds.
 Owners save profiles from a chat's model picker, or make them with New profile in Settings › Providers › Profiles.
 Chats, channels and schedules then follow a profile, so one edit reaches all of them.
@@ -31,7 +31,7 @@ An empty subagent slot follows the primary's profile, and with no profile behind
 The api-server resolves a profile reference into the pair the runtime is sent.
 So an edit of the profile reaches every later run that follows it.
 A session that picked its own model keeps its pick ([harness configuration](harness-config.md)).
-An interactive page keeps the same two slots for the sessions its prompts open ([a page's model](artifact-library.md#a-pages-model)).
+An interactive page keeps the same two slots for the sessions its prompts open ([a page's model](interactive-pages.md#a-pages-model)).
 
 ### Chat default, channels and schedules
 
@@ -41,11 +41,12 @@ A profile picked on the Channels or Schedules page is stored as its values, so a
 The channel and scheduled pickers lead with **Use agent default**, which clears their own pair so they follow the chat default.
 Picking a profile grants its provider to the agent.
 
-### The profile's platform sub-agent
+### The profile's subagent
 
-A profile's platform sub-agent runs on the profile's harness, on the agent's Connection of its own provider template.
-A slot with a subagent pick of its own never runs the profile's sub-agent.
-When a profile's sub-agent cannot run, the run goes on, on the profile's primary model without it.
+A profile's subagent sets the model and effort of the harness's own subagents, in every slot that follows the profile.
+A slot with a subagent pick of its own never takes the profile's.
+The harness's subagents take the pick only where its model runs on the session's own provider and the harness offers the setting.
+Otherwise the run goes on without it, and the harness picks.
 
 ### The default for new agents
 

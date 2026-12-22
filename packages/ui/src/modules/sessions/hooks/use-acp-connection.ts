@@ -1,19 +1,5 @@
 import type { ClientConnection } from "@agentclientprotocol/sdk";
-import {
-  platformClippedReplayMetaSchema,
-  type PlatformContinuedFrom,
-  platformContinuedFromSchema,
-  platformQueueMetaSchema,
-  platformReplayTurnMetaSchema,
-  platformRunStartsMetaSchema,
-  platformSendersMetaSchema,
-  platformSupersededMetaSchema,
-  platformUndeliveredMetaSchema,
-  platformVerdictsMetaSchema,
-  SessionMode,
-  type SessionSteering,
-  SessionType,
-} from "api-server-api";
+import { SessionMode, type SessionSteering, SessionType } from "api-server-api";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { queryClient } from "../../../query-client.js";
@@ -26,33 +12,35 @@ import {
 } from "../../acp/acp.js";
 import { unstoredSessionPrompts } from "../../acp/errors.js";
 import {
-  appendInterruptedNotice,
-  appendUndelivered,
-  applyUpdate,
-  dropSuperseded,
   failQueuedOnDisconnect,
-  heldStillUndelivered,
   mergeLocalFailures,
-  settleReplay,
 } from "../../acp/session-projection.js";
 import type { AcpUpdate, FrameMeta, UpdateHandler } from "../../acp/types.js";
-import { RECONNECT_DELAYS } from "../../acp/utils.js";
+import { reconnectDelay } from "../../acp/utils.js";
 import { agentsKeys } from "../../agents/api/queries.js";
 import { isAccessRevokedClose } from "../../agents/lib/access-revoked.js";
-import { readContinuedFrom } from "../../invocations/api/queries.js";
-import { handOverUndelivered } from "../api/acp-session-ops.js";
 import { seedStartedSession } from "../api/queries.js";
 import { settledNextSessionPair } from "../api/session-pair.js";
 import { draftKey } from "../lib/draft-key.js";
 import {
+  confirmingSends,
   type PromptDelivery,
   withDeliveryTracking,
 } from "../lib/prompt-delivery.js";
 import { lastOutputAtOf } from "../lib/quiet-turn.js";
+import { sessionCache } from "../lib/session-cache.js";
+import {
+  loadedConversation,
+  loadedLines,
+  readLoadAnswer,
+} from "../lib/session-load.js";
 import { pairMeta } from "../lib/session-pair-options.js";
+import {
+  sessionLoadRequest,
+  sessionNewRequest,
+} from "../lib/session-requests.js";
 import { lastReportedCommands } from "../lib/skill-commands.js";
 import {
-  clearUndelivered,
   forgetUndelivered,
   readUndelivered,
 } from "../lib/undelivered-store.js";
@@ -150,6 +138,7 @@ export function useAcpConnection(
   const reconnectAttemptRef = useRef(0);
   const isMountedRef = useRef(true);
   const reconnectFnRef = useRef<(() => void) | null>(null);
+  const reconnectNowRef = useRef<(() => Promise<void>) | null>(null);
   const pendingReloadRef = useRef<PendingReload | null>(null);
   const generationRef = useRef(0);
   const agentForksRef = useRef(false);
@@ -212,7 +201,6 @@ export function useAcpConnection(
       ws: WebSocket,
       agentId: string,
       startedSessionId: string,
-      continuedFrom: PlatformContinuedFrom | null,
       capabilities: StartedCapabilities,
     ) => {
       connectionRef.current?.ws.close();
@@ -228,7 +216,6 @@ export function useAcpConnection(
         draftKey(agentId, null),
         draftKey(agentId, startedSessionId),
       );
-      store.setContinuedFrom(continuedFrom);
       store.setHarnessForks(capabilities.forks);
       store.setSessionSteering(capabilities.steering);
       store.setSessionId(startedSessionId);
@@ -240,20 +227,6 @@ export function useAcpConnection(
     async (holders: { count: number }): Promise<StartedSession> => {
       if (!selectedAgent) throw new Error("No agent selected");
       const agentId = selectedAgent;
-      const continuesInvocation =
-        useStore.getState().drafts[draftKey(agentId, null)]
-          ?.continuesInvocation;
-      const read =
-        continuesInvocation === undefined
-          ? null
-          : await readContinuedFrom(agentId, continuesInvocation);
-      if (read?.kind === "unavailable") {
-        useStore.getState().dropDraftContinuation(agentId);
-        throw new Error(
-          `${read.reason} Send again to start the chat without it.`,
-        );
-      }
-      const continuedFrom = read?.kind === "ready" ? read.copy : null;
 
       let generation = generationRef.current;
       let listening = true;
@@ -262,10 +235,13 @@ export function useAcpConnection(
       const handler = makeUpdateHandler();
       const { connection, ws, forksSessions } = await openInitializedConnection(
         selectedAgent,
-        withDeliveryTracking(delivery, (update, updateSessionId, frame) => {
-          if (listening && generation === generationRef.current)
-            handler(update, updateSessionId, frame);
-        }),
+        withDeliveryTracking(
+          delivery,
+          confirmingSends(selectedAgent, (update, updateSessionId, frame) => {
+            if (listening && generation === generationRef.current)
+              handler(update, updateSessionId, frame);
+          }),
+        ),
       );
       ws.addEventListener("close", () => releaseStartSlot(holders));
 
@@ -273,20 +249,16 @@ export function useAcpConnection(
       let capabilities: StartedCapabilities;
       try {
         const next = await settledNextSessionPair(agentId);
-        const session = await connection.agent.request("session/new", {
-          cwd: ".",
-          mcpServers: [],
-          _meta: {
-            platform: {
-              mode: SessionMode.Chat,
-              type: SessionType.Regular,
-              ...(next && pairMeta(next.pair)),
-              ...(next?.pair.settings && { settings: next.pair.settings }),
-              ...(continuedFrom && { continuedFrom }),
-              ...(next && { follows: next.picked ? null : "chat" }),
-            },
-          },
-        });
+        const session = await connection.agent.request(
+          "session/new",
+          sessionNewRequest({
+            mode: SessionMode.Chat,
+            type: SessionType.Regular,
+            ...(next && pairMeta(next.pair)),
+            ...(next?.pair.settings && { settings: next.pair.settings }),
+            ...(next && { follows: next.picked ? null : "chat" }),
+          }),
+        );
         startedSessionId = session.sessionId;
         agentForksRef.current = forksSessions;
         capabilities = {
@@ -298,8 +270,6 @@ export function useAcpConnection(
         try {
           ws.close();
         } catch {}
-        if (continuedFrom && isInvalidParams(err))
-          useStore.getState().dropDraftContinuation(agentId);
         throw err;
       }
 
@@ -311,20 +281,12 @@ export function useAcpConnection(
           if (settled) return kept;
           settled = true;
           releaseStartSlot(holders);
-          if (continuedFrom) useStore.getState().dropDraftContinuation(agentId);
           kept = keep && ws.readyState === WebSocket.OPEN;
           if (!kept) {
             listening = false;
             return false;
           }
-          keepAsLive(
-            connection,
-            ws,
-            agentId,
-            startedSessionId,
-            continuedFrom,
-            capabilities,
-          );
+          keepAsLive(connection, ws, agentId, startedSessionId, capabilities);
           generation = generationRef.current;
           return true;
         },
@@ -361,7 +323,10 @@ export function useAcpConnection(
       if (!selectedAgent) throw new Error("No agent selected");
       const { connection, ws } = await openInitializedConnection(
         selectedAgent,
-        withDeliveryTracking(delivery, () => {}),
+        withDeliveryTracking(
+          delivery,
+          confirmingSends(selectedAgent, () => {}),
+        ),
       );
       const close = () => {
         try {
@@ -398,23 +363,36 @@ export function useAcpConnection(
     const existing = connectionRef.current;
     if (existing && existing.ws.readyState === WebSocket.OPEN) return existing;
     if (!selectedAgent) throw new Error("No agent selected");
+    const agentId = selectedAgent;
     const generation = generationRef.current;
     const handler = makeUpdateHandler();
     const { connection, ws, forksSessions } = await openInitializedConnection(
       selectedAgent,
-      withDeliveryTracking(delivery, (update, updateSessionId, frame) => {
-        if (generation !== generationRef.current) return;
-        const collector = collectorRef.current;
-        if (
-          collector &&
-          updateSessionId === collector.sid &&
-          frame?.replayFor === collector.token
-        ) {
-          collector.updates.push({ update, frame });
-          return;
-        }
-        handler(update, updateSessionId, frame);
-      }),
+      withDeliveryTracking(
+        delivery,
+        confirmingSends(selectedAgent, (update, updateSessionId, frame) => {
+          if (generation !== generationRef.current) return;
+          const collector = collectorRef.current;
+          if (
+            collector &&
+            updateSessionId === collector.sid &&
+            frame?.replayFor === collector.token
+          ) {
+            collector.updates.push({ update, frame });
+            return;
+          }
+          if (
+            updateSessionId &&
+            useStore.getState().sessionId === updateSessionId
+          )
+            sessionCache.append(agentId, updateSessionId, {
+              update,
+              frame: frame ?? {},
+            });
+          if (frame?.ownEcho) return;
+          handler(update, updateSessionId, frame);
+        }),
+      ),
     );
     if (generation !== generationRef.current) {
       ws.close();
@@ -434,6 +412,13 @@ export function useAcpConnection(
       const generation = generationRef.current;
       const live = await openConnection();
       const loadToken = crypto.randomUUID();
+      const cacheEpoch = selectedAgent
+        ? sessionCache.epoch(selectedAgent, sid)
+        : 0;
+      const base =
+        replayBefore === undefined && selectedAgent
+          ? sessionCache.whole(selectedAgent, sid)
+          : null;
       const collector = {
         sid,
         token: loadToken,
@@ -442,129 +427,54 @@ export function useAcpConnection(
       collectorRef.current = collector;
       let result: unknown;
       try {
-        result = await live.connection.agent.request("session/load", {
-          sessionId: sid,
-          cwd: ".",
-          mcpServers: [],
-          _meta: {
-            platform:
-              replayBefore !== undefined
-                ? { replayBefore, loadToken }
-                : { tail: true, loadToken },
-          },
-        });
+        result = await live.connection.agent.request(
+          "session/load",
+          sessionLoadRequest(sid, {
+            loadToken,
+            ...(replayBefore !== undefined
+              ? { replayBefore }
+              : base && { since: base.address }),
+          }),
+        );
       } finally {
         if (collectorRef.current === collector) collectorRef.current = null;
       }
-      const platformMeta = (
-        result as {
-          _meta?: {
-            platform?: {
-              clipped?: unknown;
-              turn?: unknown;
-              undelivered?: unknown;
-              superseded?: unknown;
-              runStarts?: unknown;
-              queue?: unknown;
-              continuedFrom?: unknown;
-              senders?: unknown;
-              verdicts?: unknown;
-            };
-          };
-        } | null
-      )?._meta?.platform;
       if (useStore.getState().sessionId === sid) {
         useStore
           .getState()
           .setHarnessForks(sessionForksIn(result, agentForksRef.current));
         useStore.getState().setSessionSteering(sessionSteeringIn(result));
       }
-      const clippedRaw = platformMeta?.clipped;
-      const turn = platformReplayTurnMetaSchema.safeParse(platformMeta?.turn);
-      const undelivered = platformUndeliveredMetaSchema.safeParse(
-        platformMeta?.undelivered,
-      );
-      const superseded = platformSupersededMetaSchema.safeParse(
-        platformMeta?.superseded,
-      );
-      const runStarts = Array.isArray(platformMeta?.runStarts)
-        ? platformMeta.runStarts.filter(
-            (at): at is string =>
-              platformRunStartsMetaSchema.element.safeParse(at).success,
-          )
-        : [];
-      const queue = platformQueueMetaSchema.safeParse(
-        platformMeta?.queue ?? [],
-      );
-      const senders = platformSendersMetaSchema.safeParse(
-        platformMeta?.senders ?? [],
-      );
-      const verdicts = platformVerdictsMetaSchema.safeParse(
-        platformMeta?.verdicts ?? [],
-      );
-      const continuedFrom = platformContinuedFromSchema.safeParse(
-        platformMeta?.continuedFrom,
-      );
-      const clipped =
-        clippedRaw === undefined
-          ? null
-          : platformClippedReplayMetaSchema.safeParse(clippedRaw);
-      const updates: CollectedUpdate[] =
-        clipped?.success === true
-          ? [
-              {
-                update: {
-                  sessionUpdate: "platform_clipped_replay",
-                  ...(clipped.data.older !== undefined
-                    ? { older: clipped.data.older }
-                    : {}),
-                },
-                frame: {},
-              },
-              ...collector.updates,
-            ]
-          : collector.updates;
-      const settled = dropSuperseded(
-        settleReplay(
-          updates.reduce<Message[]>(
-            (acc, { update, frame }) => applyUpdate(acc, update, frame),
-            [],
-          ),
-          { turnInFlight: turn.success && turn.data.inFlight },
-        ),
-        superseded.success ? superseded.data : [],
-      );
+      const answer = readLoadAnswer(result);
+      const { updates, lines } = loadedLines(answer, collector.updates, base);
+      if (selectedAgent && generation === generationRef.current) {
+        if (replayBefore === undefined)
+          sessionCache.replace(selectedAgent, sid, lines, cacheEpoch);
+        else
+          sessionCache.prependPage(selectedAgent, sid, replayBefore, updates);
+      }
       const localKey = selectedAgent ? draftKey(selectedAgent, sid) : null;
-      const recorded = localKey === null ? [] : readUndelivered(localKey);
-      const held = heldStillUndelivered(
+      const recorded =
+        localKey === null || replayBefore !== undefined
+          ? []
+          : readUndelivered(localKey);
+      const { messages: replayed, held } = loadedConversation(lines, answer, {
+        page: replayBefore !== undefined,
         recorded,
-        settled,
-        superseded.success ? superseded.data : [],
-      );
+      });
       if (localKey !== null)
         for (const r of recorded)
           if (!held.includes(r)) forgetUndelivered(localKey, r.id);
-      if (selectedAgent && localKey !== null && held.length > 0) {
-        handOverUndelivered(selectedAgent, sid, held)
-          .then(() => {
-            clearUndelivered(localKey);
-          })
-          .catch(() => {});
-      }
-      const replayed = appendInterruptedNotice(
-        appendUndelivered(settled, [
-          ...(undelivered.success ? undelivered.data : []),
-          ...held,
-        ]),
-        turn.success ? turn.data : undefined,
-      );
+      const turnInFlight = answer.turn?.inFlight === true;
       if (replayBefore === undefined && generation === generationRef.current) {
         useStore
           .getState()
           .setRunStarts([
-            ...new Set([...useStore.getState().runStarts, ...runStarts]),
+            ...new Set([...useStore.getState().runStarts, ...answer.runStarts]),
           ]);
-        useStore.getState().setQueuedPrompts(queue.success ? queue.data : []);
+        if (selectedAgent)
+          sessionCache.keepQueue(selectedAgent, sid, answer.queue ?? []);
+        useStore.getState().setQueuedPrompts(answer.queue ?? []);
         useStore
           .getState()
           .setLastOutputAt(
@@ -572,22 +482,17 @@ export function useAcpConnection(
           );
         const commands = lastReportedCommands(collector.updates);
         if (commands) useStore.getState().setReportedCommands(sid, commands);
+        useStore.getState().setTurnRunning(turnInFlight);
         useStore.getState().setAttribution({
-          senders: senders.success ? senders.data : [],
-          verdicts: verdicts.success ? verdicts.data : [],
-          turnSender:
-            turn.success && turn.data.inFlight
-              ? (turn.data.sender ?? null)
-              : null,
+          senders: answer.senders,
+          verdicts: answer.verdicts,
+          turnSender: turnInFlight ? (answer.turn?.sender ?? null) : null,
         });
-        useStore
-          .getState()
-          .setContinuedFrom(continuedFrom.success ? continuedFrom.data : null);
         if (
-          turn.success &&
-          !turn.data.inFlight &&
-          queue.success &&
-          queue.data.length === 0
+          answer.turn !== null &&
+          !turnInFlight &&
+          answer.queue !== null &&
+          answer.queue.length === 0
         )
           idleSessionsRef.current.set(sid, Date.now());
         else idleSessionsRef.current.delete(sid);
@@ -672,26 +577,45 @@ export function useAcpConnection(
       if (reconnectTimerRef.current) return;
 
       const attempt = reconnectAttemptRef.current;
-      const delay =
-        RECONNECT_DELAYS[Math.min(attempt, RECONNECT_DELAYS.length - 1)];
+      const delay = reconnectDelay(attempt);
       reconnectAttemptRef.current = attempt + 1;
       setState("reconnecting");
 
-      reconnectTimerRef.current = setTimeout(async () => {
-        reconnectTimerRef.current = null;
-        if (!isMountedRef.current || !operableRef.current) return;
-        const currentSid = useStore.getState().sessionId;
-        const currentInst = useStore.getState().selectedAgent;
-        if (!currentSid || currentInst !== selectedAgent) return;
-        try {
-          await ensureLive();
-          reconnectAttemptRef.current = 0;
-        } catch {
-          reconnectFnRef.current?.();
-        }
-      }, delay);
+      reconnectTimerRef.current = setTimeout(reconnect, delay);
     };
+    const reconnect = async () => {
+      reconnectTimerRef.current = null;
+      if (!isMountedRef.current || !operableRef.current) return;
+      const currentSid = useStore.getState().sessionId;
+      const currentInst = useStore.getState().selectedAgent;
+      if (!currentSid || currentInst !== selectedAgent) return;
+      try {
+        await ensureLive();
+        reconnectAttemptRef.current = 0;
+      } catch {
+        reconnectFnRef.current?.();
+      }
+    };
+    reconnectNowRef.current = reconnect;
   }, [selectedAgent, ensureLive]);
+
+  /* UNIT_BOUNDARY_DESCRIPTION: a reconnect waiting out its backoff runs at once
+   * when the tab comes back to the front. A background tab throttles its timers
+   * and its failed attempts push the backoff up, while the person who looks at
+   * the chat again is the one waiting for it. */
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "visible") return;
+      if (!reconnectTimerRef.current) return;
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+      reconnectAttemptRef.current = 0;
+      void reconnectNowRef.current?.();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () =>
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, []);
 
   useEffect(() => {
     reconnectAttemptRef.current = 0;
@@ -783,13 +707,4 @@ export function useAcpConnection(
     connectionRef,
     reset,
   };
-}
-
-function isInvalidParams(err: unknown): boolean {
-  return (
-    typeof err === "object" &&
-    err !== null &&
-    "code" in err &&
-    err.code === -32602
-  );
 }

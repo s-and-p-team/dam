@@ -15,6 +15,7 @@ import (
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -329,7 +330,7 @@ func TestAHeldStartEndsInANamedStateAfterTheBound(t *testing.T) {
 	runnerPod(t, r, "1Gi", "16Gi")
 	runnerPodForgetsItsGrant(t, r)
 	node.set("my-agent", vmrunner.MachineStatus{State: vmrunner.StateStopped})
-	r.grantHolds.Store("my-agent", time.Now().Add(-grantUnreadableBound-time.Second))
+	r.grantHolds.Store("my-agent", grantHold{uid: agent.UID, since: time.Now().Add(-grantUnreadableBound - time.Second)})
 
 	require.NoError(t, r.Reconcile(ctx, agent))
 
@@ -522,15 +523,12 @@ func peerVMAgent(t *testing.T, r *AgentReconciler, name, memory, storage string,
 	peer.Labels = map[string]string{envoyOwnerLabel: testOwner}
 	peer.Spec.Resources.Limits["memory"] = memory
 	peer.Spec.StorageSize = storage
-	u, err := agentToUnstructured(peer)
-	require.NoError(t, err)
-	_, err = r.dynamic.Resource(AgentsGVR).Namespace("test-agents").Create(ctx, u, metav1.CreateOptions{})
-	require.NoError(t, err)
+	createAgents(t, r, peer)
 	replicas := int32(0)
 	if up {
 		replicas = 1
 	}
-	_, err = r.client.AppsV1().StatefulSets("test-agents").Create(ctx, &appsv1.StatefulSet{
+	_, err := r.client.AppsV1().StatefulSets("test-agents").Create(ctx, &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{Name: GatewayName(name), Namespace: "test-agents"},
 		Spec:       appsv1.StatefulSetSpec{Replicas: &replicas},
 	}, metav1.CreateOptions{})
@@ -560,8 +558,7 @@ func TestTheRunnerRequestFollowsTheMachinesThatShouldRun(t *testing.T) {
 	assert.Equal(t, "8704Mi", runnerPodRequest(t, r), "the unmeasured machine at half the runner's 15.5Gi plus the 512Mi reserve, in 512Mi steps")
 	assert.Equal(t, 1, resizeCalls(r), "changed through the pod's resize subresource")
 
-	dep, err := r.client.AppsV1().Deployments("test-agents").Get(ctx, r.runnerName(testOwner), metav1.GetOptions{})
-	require.NoError(t, err)
+	dep := runnerDep(t, r, testOwner)
 	assert.Equal(t, "1Gi", dep.Spec.Template.Spec.Containers[0].Resources.Requests.Memory().String(),
 		"the Deployment keeps the install's request: changing its template would recreate the pod and stop every machine")
 
@@ -710,7 +707,7 @@ func TestTheSteppedAskDoesNotDependOnWhichAgentReconciles(t *testing.T) {
 		peerVMAgent(t, r, name, "4Gi", "20Gi", true)
 	}
 	// TEST_SCENARIO: the admitted machine runs; both waits are waiting for the node.
-	r.noteMachineUse("anchor", vmrunner.MachineStatus{State: vmrunner.StateRunning, CPUs: 1, MemoryMiB: 1024})
+	r.noteMachineUse("anchor", "", vmrunner.MachineStatus{State: vmrunner.StateRunning, CPUs: 1, MemoryMiB: 1024})
 	for _, name := range []string{"waiter-a", "waiter-b"} {
 		r.vmAnswers.Store(name, vmrunner.ReasonAwaitingAllocation)
 	}
@@ -847,8 +844,7 @@ func TestTheRunnerCPULimitFollowsTheMachinesThatShouldRun(t *testing.T) {
 	assert.True(t, res.Requests.Cpu().IsZero(), "a pod with no CPU request keeps none, rather than the API defaulting it to the limit")
 	assert.Contains(t, res.Requests, corev1.ResourceCPU, "the zero request is explicit, or the API would default it to the limit")
 
-	dep, err := r.client.AppsV1().Deployments("test-agents").Get(ctx, r.runnerName(testOwner), metav1.GetOptions{})
-	require.NoError(t, err)
+	dep := runnerDep(t, r, testOwner)
 	assert.Equal(t, "20", dep.Spec.Template.Spec.Containers[0].Resources.Limits.Cpu().String(),
 		"the Deployment carries the whole CPU pool: a new or replaced pod starts bounded by it, whether or not a resize ever lands")
 
@@ -889,13 +885,7 @@ func TestAClusterWithoutInPlaceResizeKeepsReconciling(t *testing.T) {
 	assert.True(t, node.spec("my-agent").Running)
 	assert.Equal(t, "1Gi", runnerPodRequest(t, r))
 	assert.Zero(t, resizeCalls(r))
-	asked := 0
-	for _, a := range r.client.(*fake.Clientset).Actions() {
-		if a.GetVerb() == "get" && a.GetResource().Resource == "resource" {
-			asked++
-		}
-	}
-	assert.Equal(t, 1, asked, "the answer is kept for the process")
+	assert.Equal(t, 1, clientActions(r, "get", "resource"), "the answer is kept for the process")
 }
 
 // TEST_SCENARIO: a refused resize is not asked again of the same pod straight away, so a refusal that does not change between reconciles is not reported on every one.
@@ -1030,18 +1020,7 @@ func TestAMistypedCeilingLeavesExistingClaimsAlone(t *testing.T) {
 }
 
 func actionsOn(r *AgentReconciler, verb, resource string) int {
-	n := 0
-	for _, a := range r.client.(*fake.Clientset).Actions() {
-		if a.GetVerb() == verb && a.GetResource().Resource == resource {
-			n++
-		}
-	}
-	for _, a := range r.dynamic.(*dynfake.FakeDynamicClient).Actions() {
-		if a.GetVerb() == verb && a.GetResource().Resource == resource {
-			n++
-		}
-	}
-	return n
+	return clientActions(r, verb, resource) + countActions(r.dynamic.(*dynfake.FakeDynamicClient).Actions(), verb, resource)
 }
 
 // TEST_SCENARIO: demand is read on every reconcile of every vm agent, and a starting machine is reconciled every half second. The owner's agents therefore come from the informer cache, and a peer's run decision from the controller's own memory of its last reconcile, so reading demand asks the cluster for nothing.
@@ -1093,8 +1072,7 @@ func TestARunnerPodRequestsEphemeralStorageSoDiskPressureEvictsItLast(t *testing
 			r.config.VM.Runner.Resources = install
 		}
 		require.NoError(t, r.Reconcile(context.Background(), agent))
-		dep, err := r.client.AppsV1().Deployments("test-agents").Get(context.Background(), r.runnerName(testOwner), metav1.GetOptions{})
-		require.NoError(t, err)
+		dep := runnerDep(t, r, testOwner)
 		return dep.Spec.Template.Spec.Containers[0].Resources.Requests[corev1.ResourceEphemeralStorage]
 	}
 	got := render(nil)
@@ -1247,8 +1225,7 @@ func TestTheRunnerPodIsCreatedWithItsCPULimit(t *testing.T) {
 		Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("12")},
 	}
 	require.NoError(t, r.applyRunnerDeployment(context.Background(), testOwner, r.runnerOwnerRef(context.Background()), true, nil))
-	dep, err := r.client.AppsV1().Deployments("test-agents").Get(context.Background(), r.runnerName(testOwner), metav1.GetOptions{})
-	require.NoError(t, err)
+	dep := runnerDep(t, r, testOwner)
 	res := dep.Spec.Template.Spec.Containers[0].Resources
 	assert.Equal(t, "12", res.Limits.Cpu().String(), "the whole CPU pool, the most a resize would ever give the pod")
 	request, ok := res.Requests[corev1.ResourceCPU]
@@ -1269,8 +1246,7 @@ func TestARunnerIsCreatedWithItsCPURequestWithinTheOwnersPool(t *testing.T) {
 	r.refreshVMPool(ctx, testOwner)
 
 	require.NoError(t, r.applyRunnerDeployment(ctx, testOwner, r.runnerOwnerRef(ctx), true, nil))
-	dep, err := r.client.AppsV1().Deployments("test-agents").Get(ctx, r.runnerName(testOwner), metav1.GetOptions{})
-	require.NoError(t, err)
+	dep := runnerDep(t, r, testOwner)
 	res := dep.Spec.Template.Spec.Containers[0].Resources
 	assert.Equal(t, "1", res.Limits.Cpu().String(), "the owner's pool")
 	assert.Equal(t, "1", res.Requests.Cpu().String(), "a request above the limit is a pod the API refuses")
@@ -1288,8 +1264,7 @@ func TestAMemoryOnlyInstallStillGetsACreationCPUBound(t *testing.T) {
 	}
 
 	require.NoError(t, r.applyRunnerDeployment(ctx, testOwner, r.runnerOwnerRef(ctx), true, nil))
-	dep, err := r.client.AppsV1().Deployments("test-agents").Get(ctx, r.runnerName(testOwner), metav1.GetOptions{})
-	require.NoError(t, err)
+	dep := runnerDep(t, r, testOwner)
 	limit, ok := dep.Spec.Template.Spec.Containers[0].Resources.Limits[corev1.ResourceCPU]
 	require.True(t, ok, "a runner with no CPU limit is one runaway VMM away from taking the node")
 	assert.Equal(t, "24", limit.String(), "five machines fit 16 GiB at 3 GiB each, and the runner gets one more")
@@ -1307,8 +1282,7 @@ func TestAZeroWarmUpFloorStillGetsACreationCPUBound(t *testing.T) {
 	}
 
 	require.NoError(t, r.applyRunnerDeployment(ctx, testOwner, r.runnerOwnerRef(ctx), true, nil))
-	dep, err := r.client.AppsV1().Deployments("test-agents").Get(ctx, r.runnerName(testOwner), metav1.GetOptions{})
-	require.NoError(t, err)
+	dep := runnerDep(t, r, testOwner)
 	limit, ok := dep.Spec.Template.Spec.Containers[0].Resources.Limits[corev1.ResourceCPU]
 	require.True(t, ok, "a runner with no CPU limit is one runaway VMM away from taking the node")
 	assert.Equal(t, "8", limit.String(), "with no floor to divide the pool by, two machines bound the runner's guests")
@@ -1319,7 +1293,60 @@ func TestTheRunnerCarriesThePriorityClassTheChartGivesIt(t *testing.T) {
 	r, _, _ := setupVMReconciler(t, vmAgentCR())
 	r.config.VM.Runner.PriorityClassName = "platform-vm-runner-priority"
 	require.NoError(t, r.applyRunnerDeployment(context.Background(), testOwner, r.runnerOwnerRef(context.Background()), true, nil))
-	dep, err := r.client.AppsV1().Deployments("test-agents").Get(context.Background(), r.runnerName(testOwner), metav1.GetOptions{})
-	require.NoError(t, err)
+	dep := runnerDep(t, r, testOwner)
 	assert.Equal(t, "platform-vm-runner-priority", dep.Spec.Template.Spec.PriorityClassName)
+}
+
+// TEST_SCENARIO: the owner-level checks run inside a reconcile of any of the owner's agents, so the owner's running agents are put back on the queue, all of them so a deleted one does not take the check along; while none runs, every agent of the owner is.
+func TestRecheckOwnerAsksTheOwnersRunningAgents(t *testing.T) {
+	agent := vmAgentCR()
+	r, _, _ := setupVMReconciler(t, agent)
+	peer := agent.DeepCopy()
+	peer.Name = "another-agent"
+	createAgents(t, r, peer)
+	startAgentCache(t, r)
+	type requeue struct {
+		name  string
+		after time.Duration
+	}
+	var requeues []requeue
+	r.WithRequeue(t.Context(), func(name string, after time.Duration) { requeues = append(requeues, requeue{name, after}) })
+
+	r.recheckOwner(testOwner, vmHealthPoll)
+	assert.ElementsMatch(t, []requeue{{"my-agent", vmHealthPoll}, {"another-agent", vmHealthPoll}}, requeues, "an owner with no running agent still has its check run, through all of its agents")
+
+	requeues = nil
+	r.vmRunning.Store("my-agent", false)
+	r.vmRunning.Store("another-agent", true)
+	r.recheckOwner(testOwner, vmHealthPoll)
+	require.Len(t, requeues, 1, "only the running agents are asked while one runs")
+	assert.Equal(t, requeue{name: "another-agent", after: vmHealthPoll}, requeues[0])
+}
+
+// TEST_SCENARIO: a pool read that finds the storage limit moved — the memory pass's live read after a budget notification that never arrived — asks every agent of the owner to reconcile, any of which grows the claim; a read that finds only the memory moved, or nothing, asks for nothing.
+func TestAStorageLimitSeenMovedRechecksTheOwner(t *testing.T) {
+	agent := vmAgentCR()
+	r, _, _ := setupVMReconciler(t, agent)
+	startAgentCache(t, r)
+	r.vmRunning.Store("my-agent", true)
+	var requeued []string
+	r.WithRequeue(t.Context(), func(name string, _ time.Duration) { requeued = append(requeued, name) })
+	budget := func(memory, storage string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": apiv1.GroupVersion.String(),
+			"kind":       "UserBudget",
+			"metadata":   map[string]any{"name": "budget-" + testOwner, "namespace": "test-agents"},
+			"spec":       map[string]any{"memory": memory, "storage": storage},
+		}}
+	}
+
+	_, err := r.storeVMPool(testOwner, budget("8Gi", "10Gi"), nil)
+	require.NoError(t, err)
+	assert.Empty(t, requeued, "a first read has nothing to compare with")
+	_, err = r.storeVMPool(testOwner, budget("16Gi", "10Gi"), nil)
+	require.NoError(t, err)
+	assert.Empty(t, requeued, "only the storage limit is applied by a reconcile of the owner's agents")
+	_, err = r.storeVMPool(testOwner, budget("16Gi", "20Gi"), nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"my-agent"}, requeued)
 }

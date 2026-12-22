@@ -3,7 +3,6 @@ import {
   describeApprovalPayload,
   gatewayRestartImpact,
   WEB_SEARCH_FOLLOW_UP_QUERIES,
-  wildcardHostReach,
   type AcpPermissionOptionKind,
   type ApprovalStatus,
   type HeldPromptEnd,
@@ -11,14 +10,16 @@ import {
   type OwnerRoute,
   type PromotionRule,
   type RefusedIn,
+  type SensitiveDataKind,
   type SessionCategory,
+  type WebSearchPayload,
 } from "api-server-api";
+import { maskedQuery } from "../domain/sensitive-query.js";
 import type { ApprovalsRepository } from "../infrastructure/approvals-repository.js";
 import type { PendingApprovalRow } from "../domain/types.js";
 import { emit, EventType } from "../../../events.js";
 import { securityLog } from "../../../core/security-log.js";
 import type { HoldWaiters, TurnRelease } from "./held-verdict.js";
-import { reachOf } from "./child-egress-requests.js";
 
 export interface OwnerRequestViewData {
   id: string;
@@ -54,21 +55,22 @@ export interface OwnerRequestViewData {
     path: string;
     query: string | null;
   } | null;
-  search: { query: string | null; followUps: number } | null;
-  from: { kind: "environment"; name: string } | { kind: "sub-agent" } | null;
+  readOnWeb?: true;
+  noRememberedAllow?: true;
+  post?: {
+    conversationId: string;
+    targetLabel: string | null;
+    text: string | null;
+  };
+  search: {
+    query: string | null;
+    followUps: number;
+    flagged: SensitiveDataKind[] | null;
+  } | null;
+  from: { kind: "environment"; name: string } | null;
   refusedIn: RefusedIn | null;
   timesToday: number;
   restart: { path: boolean; host: boolean };
-  cardAgentId: string;
-  launch: {
-    reason: string;
-    reach: string;
-    driverName: string | null;
-    wider: boolean;
-    allowLabel: string;
-    hostWideLabel: string | null;
-    deadline: string | null;
-  } | null;
   prompt: {
     title: string;
     input: string | null;
@@ -91,8 +93,16 @@ const PROMPT_OPTION_KINDS: readonly AcpPermissionOptionKind[] = [
   "reject_always",
 ];
 
+function cardQueryOf(payload: WebSearchPayload): string | null {
+  return payload.query !== null && payload.flagged
+    ? maskedQuery(payload.query, payload.flagged.spans)
+    : payload.query;
+}
+
 function summaryOf(row: PendingApprovalRow): string {
   const { payload } = row;
+  if (payload.kind === "web_search" && payload.flagged)
+    return `Web search: ${cardQueryOf(payload) ?? "The model chooses the query"}`;
   if (payload.kind === "ext_authz") {
     const host = `${payload.host}${payload.port ? `:${payload.port}` : ""}`;
     return payload.method === "*"
@@ -157,9 +167,9 @@ function fromOf(row: PendingApprovalRow): OwnerRequestViewData["from"] {
     payload.kind !== "mcp_tool_call"
   )
     return null;
-  if (payload.viaEnvironment)
-    return { kind: "environment", name: payload.viaEnvironment };
-  return payload.forAgentId ? { kind: "sub-agent" } : null;
+  return payload.viaEnvironment
+    ? { kind: "environment", name: payload.viaEnvironment }
+    : null;
 }
 
 function refusedInOf(row: PendingApprovalRow): RefusedIn | null {
@@ -188,10 +198,11 @@ export function createOwnerRequestPorts(deps: {
   >;
   waiters: HoldWaiters;
   releaseTurnWaits: (agentId: string, release: TurnRelease) => Promise<void>;
+  /* UNIT_BOUNDARY_DESCRIPTION: whether the request's owner holds the permission that opens this Agent's network, by the one access decision. Nobody holds it on a Restricted Agent, so a view of its request says that no answer may be remembered as an allowance. Absent, every owner holds it. */
+  opensNetwork?: (ownerSub: string, agentId: string) => Promise<boolean>;
   promotionRulesOf: (
     agentId: string,
   ) => Promise<readonly (PromotionRule & { id: string })[]>;
-  spawnDeadlineOf?: (agentId: string) => Promise<Date | null>;
   sessionCategoryOf?: (
     agentId: string,
     sessionId: string,
@@ -215,39 +226,6 @@ export function createOwnerRequestPorts(deps: {
     return {
       path: restarts({ host, method, pathPattern: path }),
       host: restarts({ host, method: "*", pathPattern: "*" }),
-    };
-  }
-
-  async function launchOf(
-    row: PendingApprovalRow,
-  ): Promise<OwnerRequestViewData["launch"]> {
-    const { payload } = row;
-    if (payload.kind !== "egress_proposal" || !payload.forAgentId) return null;
-    const wider = payload.widerThanDriver === true;
-    const deadline = deps.spawnDeadlineOf
-      ? await deps.spawnDeadlineOf(row.agentId).catch(() => null)
-      : null;
-    return {
-      reason: payload.reason,
-      reach: reachOf(
-        {
-          host: payload.host,
-          ...(payload.port !== undefined ? { port: payload.port } : {}),
-          method: payload.method,
-          pathPattern: payload.path,
-        },
-        wider ? "wider" : "wildcard",
-      ),
-      driverName: payload.forAgentName ?? null,
-      wider,
-      allowLabel: wider
-        ? "Allow this"
-        : `Allow ${wildcardHostReach(payload.host)}`,
-      hostWideLabel:
-        wider && (payload.method !== "*" || payload.path !== "*")
-          ? `Allow all of ${payload.host}`
-          : null,
-      deadline: deadline ? deadline.toISOString() : null,
     };
   }
 
@@ -314,24 +292,36 @@ export function createOwnerRequestPorts(deps: {
         decidedBy: row.decidedBy,
         call: callOf(row),
         network: networkOf(row),
+        ...(row.payload.kind === "slack_post"
+          ? {
+              post: {
+                conversationId: row.payload.conversationId,
+                targetLabel: row.payload.targetLabel ?? null,
+                text: row.payload.text ?? null,
+              },
+            }
+          : {}),
+        ...(row.payload.kind === "ext_authz" && row.payload.contentKey
+          ? { readOnWeb: true as const }
+          : {}),
+        ...(deps.opensNetwork &&
+        !(await deps.opensNetwork(row.ownerSub, row.agentId))
+          ? { noRememberedAllow: true as const }
+          : {}),
         search:
           row.payload.kind === "web_search"
             ? {
-                query: row.payload.query,
+                query: cardQueryOf(row.payload),
                 followUps: row.payload.platform
                   ? 0
                   : WEB_SEARCH_FOLLOW_UP_QUERIES,
+                flagged: row.payload.flagged?.kinds ?? null,
               }
             : null,
         from: fromOf(row),
         refusedIn: refusedInOf(row),
         timesToday: await timesTodayOf(row),
         restart: await restartOf(row),
-        cardAgentId:
-          "forAgentId" in row.payload && row.payload.forAgentId
-            ? row.payload.forAgentId
-            : row.agentId,
-        launch: await launchOf(row),
         prompt: await promptOf(row),
       };
     },

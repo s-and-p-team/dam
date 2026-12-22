@@ -21,22 +21,22 @@ func TestAChangingAskStillReclaimsWithinOneGrace(t *testing.T) {
 	ctx, r, agent := deferredResizeWithWaits(t, true)
 
 	require.NoError(t, r.Reconcile(ctx, agent))
-	assert.Empty(t, reclaimedAt(t, r, "idle-peer"), "the first pass of a wait frees nothing")
+	assert.Empty(t, getAgent(t, r, "idle-peer").Annotations[annReclaimedAt], "the first pass of a wait frees nothing")
 	firstAsk := theRecordedAsk(t, r)
 
 	// TEST_SCENARIO: the idle machine's use moves, so the next pass sizes a different ask, which starts its own grace.
-	r.noteMachineUse("idle-peer", measured(2816))
+	r.noteMachineUse("idle-peer", "", measured(2816))
 	require.NoError(t, r.Reconcile(ctx, agent))
 	require.NotEqual(t, firstAsk, theRecordedAsk(t, r), "precondition: the ask changed")
 	require.True(t, r.reclaimWaitsForTheReducedAsk(testOwner), "precondition: the changed ask's own grace is fresh")
-	assert.Empty(t, reclaimedAt(t, r, "idle-peer"), "a start inside its first grace still frees nothing")
+	assert.Empty(t, getAgent(t, r, "idle-peer").Annotations[annReclaimedAt], "a start inside its first grace still frees nothing")
 
 	// TEST_SCENARIO: the start has now waited a whole grace, and the ask changes once more.
 	backdateTheAllocationWait(t, r, agent.Name)
-	r.noteMachineUse("idle-peer", measured(3328))
+	r.noteMachineUse("idle-peer", "", measured(3328))
 	require.NoError(t, r.Reconcile(ctx, agent))
 	require.True(t, r.reclaimWaitsForTheReducedAsk(testOwner), "precondition: the newest ask's grace is fresh")
-	assert.NotEmpty(t, reclaimedAt(t, r, "idle-peer"),
+	assert.NotEmpty(t, getAgent(t, r, "idle-peer").Annotations[annReclaimedAt],
 		"the start has waited a grace in all, so the idle machine frees its room whatever the ask did")
 	cond := readyCondition(t, r, "my-agent")
 	require.NotNil(t, cond)
@@ -46,18 +46,18 @@ func TestAChangingAskStillReclaimsWithinOneGrace(t *testing.T) {
 // TEST_SCENARIO: the runner refuses the start against its own count of what its machines commit, and that count can be above the controller's: a machine that warms counts at the warm-up floor there. The controller's count says the grant holds one more machine, so the ask is taken from the runner's count and stepped for the start; a node that does not grant it still ends the wait within one grace, the room taken from the runner's own count, so the idle machine is reclaimed.
 func TestAWaitTheControllerUndercountsStillReclaimsAfterOneGrace(t *testing.T) {
 	ctx, r, node, agent := deferredResizeOnNode(t, true)
-	r.noteMachineUse("idle-peer", measured(500))
+	r.noteMachineUse("idle-peer", "", measured(500))
 	clearDeferredCondition(t, r)
 	node.usage.Memory.CommittedMiB = 1700
 
 	require.NoError(t, r.Reconcile(ctx, agent))
 	_, stepped := r.steppedSince.Load(testOwner)
 	assert.True(t, stepped, "the ask is sized from the runner's own count, so it is stepped for the start the grant holds back")
-	assert.Empty(t, reclaimedAt(t, r, "idle-peer"), "the first pass of a wait frees nothing")
+	assert.Empty(t, getAgent(t, r, "idle-peer").Annotations[annReclaimedAt], "the first pass of a wait frees nothing")
 
 	backdateTheAllocationWait(t, r, agent.Name)
 	require.NoError(t, r.Reconcile(ctx, agent))
-	assert.NotEmpty(t, reclaimedAt(t, r, "idle-peer"),
+	assert.NotEmpty(t, getAgent(t, r, "idle-peer").Annotations[annReclaimedAt],
 		"the runner's own count is what refused the start, so the room is freed against it")
 }
 
@@ -142,10 +142,7 @@ func TestARaiseIsNotCarriedToAReplacedRunnerPod(t *testing.T) {
 func TestAReclaimLeavesAPeerTheRunnerBootsAfterItsWait(t *testing.T) {
 	ctx, r, _, _ := aStartBesideMemoryTheControllerDoesNotCount(t)
 	peerVMAgent(t, r, "booting", "4Gi", "20Gi", true)
-	_, err := r.dynamic.Resource(AgentsGVR).Namespace("test-agents").Patch(ctx, "booting", "application/merge-patch+json",
-		[]byte(`{"metadata":{"annotations":{"`+annLastActivity+`":"`+time.Now().UTC().Add(-10*time.Minute).Format(time.RFC3339)+`"}}}`),
-		metav1.PatchOptions{})
-	require.NoError(t, err)
+	patchAgentAnn(t, r, "booting", map[string]any{annLastActivity: rfc3339Ago(10 * time.Minute)})
 	require.NoError(t, r.backend.UpdateStatus(ctx, "booting", func(s *apiv1.AgentStatus) {
 		setStatusCondition(s, apiv1.ConditionAgentPodReady, false, "PodReady", vmrunner.ReasonAwaitingAllocation, "", 0)
 	}))
@@ -192,11 +189,4 @@ func backdateTheAllocationWait(t *testing.T, r *AgentReconciler, name string) {
 	_, ok := r.allocationWaits.Load(name)
 	require.True(t, ok, "no wait is recorded for %s", name)
 	r.allocationWaits.Store(name, time.Now().Add(-2*steppedGrantGrace))
-}
-
-func reclaimedAt(t *testing.T, r *AgentReconciler, name string) string {
-	t.Helper()
-	u, err := r.dynamic.Resource(AgentsGVR).Namespace("test-agents").Get(t.Context(), name, metav1.GetOptions{})
-	require.NoError(t, err)
-	return u.GetAnnotations()[annReclaimedAt]
 }

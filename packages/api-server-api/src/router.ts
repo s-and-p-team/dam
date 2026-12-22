@@ -11,7 +11,6 @@ import { attentionRouter } from "./modules/attention/router.js";
 import { costReviewsRouter } from "./modules/cost-reviews/router.js";
 import { securityChecksRouter } from "./modules/security-checks/router.js";
 import { approvalsRouter } from "./modules/approvals/router.js";
-import { caseStudiesRouter } from "./modules/case-studies/router.js";
 import { channelsRouter } from "./modules/channels/router.js";
 import { chatFormsRouter } from "./modules/chat-forms/router.js";
 import { connectionsRouter } from "./modules/connections/router.js";
@@ -20,8 +19,6 @@ import { egressRulesRouter } from "./modules/egress-rules/router.js";
 import { webSearchRouter } from "./modules/web-search/router.js";
 import { environmentsRouter } from "./modules/environments/router.js";
 import { eventsRouter } from "./modules/events/router.js";
-import { invocationsRouter } from "./modules/invocations/router.js";
-import { kbSharesRouter } from "./modules/kb-shares/router.js";
 import { operatorRouter } from "./modules/operator/router.js";
 import { profilesRouter } from "./modules/profiles/router.js";
 import { providerStatusRouter } from "./modules/provider-status/router.js";
@@ -35,6 +32,7 @@ import { schedulesRouter } from "./modules/schedules/router.js";
 import { sidebarOrderRouter } from "./modules/sidebar-order/router.js";
 import { ownerActivityRouter } from "./modules/owner-activity/router.js";
 import { sessionPinsRouter } from "./modules/session-pins/router.js";
+import { sessionsRouter } from "./modules/sessions/router.js";
 import { skillsRouter } from "./modules/skills/router.js";
 import { spendRouter } from "./modules/spend/router.js";
 import { starterKitsRouter } from "./modules/starter-kits/router.js";
@@ -58,12 +56,9 @@ export const appRouter = t.router({
   securityChecks: securityChecksRouter,
   egressRules: egressRulesRouter,
   webSearch: webSearchRouter,
-  invocations: invocationsRouter,
-  environments: environmentsRouter,
+  apps: environmentsRouter,
   starterKits: starterKitsRouter,
-  kbShares: kbSharesRouter,
   artifactLibrary: artifactLibraryRouter,
-  caseStudies: caseStudiesRouter,
   features: featuresRouter,
   chatForms: chatFormsRouter,
   files: filesRouter,
@@ -71,6 +66,7 @@ export const appRouter = t.router({
   sidebarOrder: sidebarOrderRouter,
   ownerActivity: ownerActivityRouter,
   sessionPins: sessionPinsRouter,
+  sessions: sessionsRouter,
   links: linksRouter,
   metrics: metricsRouter,
   telemetry: telemetryRouter,

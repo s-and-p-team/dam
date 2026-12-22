@@ -1,11 +1,4 @@
-import { TRPCError } from "@trpc/server";
-import {
-  agentPermission,
-  agentTarget,
-  checkAgentBinding,
-  operatorProcedure,
-  readBoundAgentProcedure,
-} from "../../auth-procedures.js";
+import { agentRef, onAgent, onInstall } from "../../access-procedures.js";
 import { t } from "../../trpc.js";
 import {
   companyPolicySaveInputSchema,
@@ -13,20 +6,19 @@ import {
 } from "./schemas.js";
 
 export const companyPolicyRouter = t.router({
-  get: operatorProcedure.query(({ ctx }) => ctx.companyPolicy.get()),
+  /* UNIT_BOUNDARY_DESCRIPTION: the company security policy and the rules Sentry split from it. Only a platform operator, signed in, reads and writes it. */
+  get: onInstall({ permission: "install:manage" }).query(({ ctx }) =>
+    ctx.companyPolicy.get(),
+  ),
 
-  save: operatorProcedure
+  save: onInstall({ permission: "install:manage" })
     .input(companyPolicySaveInputSchema)
     .mutation(({ ctx, input }) => ctx.companyPolicy.save(input)),
 
-  /* UNIT_BOUNDARY_DESCRIPTION: the company rules that decide one Agent's calls on one of its Connections, for its tool access, read-only. Whoever may view the Agent may read them; nothing here changes a rule. */
-  forAgent: readBoundAgentProcedure
-    .input(companyRulesForAgentInputSchema)
-    .use(agentPermission("view", (input) => agentTarget(input.agentId)))
-    .query(async ({ ctx, input }) => {
-      checkAgentBinding(ctx, input.agentId);
-      if (!(await ctx.agents.isOwned(input.agentId)))
-        throw new TRPCError({ code: "NOT_FOUND" });
-      return ctx.companyRules.forAgent(input);
-    }),
+  /* UNIT_BOUNDARY_DESCRIPTION: the company rules that decide one Agent's calls on one of its Connections, for its tool access, read-only. Whoever may read the Agent may read them; nothing here changes a rule. */
+  forAgent: onAgent({
+    permission: "agents:read",
+    input: companyRulesForAgentInputSchema,
+    agent: (input) => agentRef(input.agentId),
+  }).query(({ ctx, input }) => ctx.companyRules.forAgent(input)),
 });

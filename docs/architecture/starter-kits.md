@@ -1,6 +1,6 @@
 # Starter Kits
 
-Last verified: 2026-12-04
+Last verified: 2026-12-11
 
 A **Starter Kit** is a proven way of working applied to a new Agent.
 It brings the connections, channels and schedules a job needs, optionally its own agent image, and an onboarding step that asks only for what the user alone can supply.
@@ -24,14 +24,15 @@ Only that job reaches the network; every other read queries the stored resolutio
 
 A catalog that cannot be read keeps its last good resolution, so the kit list never empties during an outage.
 A kit that is read and refused, such as one the schema rejects, leaves the list.
-A URL that carries a version in its path or fragment is refused, because a repository is always a URL plus an optional ref.
+A URL that carries a version is refused: a repository is a URL plus an optional ref.
 
 The built-in catalog holds the **workload kits**, whose images this repository builds.
 A **definition kit** lives in a repository of its own, beside the code it installs, so the kit and its code change in one commit.
 An operator can switch off a built-in kit or point its image elsewhere in the chart values (`starterKits.builtin.kits.<id>`).
 
-The catalog entry names the **Kit Publisher**: the platform team, or a user.
+The catalog entry names the **Kit Publisher**, the platform team or a user, and the publisher decides which tab lists the kit.
 The kit's own file cannot claim it, so a user's kit never passes as the team's.
+The install features a few kits above the tabs, named by address in `starterKits.featured`; an address that names no kit is skipped.
 
 Kits are read from public GitHub anonymously, and from at most one GitHub Enterprise host with a credential the install holds.
 Only a catalog the operator placed on that host, or the built-in one, may point at it.
@@ -55,10 +56,10 @@ A kit may declare:
 - **Channels**, as suggestions only: a channel never blocks apply.
 - **External Skills** from other repositories, installed through the Skill Set apply ([skills](skills.md#skill-set)).
 - **Bundled Skills** inside the definition, listed for display only; the harness finds them in the checkout.
-- Knowledge base **share roots**, when what the kit creates publishes a [knowledge base](knowledge-bases.md).
+- A **knowledge-base** mark, when what the kit creates is a [knowledge base](knowledge-bases.md).
 - An **onboarding** choice for the first session.
 
-The seed, install command and external skills are one setup definition, shared with spawning a sub-agent ([invocations](invocations.md)).
+The seed, install command and external skills are one setup definition.
 A kit that edits the agent's own settings files must take the same lock as the platform's writers ([runtime-delivery](runtime-delivery.md#the-agent-side)).
 
 ### Apply
@@ -94,13 +95,12 @@ The kit's `onboarding` field decides what the session opens with:
 
 The briefing is composed from the Agent's state when the turn is sent, not at create.
 It names the definition and its commit, each connection with whether it is connected now, the schedules and the bound channel.
-The chat shows it as a collapsed Setup instructions card.
 
 An Agent from a kit with a briefing is **not fully configured** until the agent says so.
-While onboarding is pending, the agent's MCP session carries tools to set a checklist of what it needs from the user, tick steps, and mark onboarding complete.
+While onboarding is pending, the agent sets a checklist of what it needs from the user, ticks steps, and marks onboarding complete, with `dam kit onboarding`.
+Whoever holds `schedules:manage` on the Agent may report.
 The platform verifies no step; only the completion stamp counts.
 Until then the scheduler **holds every recurring schedule** of that Agent: each occurrence is skipped, and the cadence goes on.
-The agents list shows an Onboarding tag with the checklist's progress.
 An Agent with no briefing to read, from `false` or a command, is stamped onboarded at create.
 
 ### Linked Kit
@@ -122,7 +122,7 @@ Starting an update queues a session on the initialization rail, with a briefing 
 The user picks which upstream changes to take and decides every conflict.
 The agent makes the changes with its own tools; the platform applies nothing.
 The user's own changes are never committed or pushed.
-The update stays pending until the agent reports it done or withdrawn with its MCP tools.
+The update stays pending until the agent reports it done or withdrawn, with `dam kit report-update` or `dam kit cancel-update`.
 The platform reminds the agent once if the update session's turn ends with the update still pending.
 
 ## Guarantees

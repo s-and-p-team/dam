@@ -1,15 +1,14 @@
 import {
   ATTENTION_FEED_LIMIT,
   ATTENTION_PAGE_LIMIT,
-  ownerQuestionNoticeKey,
   type AttentionItem,
   type AttentionList,
   type AttentionService,
   type AttentionSessionPage,
+  type AttentionTreeAgent,
   type CostReviewOffer,
   type DefaultModelNotice,
   type OutageAlertNotice,
-  type OwnerQuestionNotice,
   type SecurityCheckNotice,
   type SecurityCheckReport,
   type SessionMode,
@@ -21,6 +20,7 @@ import type {
   AttentionRecordRow,
   DismissalRow,
 } from "../domain/types.js";
+import { attentionTree } from "../domain/tree.js";
 import type { AttentionRepository } from "../infrastructure/attention-repository.js";
 
 const AGENT_SESSIONS_LIMIT = 50;
@@ -39,6 +39,8 @@ export function toItem(row: AttentionRecordRow): AttentionItem {
     activityAt: row.activityAt?.toISOString() ?? null,
     seenAt: row.seenAt?.toISOString() ?? null,
     working: row.working,
+    failed: row.failed,
+    promptedAt: row.promptedAt?.toISOString() ?? null,
     ...(row.startedBySub && {
       startedBy: {
         sub: row.startedBySub,
@@ -96,20 +98,16 @@ export function createAttentionService(deps: {
   ownerSub: string;
   ownsApproval: (approvalId: string) => Promise<boolean>;
   ownsAgent: (agentId: string) => Promise<boolean>;
+  ownedAgentIds: () => Promise<string[]>;
+  /* UNIT_BOUNDARY_DESCRIPTION: the Restricted Agents a user's key is withheld from: none of their Sessions is shown to it. */
+  withheld?: readonly string[];
+  pinnedKeys: () => Promise<ReadonlySet<string>>;
   defaultModelNotices: () => Promise<DefaultModelNotice[]>;
   outageAlerts: () => Promise<OutageAlertNotice[]>;
   costReviews: () => Promise<CostReviewOffer[]>;
-  ownerQuestions?: () => Promise<OwnerQuestionNotice[]>;
   securityCheck?: () => Promise<SecurityCheckReport | null>;
   log: (message: string) => void;
 }): AttentionService {
-  // UNIT_BOUNDARY_DESCRIPTION: the questions the owner's sub-agents wait on now, or null when they cannot be read, so a failed read never looks like "no question waits" and clears a dismissal.
-  const currentOwnerQuestions = (): Promise<OwnerQuestionNotice[] | null> =>
-    (deps.ownerQuestions?.() ?? Promise.resolve([])).catch((err: Error) => {
-      deps.log(`[attention] sub-agent questions: ${err.message}`);
-      return null;
-    });
-
   // UNIT_BOUNDARY_DESCRIPTION: the security check's report as it stands now, or null when it cannot be read, so a failed read never looks like "nothing to tell" and clears a dismissal.
   const currentSecurityChecks = (): Promise<SecurityCheckReport[] | null> =>
     (deps.securityCheck?.() ?? Promise.resolve(null)).then(
@@ -120,6 +118,9 @@ export function createAttentionService(deps: {
       },
     );
 
+  const shown = (row: AttentionRecordRow): boolean =>
+    !deps.withheld?.includes(row.agentId);
+
   return {
     async listForOwner(): Promise<AttentionList> {
       const [
@@ -128,7 +129,6 @@ export function createAttentionService(deps: {
         notices,
         alerts,
         costReviews,
-        ownerQuestions,
         securityReports,
       ] = await Promise.all([
         deps.repo.listForOwner(deps.ownerSub, ATTENTION_FEED_LIMIT),
@@ -145,7 +145,6 @@ export function createAttentionService(deps: {
           deps.log(`[attention] cost reviews: ${err.message}`);
           return [];
         }),
-        currentOwnerQuestions(),
         currentSecurityChecks(),
       ]);
       const securityChecks =
@@ -155,18 +154,11 @@ export function createAttentionService(deps: {
       const resolved = [
         ...staleDismissals(allDismissals, "default-model", notices),
         ...staleDismissals(allDismissals, "outage-alert", alerts),
-        ...staleDismissals(
-          allDismissals,
-          "owner-question",
-          ownerQuestions?.map((q) => ({ id: ownerQuestionNoticeKey(q) })) ??
-            null,
-        ),
         ...staleDismissals(allDismissals, "security-check", securityChecks),
       ];
       for (const kind of [
         "default-model",
         "outage-alert",
-        "owner-question",
         "security-check",
       ] as const) {
         const ids = resolved
@@ -180,9 +172,8 @@ export function createAttentionService(deps: {
         defaultModels: notices ?? [],
         outageAlerts: alerts ?? [],
         costReviews,
-        ownerQuestions: ownerQuestions ?? [],
         securityChecks: securityChecks ?? [],
-        items: records.map(toItem),
+        items: records.filter(shown).map(toItem),
         dismissed: dismissals.map((d) => ({
           kind: d.kind,
           id: d.itemId,
@@ -201,7 +192,7 @@ export function createAttentionService(deps: {
       const page = rows.slice(0, limit);
       const last = page.at(-1);
       return {
-        items: page.map(toItem),
+        items: page.filter(shown).map(toItem),
         nextCursor:
           rows.length > limit && last
             ? {
@@ -220,6 +211,19 @@ export function createAttentionService(deps: {
         AGENT_SESSIONS_LIMIT,
       );
       return records.map(toItem);
+    },
+
+    async treeForOwner(): Promise<AttentionTreeAgent[]> {
+      const [agentIds, rows, pinnedKeys] = await Promise.all([
+        deps.ownedAgentIds(),
+        deps.repo.listForOwnerTree(deps.ownerSub),
+        deps.pinnedKeys(),
+      ]);
+      return attentionTree(agentIds, rows, pinnedKeys).map((agent) => ({
+        agentId: agent.agentId,
+        recent: agent.recent.map(toItem),
+        more: agent.more,
+      }));
     },
 
     async dismiss({ items }) {
@@ -260,15 +264,6 @@ export function createAttentionService(deps: {
           : [],
       );
 
-      const ownerQuestions = items.filter(
-        (item) => item.kind === "owner-question",
-      );
-      const currentQuestions = new Set(
-        ownerQuestions.length > 0
-          ? ((await currentOwnerQuestions()) ?? []).map(ownerQuestionNoticeKey)
-          : [],
-      );
-
       const securityChecks = items.filter(
         (item) => item.kind === "security-check",
       );
@@ -287,7 +282,6 @@ export function createAttentionService(deps: {
           ...approvals.filter((a) => a.owned).map((a) => a.item),
           ...defaultModels.filter((d) => d.owned).map((d) => d.item),
           ...outageAlerts.filter((item) => currentAlerts.has(item.id)),
-          ...ownerQuestions.filter((item) => currentQuestions.has(item.id)),
           ...securityChecks.filter((item) => currentChecks.has(item.id)),
         ].map((item) => ({ kind: item.kind, itemId: item.id })),
         at,

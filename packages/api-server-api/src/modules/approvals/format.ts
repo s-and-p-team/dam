@@ -1,4 +1,3 @@
-import { wildcardHostReach } from "../egress-rules/types.js";
 import { formatSpendAmount } from "../spend/format.js";
 import type {
   AcpPermissionOption,
@@ -34,22 +33,13 @@ export function describeApprovalPayload(payload: ApprovalPayload): {
     return {
       title: `${payload.method} ${payload.host}${payload.port ? `:${payload.port}` : ""}`,
       subtitle: payload.viaEnvironment
-        ? `${payload.path} · from Environment ${payload.viaEnvironment}`
-        : payload.forAgentId
-          ? `${payload.path} · from a sub-agent of ${payload.forAgentId}`
-          : payload.viaAgentId
-            ? `${payload.path} · via ${payload.viaAgentId}`
-            : payload.path,
+        ? `${payload.path} · from App ${payload.viaEnvironment}`
+        : payload.viaAgentId
+          ? `${payload.path} · via ${payload.viaAgentId}`
+          : payload.path,
     };
   }
   if (payload.kind === "egress_proposal") {
-    if (payload.forAgentId)
-      return {
-        title: payload.widerThanDriver
-          ? `Access to ${payload.host}${payload.port ? `:${payload.port}` : ""}`
-          : `Access to ${wildcardHostReach(payload.host)}`,
-        subtitle: payload.reason,
-      };
     return {
       title: `Proposed rule: ${payload.method} ${payload.host}${payload.port ? `:${payload.port}` : ""}`,
       subtitle: `${payload.path} · ${payload.reason}`,
@@ -65,12 +55,10 @@ export function describeApprovalPayload(payload: ApprovalPayload): {
     return {
       title: `${toolCallObject(payload)} on ${payload.connectionName}`,
       subtitle: payload.viaEnvironment
-        ? `from Environment ${payload.viaEnvironment}`
-        : payload.forAgentId
-          ? `from a sub-agent of ${payload.forAgentId}`
-          : payload.viaAgentId
-            ? `via ${payload.viaAgentId}`
-            : "",
+        ? `from App ${payload.viaEnvironment}`
+        : payload.viaAgentId
+          ? `via ${payload.viaAgentId}`
+          : "",
     };
   }
   if (payload.kind === "slack_post") {

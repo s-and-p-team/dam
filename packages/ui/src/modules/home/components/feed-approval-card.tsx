@@ -5,16 +5,15 @@ import { cn } from "@/lib/utils";
 
 import { AgentAvatar } from "../../agents/components/avatar/agent-avatar.js";
 import { ApprovalActionsMenu } from "../../approvals/components/approval-actions-menu.js";
-import { ChildRuleRows } from "../../approvals/components/child-rule-rows.js";
+import { ApprovalDetailText } from "../../approvals/components/approval-detail-text.js";
+import { EgressRequestContent } from "../../approvals/components/egress-request-content.js";
 import { SlackPostPreview } from "../../approvals/components/slack-post-preview.js";
 import { useApprovalActions } from "../../approvals/hooks/use-approval-actions.js";
 import { useAppConnections } from "../../connections/api/queries.js";
 import {
-  approvalDetail,
   approvalHeadline,
   approvalHideHint,
   approvalReason,
-  childRulesGroupCopy,
   isRefusedLabel,
 } from "../lib/approval-copy.js";
 import { FeedToolCallCard } from "./feed-tool-call-card.js";
@@ -22,7 +21,6 @@ import { FeedToolCallCard } from "./feed-tool-call-card.js";
 export interface FeedApprovalCardProps {
   approval: ApprovalView;
   ids?: readonly string[];
-  members?: readonly ApprovalView[];
   agentName: string;
   avatarName: string | undefined;
   avatar: string | null | undefined;
@@ -44,7 +42,6 @@ export function FeedApprovalCard(props: FeedApprovalCardProps) {
 function FeedRequestCard({
   approval,
   ids = [approval.id],
-  members = [approval],
   agentName,
   avatarName,
   avatar,
@@ -55,8 +52,10 @@ function FeedRequestCard({
 }: FeedApprovalCardProps) {
   const { actions, primary, inflight, hostLabel, expiredNote, openSettings } =
     useApprovalActions(approval, ids);
-  const grouped = childRulesGroupCopy(members);
-  const reason = grouped?.reason ?? approvalReason(approval);
+  const flaggedSearch =
+    approval.payload.kind === "web_search" &&
+    approval.payload.flagged !== undefined;
+  const reason = approvalReason(approval);
   const { data: connections } = useAppConnections();
   const connectionName = (id: string) =>
     connections?.find((connection) => connection.id === id)?.name;
@@ -99,11 +98,7 @@ function FeedRequestCard({
         </button>
       </div>
 
-      {grouped ? (
-        <div className="mt-3">
-          <ChildRuleRows approvals={members} />
-        </div>
-      ) : approval.payload.kind === "slack_post" ? (
+      {approval.payload.kind === "slack_post" ? (
         <div className="mt-3">
           <SlackPostPreview payload={approval.payload} sender={agentName} />
         </div>
@@ -112,10 +107,15 @@ function FeedRequestCard({
           <span
             className={cn(
               "min-w-0 font-mono text-sm text-muted-foreground",
-              approval.type !== "spend_limit" && "truncate",
+              flaggedSearch
+                ? "break-all"
+                : approval.type !== "spend_limit" && "truncate",
             )}
           >
-            {approvalDetail(approval, connectionName)}
+            <ApprovalDetailText
+              approval={approval}
+              connectionName={connectionName}
+            />
           </span>
           {ids.length > 1 && (
             <span className="ml-auto shrink-0 text-sm text-muted-foreground">
@@ -134,6 +134,7 @@ function FeedRequestCard({
         </p>
       )}
 
+      <EgressRequestContent approval={approval} className="mt-2" />
       {expiredNote && (
         <p className="mt-2 text-sm text-muted-foreground">{expiredNote}</p>
       )}

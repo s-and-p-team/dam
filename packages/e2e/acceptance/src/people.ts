@@ -1,13 +1,18 @@
 import { expect } from "@playwright/test";
+import {
+  type Account,
+  acceptTerms,
+  type ApiClient,
+  createRefreshingApiClient,
+  tokenSource,
+} from "e2e-shared";
 
-import { type Api, apiFor, tokenSource } from "./api.js";
-import type { Account } from "./auth.js";
 import { accountPassword, accountSlots, mockTemplateId } from "./config.js";
 
 export const personas = ["Ada", "Ben", "Jo", "Kim"] as const;
 
 /** UNIT_BOUNDARY_DESCRIPTION: the persona who has never accepted the Terms of Use: nothing in the suite accepts them for Kim. */
-export const newcomer = "Kim";
+const newcomer = "Kim";
 
 const providerTemplateId = "openai";
 
@@ -17,11 +22,25 @@ export interface Person {
   persona: Persona;
   account: Account;
   token: () => Promise<string>;
-  api: Api;
+  api: ApiClient;
   acceptedTerms: boolean;
 }
 
-export function accountOf(persona: Persona, slot: number): Account {
+/** UNIT_BOUNDARY_DESCRIPTION: the email in a person's access token, by which an owner names them an Agent Editor. An Editor List matches only a verified email, so a token whose email is missing or not verified fails here and says so, instead of later as an agent that was never shared. */
+export async function emailOf(person: Person): Promise<string> {
+  const claims = JSON.parse(
+    Buffer.from((await person.token()).split(".")[1], "base64url").toString(
+      "utf8",
+    ),
+  ) as { email?: unknown; email_verified?: unknown };
+  if (typeof claims.email !== "string" || claims.email_verified !== true)
+    throw new Error(
+      `${person.account.username} signs in with no verified email (email ${String(claims.email)}, email_verified ${String(claims.email_verified)}): an Agent Editor matches only a verified one`,
+    );
+  return claims.email.trim().toLowerCase();
+}
+
+function accountOf(persona: Persona, slot: number): Account {
   if (slot >= accountSlots)
     throw new Error(
       `worker slot ${slot} has no accounts: the install provisions ${accountSlots} slots (helm/values-e2e.yaml)`,
@@ -32,14 +51,24 @@ export function accountOf(persona: Persona, slot: number): Account {
   };
 }
 
-async function leaveNoAssistant(api: Api): Promise<void> {
+/* UNIT_BOUNDARY_DESCRIPTION: deletes one of the persona's Agents, or finds it gone already: one the previous worker's cleanup was still removing is not found by the time its turn comes, and that is what the cleanup wants. Any other failure still fails. */
+async function deleteUnlessGone(api: ApiClient, id: string): Promise<void> {
+  try {
+    await api.agents.delete.mutate({ id });
+  } catch (error) {
+    const code = (error as { data?: { code?: string } }).data?.code;
+    if (code !== "NOT_FOUND") throw error;
+  }
+}
+
+async function leaveNoAssistant(api: ApiClient): Promise<void> {
   const deadline = Date.now() + 60_000;
   let state = await api.assistants.state.query();
   while ((state === null || !state.ready) && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     state = await api.assistants.state.query();
   }
-  if (state !== null) await api.agents.delete.mutate({ id: state.agentId });
+  if (state !== null) await deleteUnlessGone(api, state.agentId);
 }
 
 function warmPrefix(persona: Persona): string {
@@ -59,11 +88,10 @@ export async function preparePerson(
 ): Promise<Person> {
   const account = accountOf(persona, slot);
   const token = tokenSource(account);
-  const api = apiFor(token);
+  const api = createRefreshingApiClient(token);
   if (persona === newcomer)
     return { persona, account, token, api, acceptedTerms: false };
-  const terms = await api.terms.current.query();
-  await api.terms.accept.mutate({ version: terms.version });
+  await acceptTerms(api);
   await leaveNoAssistant(api);
   if (
     !(await api.connections.list.query()).some(
@@ -79,8 +107,7 @@ export async function preparePerson(
   const isWarm = (description: string | undefined) =>
     description?.startsWith(warmPrefix(persona)) ?? false;
   for (const agent of await api.agents.list.query())
-    if (!isWarm(agent.description))
-      await api.agents.delete.mutate({ id: agent.id });
+    if (!isWarm(agent.description)) await deleteUnlessGone(api, agent.id);
   await expect
     .poll(
       async () =>
@@ -112,23 +139,4 @@ export async function warmMockAgent(
     templateId: mockTemplateId,
   });
   return created.id;
-}
-
-/** UNIT_BOUNDARY_DESCRIPTION: the knowledge base a persona's slot keeps booted across examples, which shares its folder "wiki": a knowledge base's share roots are fixed when it is made, so one made per example would boot a machine each time. */
-export async function warmKnowledgeBase(person: Person): Promise<string> {
-  const marker = `${warmPrefix(person.persona)}kb`;
-  const kept = (await person.api.agents.list.query()).find(
-    (a) => a.description === marker,
-  );
-  const id =
-    kept?.id ??
-    (
-      await person.api.agents.create.mutate({
-        name: `kb-${person.account.username}`,
-        description: marker,
-        templateId: mockTemplateId,
-        kbShareRoots: ["wiki"],
-      })
-    ).id;
-  return id;
 }

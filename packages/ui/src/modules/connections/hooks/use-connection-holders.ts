@@ -14,6 +14,7 @@ export interface ConnectionHolder {
   id: string;
   name: string;
   description?: string;
+  restricted?: boolean;
   toolAccess?: GrantToolAccess;
   toolAnswers?: GrantToolAnswer[];
   toolOrigins?: GrantToolOrigin[];
@@ -52,6 +53,7 @@ export function useConnectionHolders(): ConnectionHolders | null {
               id: agent.id,
               name: agent.name,
               ...(agent.description && { description: agent.description }),
+              ...(agent.restricted && { restricted: true }),
               ...(toolAccess && { toolAccess }),
               ...(toolAnswers && { toolAnswers }),
               ...(toolOrigins && { toolOrigins }),

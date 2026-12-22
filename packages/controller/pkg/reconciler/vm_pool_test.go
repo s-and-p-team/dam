@@ -114,8 +114,7 @@ func TestAnUnreadUserBudgetLeavesTheRunnerItHasAlone(t *testing.T) {
 	})
 	require.NoError(t, r.applyRunnerPVC(ctx, testOwner))
 	require.NoError(t, r.applyRunnerDeployment(ctx, testOwner, r.runnerOwnerRef(ctx), true, nil))
-	before, err := r.client.AppsV1().Deployments("test-agents").Get(ctx, r.runnerName(testOwner), metav1.GetOptions{})
-	require.NoError(t, err)
+	before := runnerDep(t, r, testOwner)
 	require.Equal(t, "4Gi", before.Spec.Template.Spec.Containers[0].Resources.Limits.Memory().String())
 
 	unread := true
@@ -128,8 +127,7 @@ func TestAnUnreadUserBudgetLeavesTheRunnerItHasAlone(t *testing.T) {
 	r.vmPools.Delete(testOwner)
 
 	require.NoError(t, r.applyRunnerDeployment(ctx, testOwner, r.runnerOwnerRef(ctx), true, nil))
-	after, err := r.client.AppsV1().Deployments("test-agents").Get(ctx, r.runnerName(testOwner), metav1.GetOptions{})
-	require.NoError(t, err)
+	after := runnerDep(t, r, testOwner)
 	assert.Equal(t, "4Gi", after.Spec.Template.Spec.Containers[0].Resources.Limits.Memory().String(),
 		"the runner's limit fell to the install's default under the machines running on it")
 	assert.Equal(t, before.Annotations[annRunnerTemplate], after.Annotations[annRunnerTemplate],
@@ -401,8 +399,7 @@ func TestAUserBudgetMemoryResizesTheRunnerPodInPlace(t *testing.T) {
 	clusterResizesPods(r, true)
 	runnerPod(t, r, "1Gi", "16Gi")
 	require.NoError(t, r.Reconcile(ctx, agent))
-	dep, err := r.client.AppsV1().Deployments("test-agents").Get(ctx, r.runnerName(testOwner), metav1.GetOptions{})
-	require.NoError(t, err)
+	dep := runnerDep(t, r, testOwner)
 	template := dep.Annotations[annRunnerTemplate]
 
 	applyUserBudget(t, r, testOwner, apiv1.UserBudgetSpec{Memory: new(resource.MustParse("24Gi"))})
@@ -410,11 +407,9 @@ func TestAUserBudgetMemoryResizesTheRunnerPodInPlace(t *testing.T) {
 	require.NoError(t, r.Reconcile(ctx, agent))
 	limit := runnerPodResources(t, r).Limits[corev1.ResourceMemory]
 	assert.Equal(t, "24Gi", limit.String())
-	dep, err = r.client.AppsV1().Deployments("test-agents").Get(ctx, r.runnerName(testOwner), metav1.GetOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, template, dep.Annotations[annRunnerTemplate], "the pool change rolled the runner")
+	assert.Equal(t, template, runnerDep(t, r, testOwner).Annotations[annRunnerTemplate], "the pool change rolled the runner")
 
-	r.noteMachineUse(agent.Name, vmrunner.MachineStatus{State: vmrunner.StateRunning, CPUs: 4, MemoryMiB: 12032, UsedMiB: 10000})
+	r.noteMachineUse(agent.Name, "", vmrunner.MachineStatus{State: vmrunner.StateRunning, CPUs: 4, MemoryMiB: 12032, UsedMiB: 10000})
 	applyUserBudget(t, r, testOwner, apiv1.UserBudgetSpec{Memory: new(resource.MustParse("4Gi"))})
 	r.refreshVMPool(ctx, testOwner)
 	require.NoError(t, r.Reconcile(ctx, agent))
@@ -425,8 +420,8 @@ func TestAUserBudgetMemoryResizesTheRunnerPodInPlace(t *testing.T) {
 	assert.Equal(t, (4096-512)/2, size)
 }
 
-// TEST_SCENARIO: runners rendered before the roll left their memory out carry a hash that covers the memory limit and request they were rendered with — the install's, even for an owner whose UserBudget already set `memory`. They have the pod the controller renders now in all but the memory the resize sets in place, so they must be recognised from their own template rather than rolled, which would reboot every machine of the owner. A pool below the install's request clamps the rendered request, which must not change the hash either.
-func TestTheRollHashLeavesTheMemoryOutAndKnowsTheOldOne(t *testing.T) {
+// TEST_SCENARIO: the roll hash leaves memory out because memory resizes in place; raising the pool or clamping a pool below the install's request must not change the hash.
+func TestTheRollHashLeavesTheMemoryOut(t *testing.T) {
 	spec := func(request, limit string) appsv1.DeploymentSpec {
 		return appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
 			Name: vmRunnerComponent, Image: "runner:1",
@@ -444,59 +439,6 @@ func TestTheRollHashLeavesTheMemoryOutAndKnowsTheOldOne(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, install, raised)
 	assert.Equal(t, install, belowRequest, "a pool below the install's request rolled the runner")
-
-	before := spec("8Gi", "16Gi")
-	before.Template.Spec.Containers[0].Image = ""
-	old, err := runnerTemplateHash(before)
-	require.NoError(t, err)
-	assert.NotEqual(t, old, install)
-	assert.Contains(t, legacyRunnerTemplateHashes(spec("8Gi", "16Gi"), spec("8Gi", "16Gi")), old)
-	assert.Contains(t, legacyRunnerTemplateHashes(spec("4Gi", "4Gi"), spec("8Gi", "16Gi")), old,
-		"an owner whose UserBudget already set memory was rendered at the install's memory, so the upgrade must not roll them")
-	changed := spec("4Gi", "4Gi")
-	changed.Template.Spec.Containers[0].Args = []string{"--boot-mib=1024"}
-	assert.NotContains(t, legacyRunnerTemplateHashes(changed, spec("8Gi", "16Gi")), old, "a real pod change still rolls")
-}
-
-// TEST_SCENARIO: an install that sets the runner's own CPU resources rendered a template that carried them, and the roll hash covered them until this controller left CPU out to move it in place. Upgrading must not read that earlier hash as a changed pod: every runner of such an install would roll, rebooting every machine of every owner at once.
-func TestTheRollHashKnowsTheOldOneThatCoveredCPU(t *testing.T) {
-	cpu := func(request, limit, memRequest, memLimit string) appsv1.DeploymentSpec {
-		return appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
-			Name: vmRunnerComponent, Image: "runner:1",
-			Resources: corev1.ResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(request), corev1.ResourceMemory: resource.MustParse(memRequest)},
-				Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(limit), corev1.ResourceMemory: resource.MustParse(memLimit)},
-			},
-		}}}}}
-	}
-	before := cpu("2", "12", "8Gi", "16Gi")
-	before.Template.Spec.Containers[0].Image = ""
-	old, err := runnerTemplateHash(before)
-	require.NoError(t, err)
-	now, err := runnerTemplateHash(runnerRollSpec(cpu("2", "12", "8Gi", "16Gi")))
-	require.NoError(t, err)
-	assert.NotEqual(t, old, now, "the render alone reads the old hash as a changed pod")
-
-	// TEST_SCENARIO: the runner out there now carries the hash the release before this one wrote, which dropped memory and kept CPU, so both vintages must be recognised.
-	today := appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
-		Name: vmRunnerComponent,
-		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
-			Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("12")},
-		},
-	}}}}}
-	shipped, err := runnerTemplateHash(today)
-	require.NoError(t, err)
-	assert.NotEqual(t, shipped, old, "the two vintages differ")
-	assert.Contains(t, legacyRunnerTemplateHashes(cpu("2", "12", "8Gi", "16Gi"), cpu("2", "12", "8Gi", "16Gi")), old,
-		"the vintage that covered memory and CPU")
-	assert.Contains(t, legacyRunnerTemplateHashes(cpu("2", "12", "8Gi", "16Gi"), cpu("2", "12", "8Gi", "16Gi")), shipped,
-		"the vintage a runner out there carries now, which covered CPU alone")
-	assert.Contains(t, legacyRunnerTemplateHashes(cpu("0", "24", "2Gi", "16Gi"), cpu("2", "12", "8Gi", "16Gi")), old,
-		"a pod the controller now renders at the owner's pool and with no request is still the pod it had, in all but what the resize sets")
-	changed := cpu("2", "12", "8Gi", "16Gi")
-	changed.Template.Spec.Containers[0].Args = []string{"--boot-mib=1024"}
-	assert.NotContains(t, legacyRunnerTemplateHashes(changed, cpu("2", "12", "8Gi", "16Gi")), old, "a real pod change still rolls")
 }
 
 // TEST_SCENARIO: a UserBudget that changes only `cpu` must reach the running runner pod within one memory pass, not wait for one of the owner's agents to start or stop.
@@ -520,8 +462,7 @@ func TestACPUOnlyUserBudgetChangeResizesWithinOneMemoryPass(t *testing.T) {
 	}
 	_, moved := r.ownerMemoryPass(ctx, testOwner, []*apiv1.Agent{agent}, nil)
 	require.False(t, moved, "a pod already sized for its machines")
-	dep, err := r.client.AppsV1().Deployments("test-agents").Get(ctx, r.runnerName(testOwner), metav1.GetOptions{})
-	require.NoError(t, err)
+	dep := runnerDep(t, r, testOwner)
 	template := dep.Annotations[annRunnerTemplate]
 
 	applyUserBudget(t, r, testOwner, apiv1.UserBudgetSpec{CPU: new(resource.MustParse("6"))})
@@ -531,9 +472,7 @@ func TestACPUOnlyUserBudgetChangeResizesWithinOneMemoryPass(t *testing.T) {
 	require.NoError(t, r.Reconcile(ctx, agent))
 	cpu := runnerPodResources(t, r).Limits[corev1.ResourceCPU]
 	assert.Equal(t, "6", cpu.String())
-	dep, err = r.client.AppsV1().Deployments("test-agents").Get(ctx, r.runnerName(testOwner), metav1.GetOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, template, dep.Annotations[annRunnerTemplate], "the CPU pool change rolled the runner")
+	assert.Equal(t, template, runnerDep(t, r, testOwner).Annotations[annRunnerTemplate], "the CPU pool change rolled the runner")
 }
 
 // TEST_SCENARIO: an owner whose pool was read while they had no override, and whose UserBudget then sets `storage` while they have no runner, gets their first claim at the override: the memory pass never reads an owner with nothing running, and a claim built at the install's ceiling would keep that size for good.

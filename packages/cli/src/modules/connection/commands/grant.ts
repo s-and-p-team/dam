@@ -4,7 +4,9 @@ import type {
   GrantScope,
   GrantToolAccess,
 } from "api-server-api";
+import { trpcCall } from "../../shared/trpc/classify.js";
 import { exitOnServiceError } from "../../shared/trpc/print.js";
+import type { TrpcClient } from "../../shared/trpc/trpc-client.js";
 import { EXIT_INVALID_INPUT, EXIT_SUCCESS } from "../../shared/exit-codes.js";
 import {
   audienceOf,
@@ -13,7 +15,10 @@ import {
   sharingUnchecked,
   sharingWarning,
 } from "../../sharing/index.js";
-import { resolveConnectionRef } from "../domain/connection-ref.js";
+import {
+  CONNECTION_ID_PREFIX,
+  resolveConnectionRef,
+} from "../domain/connection-ref.js";
 import {
   formatToolAccess,
   writesWithoutAsking,
@@ -26,8 +31,8 @@ import {
   scopeFlagsHint,
 } from "../domain/github-parent.js";
 import type { AgentGrant } from "../domain/default-account.js";
-import type { ConnectionService } from "../services/connection-service.js";
 import {
+  readAgentGrants,
   resolveAgentConnections,
   type ConnectionCommandDeps,
 } from "./resolve-agent-connections.js";
@@ -86,36 +91,52 @@ export function buildGrantCommand(
           process.exit(EXIT_INVALID_INPUT);
         }
 
-        const { host, agent, svc, connections } = await resolveAgentConnections(
-          deps,
-          ref,
-          opts.server,
-        );
+        const { host, agent, trpc, connections, among } =
+          await resolveAgentConnections(deps, ref, opts.server, "granting");
         const connectionIds: string[] = [];
         const unknown: string[] = [];
+        /* UNIT_BOUNDARY_DESCRIPTION: a caller that reads only what the parent holds cannot tell a connection of its owner's from one that does not exist. An id it names is therefore sent as it is, and the server, which holds every grant to what the granting principal holds, answers; only a name that matches nothing is refused here. */
         for (const r of requested) {
           const match = resolveConnectionRef(connections, r);
           if (match) connectionIds.push(match.id);
+          else if (among.kind === "agent" && r.startsWith(CONNECTION_ID_PREFIX))
+            connectionIds.push(r);
           else unknown.push(r);
         }
         if (unknown.length > 0) {
           process.stderr.write(
-            `error: unknown connection id or name: ${unknown.join(", ")}\n`,
-          );
-          process.stderr.write(
-            "hint: run `dam connection list` to see ids and names\n",
+            among.kind === "account"
+              ? `error: unknown connection id or name: ${unknown.join(", ")}\n` +
+                  "hint: run `dam connection list` to see ids and names\n"
+              : `error: no connection of that name among the ones the parent of ${agent.name} holds: ${unknown.join(", ")}\n` +
+                  `hint: this key cannot list the account's connections, so it grants ${agent.name} only a connection its parent holds; run \`dam connection list ${among.agentId}\` to see them\n`,
           );
           process.exit(EXIT_INVALID_INPUT);
         }
 
-        const res = await svc.grant(agent.id, connectionIds);
+        /* UNIT_BOUNDARY_DESCRIPTION: the grant is sent as a change that names only the connections given, so the command never rewrites or removes a grant it did not name. The set it prints is what the Agent held before, with those added. */
+        const res = await trpcCall(async () => {
+          const current = (
+            await trpc.connections.getAgentConnections.query({
+              agentId: agent.id,
+            })
+          ).connections.map((c) => c.connectionId);
+          await trpc.connections.updateAgentConnections.mutate({
+            agentId: agent.id,
+            grant: connectionIds,
+            revoke: [],
+          });
+          return Array.from(
+            new Set([...current, ...connectionIds]),
+          ) as readonly string[];
+        });
         exitOnServiceError(res, host);
 
         const named = connections.filter((c) => connectionIds.includes(c.id));
         const mcp = named.filter((c) => c.toolAccess !== undefined);
         const accounts = named.filter((c) => grantScopeKindOf(c) !== undefined);
         const after = await grantsAfter(
-          svc,
+          trpc,
           agent,
           mcp.length > 0 || accounts.length > 0,
         );
@@ -202,12 +223,12 @@ export function buildGrantCommand(
 
 /* UNIT_BOUNDARY_DESCRIPTION: the Agent's grants as the server stored them, read once after the grant when something granted has more to show than its name. A read that fails is said, and nothing is shown for it. */
 async function grantsAfter(
-  svc: ConnectionService,
+  trpc: TrpcClient,
   agent: { id: string; name: string },
   wanted: boolean,
 ): Promise<readonly AgentGrant[] | null> {
   if (!wanted) return null;
-  const grants = await svc.agentGrants(agent.id);
+  const grants = await readAgentGrants(trpc, agent.id);
   if (grants.ok) return grants.value;
   process.stderr.write(
     `note: couldn't read what the agent got after the grant (${grants.error.reason}); ` +

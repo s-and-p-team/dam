@@ -43,7 +43,7 @@ function grantOf(mode: ToolMode): GrantedConnection {
     ],
     toolAccess: { mode, tools: null, listedAt: null, listError: null },
   } as unknown as Connection;
-  return { connection, toolAccess: null };
+  return { channels: null, connection, toolAccess: null };
 }
 
 const write = {

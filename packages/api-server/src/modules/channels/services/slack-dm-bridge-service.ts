@@ -34,6 +34,7 @@ export type SlackDmFailureCode =
   | "agent-not-found"
   | "linked-to-another-account"
   | "linked-to-another-workspace"
+  | "opted-out"
   | "not-a-direct-message"
   | "slack-failed";
 
@@ -102,7 +103,12 @@ export interface SlackDmBridgeStore {
           teamId: string | null;
         };
       }
+    | { ok: false; code: "opted-out" }
   >;
+  /* UNIT_BOUNDARY_DESCRIPTION: whether this person closed their DM with the app
+   *  in this workspace, which is what keeps the one-click proof from vouching for
+   *  an account its owner walked away from. */
+  optedOut(teamId: string, slackUserId: string): Promise<boolean>;
   find(
     agentId: string,
     teamId: string,
@@ -203,6 +209,10 @@ export interface SlackDmBridgePorts {
     slackChannelId: string,
     text: string,
   ) => Promise<"sent" | "refused" | "unknown">;
+  /* UNIT_BOUNDARY_DESCRIPTION: the web app's page for an Agent, where its owner
+   * changes what it does — the page the DM's hello links instead of naming a
+   * place the person has to find. */
+  webUrlOf: (agentId: string) => string;
   brandShort: string;
 }
 
@@ -522,10 +532,10 @@ export function createSlackDmBridgeService(
     let channelId: string;
     try {
       channelId = await deps.openDirectMessage(slackUserId, teamId);
-    } catch (err) {
+    } catch {
       return refusal(
         "slack-failed",
-        `Slack could not open the direct message: ${err instanceof Error ? err.message : String(err)}`,
+        "Slack could not open the direct message.",
       );
     }
     const info = await deps.conversationInfo(channelId, teamId);
@@ -584,6 +594,11 @@ export function createSlackDmBridgeService(
       insertEmailLink: state.state === "pairable",
     });
     if (!settled.ok) {
+      if (settled.code === "opted-out")
+        return refusal(
+          "opted-out",
+          "You disconnected this DM, so press Get started in it to connect again.",
+        );
       const code = settled.code;
       return refusal(
         code,
@@ -620,6 +635,7 @@ export function createSlackDmBridgeService(
             slackDmHello({
               agentName: agent.name,
               brandShort: deps.brandShort,
+              webUrl: deps.webUrlOf(input.agentId),
               purpose: input.purpose,
               isDefault: settled.binding.isDefault,
               otherAgentsBound,
@@ -672,6 +688,9 @@ export function createSlackDmBridgeService(
       if (!deps.slackConfigured || !deps.trustedWorkspaces.includes(teamId))
         return false;
       const proof = (async () => {
+        /* UNIT_BOUNDARY_DESCRIPTION: the person closed their DM here, so no
+         * mailbox match may stand in for their own confirmation. */
+        if (await deps.bridges.optedOut(teamId, slackUserId)) return false;
         const [workspace] = (await searchableWorkspaces(teamId)).workspaces;
         if (!workspace) return false;
         const email = await deps.verifiedEmailOf(keycloakSub);

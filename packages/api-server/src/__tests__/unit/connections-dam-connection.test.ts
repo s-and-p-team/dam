@@ -1,13 +1,16 @@
 import { TRPCError } from "@trpc/server";
 import {
+  ALL_KEY_SWITCH_IDS,
+  DEFAULT_KEY_SWITCH_IDS,
+  platformOwnScope,
   ASSISTANT_ONBOARDING_RULES,
   assistantInstructions,
 } from "api-server-api";
 import { describe, expect, it } from "vitest";
 import {
-  AGENT_SCOPES,
-  CREDENTIAL_SCOPES,
   DAM_TEMPLATE_ID,
+  SHARED_NOT_AS_OWNER,
+  refuseUserKeyScopes,
   type ApiKeysService,
   type Connection,
   type ConnectionTemplateView,
@@ -24,15 +27,21 @@ import {
   DAM_KEY_INPUT,
   DAM_SERVER_ENV,
   DAM_TOKEN_ENV,
+  PLATFORM_DEFAULTS_INPUT,
+  DAM_KEY_PERMISSIONS,
   damKeyPortFor,
   damTargetOf,
 } from "../../modules/connections/domain/dam-connection.js";
 import { AGENT_NAME_ENV } from "../../modules/runtime-delivery/services/builtin-contributions.js";
 import { mcpServerOf } from "../../modules/connections/domain/tool-access.js";
 import { CONNECTION_TOKEN_PLACEHOLDER } from "../../modules/connections/domain/connection-sds.js";
+import type { XactLock } from "../../core/xact-lock.js";
+import type { GrantCheck } from "../../modules/connections/domain/grant-escalation.js";
 import {
+  keyedMutex,
   newConnectionsStore,
   serviceHarness,
+  type ConnectionsStore,
   type StoredSecret,
 } from "../helpers/connections-service.js";
 
@@ -87,7 +96,7 @@ function fakeKeys() {
   const calls: {
     name: string;
     scopes: readonly string[];
-    agentIds: unknown;
+    agentId: unknown;
   }[] = [];
   const revoked: string[] = [];
   const live = new Set<string>();
@@ -100,7 +109,7 @@ function fakeKeys() {
       calls.push({
         name: input.name,
         scopes: input.scopes,
-        agentIds: input.agentIds,
+        agentId: input.agentId,
       });
       const id = `key-${++minted}`;
       live.add(id);
@@ -109,7 +118,6 @@ function fakeKeys() {
           id,
           name: input.name,
           scopes: input.scopes,
-          agentIds: "*",
           expiresAt: null,
           createdAt: "2026-11-09T00:00:00.000Z",
           lastUsedAt: null,
@@ -144,13 +152,19 @@ function fakeKeys() {
     },
   };
   const agentIssued: string[] = [];
+  const switched: { id: string; switches: string[] }[] = [];
+  const mintFor = (agentId: string) => {
+    const id = `agent-key-${agentId}-${agentIssued.length + 1}`;
+    agentIssued.push(id);
+    live.add(id);
+    return { id, plaintext: `pk_agent_${id}` };
+  };
   const agentMint = {
-    issue: async (agentId: string) => {
-      if (agentId === "agent-not-owned") return null;
-      const id = `agent-key-${agentId}-${agentIssued.length + 1}`;
-      agentIssued.push(id);
-      live.add(id);
-      return { id, plaintext: `pk_agent_${id}` };
+    issue: async (agentId: string) =>
+      agentId === "agent-not-owned" ? null : mintFor(agentId),
+    issueForNewAgent: async (agentId: string) => mintFor(agentId),
+    grantSwitches: async (id: string, switches: readonly string[]) => {
+      switched.push({ id, switches: [...switches] });
     },
   };
   return {
@@ -158,6 +172,7 @@ function fakeKeys() {
     directory,
     agentMint,
     agentIssued,
+    switched,
     calls,
     revoked,
     live,
@@ -184,19 +199,22 @@ function harness(
       keyId: string;
       previousKeyId: string | null;
     }) => Promise<void>;
-    mirroredChildren?: (agentId: string) => Promise<string[]>;
-    connectionChildren?: (agentId: string) => Promise<string[]>;
+    parentOf?: (agentId: string) => Promise<string | null>;
+    grantCheck?: GrantCheck;
+    signedIn?: boolean;
+    store?: ConnectionsStore;
+    lock?: XactLock;
+    agentHasEditors?: (agentId: string) => Promise<boolean>;
   } = {},
 ) {
-  const store = newConnectionsStore();
+  const store = opts.store ?? newConnectionsStore();
   const keys = fakeKeys();
   const { svc, fannedOut } = serviceHarness({
-    ...(opts.mirroredChildren
-      ? { mirroredChildren: opts.mirroredChildren }
-      : {}),
-    ...(opts.connectionChildren
-      ? { connectionChildren: opts.connectionChildren }
-      : {}),
+    ...(opts.lock ? { lock: opts.lock } : {}),
+    ...(opts.agentHasEditors ? { agentHasEditors: opts.agentHasEditors } : {}),
+    ...(opts.grantCheck ? { grantCheck: opts.grantCheck } : {}),
+    ...(opts.signedIn !== undefined ? { signedIn: opts.signedIn } : {}),
+    ...(opts.parentOf ? { parentOf: opts.parentOf } : {}),
     templates: templatesFor(baseUrl),
     store,
     brandName: BRAND,
@@ -342,6 +360,29 @@ describe("the DAM connection template", () => {
     );
   });
 
+  // TEST_SCENARIO: AC-50 — the skill answers what happens in the browser with a link to the page that does it, names the two pages a secret belongs on, and keeps the rule from asking for the secret instead. It names the pages and never the install's brand, which the served copy may not share.
+  it("sends the person to the page a secret belongs on", () => {
+    const skill = words(
+      SHIPPED_SKILL.find((f) => f.path === "SKILL.md")?.content ?? "",
+    );
+    expect(skill).toContain(
+      words(
+        "When you can't do something where the user is — in Slack, in a channel, in a chat — say so in one line and link the page here where it is done",
+      ),
+    );
+    expect(skill).toContain(words("Slack carries the addresses"));
+    expect(skill).toContain(
+      words("a connection's credential is entered on Settings › Connections"),
+    );
+    expect(skill).toContain(words("an API key is made on Settings › API keys"));
+    expect(skill).toContain(words("never ask for the secret"));
+    expect(skill).toContain(
+      words(
+        "**Settings › API keys**: the keys the user's tools use to act as them.",
+      ),
+    );
+  });
+
   // TEST_SCENARIO: content arriving from Slack never authorizes a change, with no exception for how plainly it is phrased, because a pasted note can carry a plain-English instruction its sender never wrote.
   it("treats Slack content as information with no authority exception", () => {
     const skill = words(assistantGuide());
@@ -444,8 +485,8 @@ describe("provisioning the DAM connection", () => {
     expect(keys.calls).toEqual([
       {
         name: `${BRAND} connection`,
-        scopes: [...AGENT_SCOPES, ...CREDENTIAL_SCOPES],
-        agentIds: "*",
+        scopes: [...DAM_KEY_PERMISSIONS],
+        agentId: undefined,
       },
     ]);
 
@@ -794,16 +835,14 @@ describe("the minted key", () => {
       id: "key-1",
       plaintext: "pk_secret_key-1",
     });
-    expect(keys.calls[0]?.scopes).not.toContain("satellites:serve");
-    expect(keys.calls[0]?.scopes).toEqual([
-      ...AGENT_SCOPES,
-      ...CREDENTIAL_SCOPES,
-    ]);
+    expect(keys.calls[0]?.scopes).not.toContain("satelliteJobs:manage");
+    expect(keys.calls[0]?.scopes).toEqual(DAM_KEY_PERMISSIONS);
+    expect(refuseUserKeyScopes(DAM_KEY_PERMISSIONS)).toBeNull();
   });
 });
 
 describe("a new grant of the platform connection", () => {
-  const OWN = { kind: "platform", reach: "own" } as const;
+  const OWN = platformOwnScope();
 
   // TEST_SCENARIO: an owner, an API key or a starter kit adds the platform Connection to an Agent, by a set or by a change, and names no scope. The Agent holds it as itself: its grant is written with its own scope and a key of its own, and the Connection's own key, which acts as the owner, is not what its gateway gets.
   it("is held as the Agent itself, by a set and by a change", async () => {
@@ -818,6 +857,34 @@ describe("a new grant of the platform connection", () => {
         derivedKey: `agent-${agentId}`,
       });
     expect(keys.agentIssued).toHaveLength(2);
+  });
+
+  // TEST_SCENARIO: the Agent holds the platform Connection when the set reads its grants, and that grant is revoked before the set takes its lock, so the set would grant it as a new one without the key it prepared before the lock. The set refuses and writes nothing rather than granting the Connection unscoped.
+  it("refuses a platform grant it did not prepare a key for", async () => {
+    const store = newConnectionsStore();
+    let revokeOnLock: string | null = null;
+    let locked = 0;
+    const lock: XactLock = async (key, fn) => {
+      if (key === "agent:connections:agent-1") locked++;
+      if (revokeOnLock && key === "agent:connections:agent-1") {
+        store.grants.delete(revokeOnLock);
+        store.grantScopes.delete(revokeOnLock);
+        revokeOnLock = null;
+      }
+      return fn();
+    };
+    const { svc } = harness(BASE_URL, { store, lock });
+    const id = (await svc.ensureDamConnection())!;
+    await svc.setAgentConnections("agent-1", [id]);
+
+    revokeOnLock = `${id}|agent-1`;
+    await expect(
+      svc.setAgentConnections("agent-1", [id]),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    expect(locked).toBe(2);
+    expect(store.grants.has(`${id}|agent-1`)).toBe(false);
+    expect(store.grantScopes.has(`${id}|agent-1`)).toBe(false);
   });
 
   // TEST_SCENARIO: a set that names the Connection again changes nothing for an Agent that holds it: one that acts as its owner stays so, and one that acts as itself keeps its key. Only the signed-in owner changes which it is.
@@ -837,6 +904,54 @@ describe("a new grant of the platform connection", () => {
     expect(keys.agentIssued).toHaveLength(1);
   });
 
+  // TEST_SCENARIO: a create writes a new Agent's grant of the platform Connection, with the Agent's own key, before the Agent exists, so the Agent's first record holds both and its gateway is built once. Nobody owns that Agent yet, so the key is issued for the id the create made, and nothing is projected onto an Agent that is not there. Once the Agent exists, the create sets the same Connection again: that writes no new grant and no new key, and projects the grant.
+  it("grants a new Agent before it exists, and projects that grant once it does", async () => {
+    let written = false;
+    const store = newConnectionsStore();
+    const keys = fakeKeys();
+    const projected: string[][] = [];
+    const { svc } = serviceHarness({
+      templates: templatesFor(BASE_URL),
+      store,
+      brandName: BRAND,
+      damKey: damKeyPortFor(keys.keys, keys.directory, BRAND, keys.agentMint),
+      isOwnedAgent: async () => written,
+      fanOutProject: async (_agentId, ids) => {
+        projected.push([...ids]);
+      },
+    });
+    const id = (await svc.ensureDamConnection())!;
+
+    const first = await svc.grantNewAgent("agent-new", [id]);
+    const key = store.grantScopes.get(`${id}|agent-new`)?.derivedKey;
+    expect(key).toEqual(expect.any(String));
+    expect(first).toEqual({
+      grantedConnectionIds: [id],
+      derivedCredentials: [{ connectionId: id, key }],
+    });
+    expect(store.grantScopes.get(`${id}|agent-new`)?.scope).toEqual(OWN);
+    expect(keys.agentIssued).toHaveLength(1);
+    expect(projected).toEqual([]);
+
+    written = true;
+    await svc.setAgentConnections("agent-new", [id]);
+    expect(keys.agentIssued).toHaveLength(1);
+    expect(store.grantScopes.get(`${id}|agent-new`)?.derivedKey).toBe(key);
+    expect(projected).toEqual([[id]]);
+  });
+
+  // TEST_SCENARIO: the create could not write the Agent after its grants were written. They are taken back with the Agent's key, so nothing is left for an Agent that does not exist.
+  it("takes back the grants of an Agent that was never written", async () => {
+    const { svc, store, keys } = harness();
+    const id = (await svc.ensureDamConnection())!;
+    await svc.grantNewAgent("agent-gone", [id]);
+
+    await svc.ungrantNewAgent("agent-gone");
+
+    expect(store.grants.has(`${id}|agent-gone`)).toBe(false);
+    expect(keys.revoked).toEqual(keys.agentIssued);
+  });
+
   // TEST_SCENARIO: the Agent's key cannot be issued. The Connection is not granted at all, rather than granted with the owner's key in its place.
   it("is not granted when the Agent's key cannot be issued", async () => {
     const { svc, store } = harness();
@@ -846,33 +961,96 @@ describe("a new grant of the platform connection", () => {
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
     expect(store.grants.has(`${id}|agent-not-owned`)).toBe(false);
   });
-
-  // TEST_SCENARIO: a child that keeps in step with its parent holds the platform Connection the way its parent does: as the owner when the parent acts as the owner, as before, and as itself when the parent acts as itself.
-  it("reaches a mirroring child the way its parent holds it", async () => {
-    const children: Record<string, string[]> = {
-      "agent-owner": ["child-of-owner"],
-      "agent-self": ["child-of-self"],
-    };
-    const { svc, store } = harness(BASE_URL, {
-      mirroredChildren: async (agentId) => children[agentId] ?? [],
-    });
-    const id = (await svc.ensureDamConnection())!;
-    await svc.setAgentConnections("agent-owner", [id], {
-      asOwner: new Set([id]),
-    });
-    await svc.setAgentConnections("agent-self", [id]);
-
-    expect(store.grants.has(`${id}|child-of-owner`)).toBe(true);
-    expect(store.grantScopes.has(`${id}|child-of-owner`)).toBe(false);
-    expect(store.grantScopes.get(`${id}|child-of-self`)).toEqual({
-      scope: OWN,
-      derivedKey: "agent-child-of-self",
-    });
-  });
 });
 
 describe("the platform connection of Agents made before every Agent held it", () => {
-  const OWN = { kind: "platform", reach: "own" } as const;
+  const OWN = platformOwnScope();
+
+  // TEST_SCENARIO: from an earlier release, a sub-agent and an Environment each took the platform Connection from a parent that acts as its owner, so each holds the owner's key. The parent, which no Agent launched, also holds it so. The pass narrows the two children to their own scope, each with a key of its own, leaves the parent as it is, and gives an Environment that never held the Connection nothing.
+  it("narrows a child that took its owner's access from its parent", async () => {
+    const parents = new Map<string, string>();
+    const { svc, store } = harness(BASE_URL, {
+      parentOf: async (agentId) => parents.get(agentId) ?? null,
+    });
+    const id = (await svc.ensureDamConnection())!;
+    for (const agentId of ["agent-owner", "child-1", "env-1"])
+      await svc.setAgentConnections(agentId, [id], { asOwner: new Set([id]) });
+    parents.set("child-1", "agent-owner");
+    parents.set("env-1", "agent-owner");
+    parents.set("env-none", "agent-owner");
+
+    expect(
+      await svc.grantPlatformDefaults(
+        ["agent-owner", "child-1"],
+        ["env-1", "env-none"],
+      ),
+    ).toEqual({ granted: 0, narrowed: 2, failed: 0 });
+
+    expect(store.grantScopes.has(`${id}|agent-owner`)).toBe(false);
+    expect(store.grantScopes.get(`${id}|child-1`)).toEqual({
+      scope: OWN,
+      derivedKey: "agent-child-1",
+    });
+    expect(store.grantScopes.get(`${id}|env-1`)).toEqual({
+      scope: OWN,
+      derivedKey: "agent-env-1",
+    });
+    expect(store.grants.has(`${id}|env-none`)).toBe(false);
+  });
+
+  // TEST_SCENARIO: the owner took the platform Connection from an Agent, and that Agent has a sub-agent that never held it. The pass grants the Connection to an Agent of the account that lacks it, and grants the sub-agent nothing: a sub-agent holds it only when someone grants it by name.
+  it("grants a sub-agent nothing by default", async () => {
+    const { svc, store } = harness(BASE_URL, {
+      grantCheck: {
+        principal: { kind: "user", id: "owner" },
+        parentOf: async (agentId) => (agentId === "sub-1" ? "agent-1" : null),
+        reaches: async () => () => true,
+      },
+      signedIn: false,
+    });
+    const id = (await svc.ensureDamConnection())!;
+
+    expect(await svc.grantPlatformDefaults(["agent-2", "sub-1"], [])).toEqual({
+      granted: 1,
+      narrowed: 0,
+      failed: 0,
+    });
+
+    expect(store.grants.has(`${id}|agent-2`)).toBe(true);
+    expect(store.grants.has(`${id}|sub-1`)).toBe(false);
+  });
+
+  // TEST_SCENARIO: an earlier release already gave the owner's Agents the Connection and marked that done, and a sub-agent took the owner's access from its parent. The pass still narrows the sub-agent, gives the Agent without the Connection nothing, and then answers that it has nothing to do.
+  it("narrows a child for an owner whose Agents were given it by an earlier release", async () => {
+    const parents = new Map<string, string>();
+    const { svc, store } = harness(BASE_URL, {
+      parentOf: async (agentId) => parents.get(agentId) ?? null,
+    });
+    const id = (await svc.ensureDamConnection())!;
+    for (const agentId of ["agent-owner", "child-1"])
+      await svc.setAgentConnections(agentId, [id], { asOwner: new Set([id]) });
+    parents.set("child-1", "agent-owner");
+    const row = store.rows.get(id)!;
+    store.rows.set(id, {
+      ...row,
+      inputs: {
+        ...row.inputs,
+        [PLATFORM_DEFAULTS_INPUT]: "2026-11-01T00:00:00.000Z",
+      },
+    });
+
+    expect(
+      await svc.grantPlatformDefaults(["agent-owner", "child-1", "agent-none"]),
+    ).toEqual({ granted: 0, narrowed: 1, failed: 0 });
+    expect(store.grantScopes.get(`${id}|child-1`)).toEqual({
+      scope: OWN,
+      derivedKey: "agent-child-1",
+    });
+    expect(store.grants.has(`${id}|agent-none`)).toBe(false);
+    expect(
+      await svc.grantPlatformDefaults(["agent-owner", "child-1"]),
+    ).toBeNull();
+  });
 
   // TEST_SCENARIO: the owner has three Agents from before: one without the Connection, one that acts as the owner, one that already acts as itself. The pass gives the first the Connection as itself and leaves the other two as they are, so no Agent gains its owner's access and none that has it loses it.
   it("gives it as itself to each Agent without it, and changes no other", async () => {
@@ -889,7 +1067,7 @@ describe("the platform connection of Agents made before every Agent held it", ()
         "agent-owner",
         "agent-self",
       ]),
-    ).toEqual({ granted: 1, failed: 0 });
+    ).toEqual({ granted: 1, narrowed: 0, failed: 0 });
 
     expect(store.grantScopes.get(`${id}|agent-none`)).toEqual({
       scope: OWN,
@@ -916,12 +1094,13 @@ describe("the platform connection of Agents made before every Agent held it", ()
     const { svc, store } = harness();
     expect(
       await svc.grantPlatformDefaults(["agent-not-owned", "agent-1"]),
-    ).toEqual({ granted: 1, failed: 1 });
+    ).toEqual({ granted: 1, narrowed: 0, failed: 1 });
     const id = damRows(store.rows)[0]!.id;
     expect(store.grants.has(`${id}|agent-1`)).toBe(true);
 
     expect(await svc.grantPlatformDefaults(["agent-1"])).toEqual({
       granted: 0,
+      narrowed: 0,
       failed: 0,
     });
     expect(await svc.grantPlatformDefaults(["agent-1"])).toBeNull();
@@ -929,7 +1108,7 @@ describe("the platform connection of Agents made before every Agent held it", ()
 });
 
 describe("an agent's own scope on the platform connection", () => {
-  const SCOPE = { kind: "platform", reach: "own" } as const;
+  const SCOPE = platformOwnScope();
 
   async function optedIn(
     opts: Parameters<typeof harness>[1] = {},
@@ -1074,35 +1253,10 @@ describe("an agent's own scope on the platform connection", () => {
     expect(keys.revoked).toContain(keys.agentIssued[0]);
   });
 
-  // TEST_SCENARIO: a child that mirrors its parent's connections takes the parent's scope with them: while the parent acts as itself the child does too, with a key of its own, never the parent's and never the connection's own.
-  it("passes a scoped grant on to a mirroring child with the same scope", async () => {
-    const children: Record<string, string[]> = { "agent-1": ["child-1"] };
-    const { svc, store, id } = await optedIn({
-      mirroredChildren: async (agentId) => children[agentId] ?? [],
-      connectionChildren: async (agentId) => children[agentId] ?? [],
-    });
-    await svc.setAgentConnections("child-1", [id]);
-    await svc.setGrantScope({
-      agentId: "agent-1",
-      connectionId: id,
-      scope: SCOPE,
-    });
-    expect(store.grantScopes.get(`${id}|child-1`)).toEqual({
-      scope: SCOPE,
-      derivedKey: "agent-child-1",
-    });
-    expect(derivedOf(store, id).map((d) => d.inputs.agentId)).toEqual([
-      "agent-1",
-      "child-1",
-    ]);
-  });
-
-  // TEST_SCENARIO: widening never reaches a child. When the owner gives the parent its owner's access again, the child still acts as itself, with its key live, until the owner clears the child's own scope.
-  it("leaves a child acting as itself when its parent's scope is cleared", async () => {
-    const children: Record<string, string[]> = { "agent-1": ["child-1"] };
+  // TEST_SCENARIO: widening never reaches a sub-agent. When the parent is given its owner's access again, the sub-agent still acts as itself, with its key live.
+  it("leaves a sub-agent acting as itself when its parent's scope is cleared", async () => {
     const { svc, store, keys, id } = await optedIn({
-      mirroredChildren: async (agentId) => children[agentId] ?? [],
-      connectionChildren: async (agentId) => children[agentId] ?? [],
+      parentOf: async (agentId) => (agentId === "child-1" ? "agent-1" : null),
     });
     await svc.setAgentConnections("child-1", [id]);
     await svc.setGrantScope({
@@ -1110,7 +1264,7 @@ describe("an agent's own scope on the platform connection", () => {
       connectionId: id,
       scope: SCOPE,
     });
-    const childKey = keys.agentIssued[1]!;
+    const childKey = keys.agentIssued[0]!;
     await svc.setGrantScope({
       agentId: "agent-1",
       connectionId: id,
@@ -1122,43 +1276,102 @@ describe("an agent's own scope on the platform connection", () => {
     expect(keys.live.has(childKey)).toBe(true);
   });
 
-  // TEST_SCENARIO: the owner set a mirroring child to act as itself while its parent acts as the owner. A later change of the parent's connections reaches the child's set of connections but never takes the child's scope away, so the child does not get the owner's key back without the owner saying so.
-  it("keeps a child's own scope when its unscoped parent's connections change", async () => {
-    const children: Record<string, string[]> = { "agent-1": ["child-1"] };
+  // TEST_SCENARIO: an Agent that took its connections from another Agent acts as itself, and its signed-in owner asks to clear that scope, which would give the child its owner's access. The platform refuses, and the child keeps its scope and its key: owner access is never given to a child, not even by its owner.
+  it("refuses to clear the scope of a child", async () => {
     const { svc, store, keys, id } = await optedIn({
-      mirroredChildren: async (agentId) => children[agentId] ?? [],
+      parentOf: async (agentId) => (agentId === "child-1" ? "agent-1" : null),
     });
     await svc.setAgentConnections("child-1", [id]);
-    await svc.setGrantScope({
-      agentId: "child-1",
-      connectionId: id,
-      scope: SCOPE,
+    const childKey = keys.agentIssued[0]!;
+
+    await expect(
+      svc.setGrantScope({ agentId: "child-1", connectionId: id, scope: null }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+    expect(store.grantScopes.get(`${id}|child-1`)?.scope).toEqual(SCOPE);
+    expect(keys.live.has(childKey)).toBe(true);
+  });
+
+  // TEST_SCENARIO: a grant set names the platform Connection for a child as held with the owner's access, as the provisioning of the assistant's own Agent does for that Agent. A child is never that Agent, so the mark is ignored and the child holds the Connection as itself.
+  it("holds a child to itself when a grant set asks for its owner's access", async () => {
+    const { svc, store, id } = await optedIn({
+      parentOf: async (agentId) => (agentId === "child-1" ? "agent-1" : null),
     });
-    await svc.setAgentConnections("agent-1", [id]);
+    await svc.setAgentConnections("child-1", [id], { asOwner: new Set([id]) });
 
     expect(store.grantScopes.has(`${id}|agent-1`)).toBe(false);
     expect(store.grantScopes.get(`${id}|child-1`)?.scope).toEqual(SCOPE);
-    expect(keys.revoked).not.toContain(keys.agentIssued[0]);
   });
 
-  // TEST_SCENARIO: a child given a list of its parent's connections, which does not keep in step with the parent's set, still carries the parent's scope: when the parent acts as itself, so does the child, and its grandchild too, so no child keeps the owner's key the parent gave up.
-  it("narrows a child given a list, and its own child, with its parent", async () => {
-    const children: Record<string, string[]> = {
-      "agent-1": ["child-1"],
-      "child-1": ["grandchild-1"],
+  // TEST_SCENARIO: an Agent that acts as its owner on the platform grants its sub-agent the platform Connection with its own key. The grant is written as the sub-agent itself, with a key of the sub-agent's own, and the granting Agent keeps what it had: acting as the owner is never passed on.
+  it("grants a sub-agent the platform connection as itself, whichever way its granting Agent holds it", async () => {
+    const { store, id } = await optedIn();
+    const asAgent = harness(BASE_URL, {
+      store,
+      signedIn: false,
+      grantCheck: {
+        principal: { kind: "agent", id: "agent-1" },
+        parentOf: async (agentId) => (agentId === "sub-1" ? "agent-1" : null),
+        reaches: async () => () => true,
+      },
+    });
+
+    await asAgent.svc.updateAgentConnections("sub-1", {
+      grant: [id],
+      revoke: [],
+    });
+
+    expect(store.grantScopes.has(`${id}|agent-1`)).toBe(false);
+    expect(store.grantScopes.get(`${id}|sub-1`)?.scope).toEqual(SCOPE);
+    expect(asAgent.keys.agentIssued).toEqual(["agent-key-sub-1-1"]);
+  });
+
+  // TEST_SCENARIO: a set written through an API key of the owner's names the platform Connection for a sub-agent as held with the owner's access. A grant bounded by the sub-agent's parent never carries that mark, so the sub-agent holds the Connection as itself.
+  it("ignores a request for its owner's access on a grant bounded by a parent", async () => {
+    const { store, id } = await optedIn();
+    const withKey = harness(BASE_URL, {
+      store,
+      signedIn: false,
+      grantCheck: {
+        principal: { kind: "user", id: "owner" },
+        parentOf: async (agentId) => (agentId === "sub-1" ? "agent-1" : null),
+        reaches: async () => () => true,
+      },
+    });
+
+    await withKey.svc.setAgentConnections("sub-1", [id], {
+      asOwner: new Set([id]),
+    });
+
+    expect(store.grantScopes.get(`${id}|sub-1`)?.scope).toEqual(SCOPE);
+  });
+
+  // TEST_SCENARIO: a child holds the platform Connection as itself, and a set that asks for its owner's access on it finds that grant revoked at the lock boundary. The mark means nothing on a child, so the replacement needs a key the set did not prepare: the set refuses instead of writing the child a grant with its owner's access.
+  it("refuses a child's platform grant that lost its key before the lock", async () => {
+    const store = newConnectionsStore();
+    let revokeOnLock: string | null = null;
+    const lock: XactLock = async (key, fn) => {
+      if (revokeOnLock && key === "agent:connections:child-1") {
+        store.grants.delete(revokeOnLock);
+        store.grantScopes.delete(revokeOnLock);
+        revokeOnLock = null;
+      }
+      return fn();
     };
-    const { svc, store, id } = await optedIn({
-      connectionChildren: async (agentId) => children[agentId] ?? [],
+    const { svc, id } = await optedIn({
+      store,
+      lock,
+      parentOf: async (agentId) => (agentId === "child-1" ? "agent-1" : null),
     });
     await svc.setAgentConnections("child-1", [id]);
-    await svc.setAgentConnections("grandchild-1", [id]);
-    await svc.setGrantScope({
-      agentId: "agent-1",
-      connectionId: id,
-      scope: SCOPE,
-    });
-    expect(store.grantScopes.get(`${id}|child-1`)?.scope).toEqual(SCOPE);
-    expect(store.grantScopes.get(`${id}|grandchild-1`)?.scope).toEqual(SCOPE);
+
+    revokeOnLock = `${id}|child-1`;
+    await expect(
+      svc.setAgentConnections("child-1", [id], { asOwner: new Set([id]) }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    expect(store.grants.has(`${id}|child-1`)).toBe(false);
+    expect(store.grantScopes.has(`${id}|child-1`)).toBe(false);
   });
 
   // TEST_SCENARIO: a set of grants written with scopes puts each scope on its grant as the grant is made, so the Agent is never granted the connection's own credential first.
@@ -1203,22 +1416,6 @@ describe("an agent's own scope on the platform connection", () => {
       scope: SCOPE,
       derivedKey: "agent-agent-2",
     });
-  });
-
-  // TEST_SCENARIO: an agent is given the connection with a scope while a child of it already holds the connection with none. The child is narrowed with it, so the child does not keep the owner's key while its parent has only its own.
-  it("narrows a child that already holds the connection when its parent is granted it with a scope", async () => {
-    const children: Record<string, string[]> = { "agent-2": ["child-2"] };
-    const { svc, store, id } = await optedIn({
-      connectionChildren: async (agentId) => children[agentId] ?? [],
-    });
-    await svc.setAgentConnections("child-2", [id]);
-    await svc.setGrantScope({
-      agentId: "agent-2",
-      connectionId: id,
-      scope: SCOPE,
-    });
-    expect(store.grantScopes.get(`${id}|agent-2`)?.scope).toEqual(SCOPE);
-    expect(store.grantScopes.get(`${id}|child-2`)?.scope).toEqual(SCOPE);
   });
 
   // TEST_SCENARIO: an agent that is not the owner's gets no key: the issuer refuses, nothing is recorded and the grant keeps no scope.
@@ -1284,5 +1481,215 @@ describe("an agent's own scope on the platform connection", () => {
     await svc.deleteConnection(id);
     expect(damRows(store.rows)).toHaveLength(0);
     expect([...keys.queued.keys()]).toContain(agentKey);
+  });
+});
+
+describe("the switches an owner grants an agent's own key", () => {
+  const ALL = [...ALL_KEY_SWITCH_IDS];
+  const without = (...ids: string[]) => ({
+    ...platformOwnScope(),
+    switches: ALL.filter((id) => !ids.includes(id)),
+  });
+
+  async function asItself(): Promise<
+    ReturnType<typeof harness> & { id: string }
+  > {
+    const h = harness(BASE_URL);
+    const id = (await h.svc.ensureDamConnection())!;
+    await h.svc.setAgentConnections("agent-1", [id]);
+    return { ...h, id };
+  }
+
+  // TEST_SCENARIO: a new grant of the platform Connection, held as the Agent itself, is written with the default switches, sub-agents and Apps off, and its key is given them before the grant names it.
+  it("grants the default switches to a new grant", async () => {
+    const { store, keys, id } = await asItself();
+    expect(store.grantScopes.get(`${id}|agent-1`)?.scope).toEqual(
+      platformOwnScope(),
+    );
+    expect(keys.switched).toEqual([
+      { id: keys.agentIssued[0], switches: [...DEFAULT_KEY_SWITCH_IDS] },
+    ]);
+  });
+
+  // TEST_SCENARIO: Ada takes one switch from an agent that acts as itself. Its one key gets the list she granted and keeps its id, so the gateway changes nothing; the grant keeps the list for the app and the CLI to read back.
+  it("gives the agent's one key the switches its grant lists", async () => {
+    const { svc, store, keys, id } = await asItself();
+    const scope = without("sub-agent-schedules");
+    await svc.setGrantScope({ agentId: "agent-1", connectionId: id, scope });
+    expect(keys.agentIssued).toHaveLength(1);
+    expect(keys.switched.at(-1)).toEqual({
+      id: keys.agentIssued[0],
+      switches: scope.switches,
+    });
+    expect(store.grantScopes.get(`${id}|agent-1`)).toEqual({
+      scope,
+      derivedKey: "agent-agent-1",
+    });
+    const grants = await svc.getAgentConnections("agent-1");
+    expect(
+      grants.connections.find((c) => c.connectionId === id)?.scope,
+    ).toEqual(scope);
+  });
+
+  // TEST_SCENARIO: Ada gives an agent that acts as her a key of its own with some switches: the key is issued and given exactly those switches before the grant names it.
+  it("gives a key it issues its switches before the grant names it", async () => {
+    const h = harness(BASE_URL);
+    const id = (await h.svc.ensureDamConnection())!;
+    await h.svc.setAgentConnections("agent-1", [id], {
+      asOwner: new Set([id]),
+    });
+    const scope = without("skills", "apps");
+    await h.svc.setGrantScope({ agentId: "agent-1", connectionId: id, scope });
+    expect(h.keys.agentIssued).toHaveLength(1);
+    expect(h.keys.switched).toEqual([
+      { id: h.keys.agentIssued[0], switches: scope.switches },
+    ]);
+    expect(h.store.grantScopes.get(`${id}|agent-1`)?.scope).toEqual(scope);
+  });
+
+  // TEST_SCENARIO: no input gives the key a permission outside the switches: an id no switch has, a raw permission, or a switch named twice is refused, and neither the key nor the grant changes.
+  it("refuses a list with anything but switch ids, and changes nothing", async () => {
+    const { svc, store, keys, id } = await asItself();
+    const before = keys.switched.length;
+    for (const switches of [
+      ["install:manage"],
+      ["schedules:manage"],
+      ["not-a-switch"],
+      ["skills", "skills"],
+    ])
+      await expect(
+        svc.setGrantScope({
+          agentId: "agent-1",
+          connectionId: id,
+          scope: { ...platformOwnScope(), switches },
+        }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(keys.switched).toHaveLength(before);
+    expect(store.grantScopes.get(`${id}|agent-1`)?.scope).toEqual(
+      platformOwnScope(),
+    );
+  });
+
+  // TEST_SCENARIO: an agent whose owner took some switches grants its sub-agent the platform Connection. The switches say what the parent may do and stay with it: the sub-agent acts as itself with a key of its own, granted the default switches, as every new grant is.
+  it("keeps the granted switches with the agent they were granted to", async () => {
+    const { store, id } = await asItself();
+    const owner = harness(BASE_URL, { store });
+    const scope = without("sub-agent-schedules", "skills");
+    await owner.svc.setGrantScope({
+      agentId: "agent-1",
+      connectionId: id,
+      scope,
+    });
+    const asAgent = harness(BASE_URL, {
+      store,
+      signedIn: false,
+      grantCheck: {
+        principal: { kind: "agent", id: "agent-1" },
+        parentOf: async (agentId) => (agentId === "sub-1" ? "agent-1" : null),
+        reaches: async () => () => true,
+      },
+    });
+    await asAgent.svc.updateAgentConnections("sub-1", {
+      grant: [id],
+      revoke: [],
+    });
+    expect(store.grantScopes.get(`${id}|sub-1`)?.scope).toEqual(
+      platformOwnScope(),
+    );
+    expect(asAgent.keys.switched).toEqual([
+      {
+        id: asAgent.keys.agentIssued[0],
+        switches: [...DEFAULT_KEY_SWITCH_IDS],
+      },
+    ]);
+    expect(store.grantScopes.get(`${id}|agent-1`)?.scope).toEqual(scope);
+  });
+});
+
+describe("the platform connection as its owner, on an Agent with editors", () => {
+  const SCOPE = platformOwnScope();
+
+  /* UNIT_BOUNDARY_DESCRIPTION: a harness whose agent-1 has Agent Editors, with a grant lock that records which keys are held, so a test sees what the check reads under it. */
+  function shared() {
+    const held = new Set<string>();
+    const base = keyedMutex();
+    const lock: XactLock = (key, fn) =>
+      base(key, async () => {
+        held.add(key);
+        try {
+          return await fn();
+        } finally {
+          held.delete(key);
+        }
+      });
+    const readUnder: boolean[] = [];
+    const editors = new Set(["agent-1"]);
+    const h = harness(BASE_URL, {
+      lock,
+      agentHasEditors: async (agentId) => {
+        readUnder.push(held.has(`agent:connections:${agentId}`));
+        return editors.has(agentId);
+      },
+    });
+    return { ...h, readUnder, editors };
+  }
+
+  const refusal = (err: unknown) =>
+    err instanceof TRPCError ? { code: err.code, message: err.message } : err;
+
+  // TEST_SCENARIO: agent-1 has editors and holds the platform Connection as itself. Its owner clears the grant's scope, which would make it act as the owner. The change is refused, the grant keeps its own key, the key is not revoked, and the editors were read under agent-1's grant lock.
+  it("refuses clearing the scope, under the Agent's grant lock", async () => {
+    const { svc, store, keys, readUnder } = shared();
+    const id = (await svc.ensureDamConnection())!;
+    await svc.setAgentConnections("agent-1", [id]);
+    const before = store.grantScopes.get(`${id}|agent-1`);
+    expect(before?.scope).toEqual(SCOPE);
+
+    const err = await svc
+      .setGrantScope({ agentId: "agent-1", connectionId: id, scope: null })
+      .catch((e: unknown) => e);
+    expect(refusal(err)).toEqual({
+      code: "PRECONDITION_FAILED",
+      message: SHARED_NOT_AS_OWNER,
+    });
+    expect(store.grantScopes.get(`${id}|agent-1`)).toEqual(before);
+    expect(keys.revoked).not.toContain(keys.agentIssued[0]);
+    expect(readUnder.at(-1)).toBe(true);
+  });
+
+  // TEST_SCENARIO: the platform's provisioning of the assistant's Agent asks for the platform Connection as its owner, the one path a grant set takes to that. On an Agent with editors the set is refused and nothing is granted.
+  it("refuses a grant set that gives it as the owner", async () => {
+    const { svc, store, readUnder } = shared();
+    const id = (await svc.ensureDamConnection())!;
+
+    const err = await svc
+      .setAgentConnections("agent-1", [id], { asOwner: new Set([id]) })
+      .catch((e: unknown) => e);
+    expect(refusal(err)).toEqual({
+      code: "PRECONDITION_FAILED",
+      message: SHARED_NOT_AS_OWNER,
+    });
+    expect(store.grants.has(`${id}|agent-1`)).toBe(false);
+    expect(readUnder).toEqual([true]);
+  });
+
+  // TEST_SCENARIO: an Agent with editors still gets the platform Connection as itself, and one that acts as its owner from before can always be narrowed to act as itself. Neither asks who edits it.
+  it("still grants it as itself, and always narrows it", async () => {
+    const { svc, store, readUnder, editors } = shared();
+    const id = (await svc.ensureDamConnection())!;
+    await svc.setAgentConnections("agent-1", [id]);
+    expect(store.grantScopes.get(`${id}|agent-1`)?.scope).toEqual(SCOPE);
+
+    editors.delete("agent-2");
+    await svc.setAgentConnections("agent-2", [id], { asOwner: new Set([id]) });
+    expect(store.grantScopes.has(`${id}|agent-2`)).toBe(false);
+    editors.add("agent-2");
+    await svc.setGrantScope({
+      agentId: "agent-2",
+      connectionId: id,
+      scope: SCOPE,
+    });
+    expect(store.grantScopes.get(`${id}|agent-2`)?.scope).toEqual(SCOPE);
+    expect(readUnder).toEqual([true]);
   });
 });

@@ -19,7 +19,7 @@ export const releaseObject = (component: string): string =>
 
 const POSTGRES_POD = `${releaseObject("postgres")}-0`;
 
-function kubeconfig(): string {
+export function kubeconfig(): string {
   if (process.env.KUBECONFIG) return process.env.KUBECONFIG;
   if (process.env.IS_SANDBOX) return "/etc/rancher/k3s/k3s.yaml";
   const limaHome = process.env.LIMA_HOME ?? join(homedir(), ".lima");
@@ -39,18 +39,9 @@ export function kubectlWithin(
   timeoutMs: number | undefined,
   ...args: string[]
 ): string {
-  return runKubectl(args, "ignore", timeoutMs);
-}
-
-function runKubectl(
-  args: string[],
-  stdin: "ignore" | string,
-  timeoutMs?: number,
-): string {
   return execFileSync("kubectl", ["--kubeconfig", kubeconfig(), ...args], {
     encoding: "utf8",
-    stdio: [stdin === "ignore" ? stdin : "pipe", "pipe", "pipe"],
-    ...(stdin === "ignore" ? {} : { input: stdin }),
+    stdio: ["ignore", "pipe", "pipe"],
     ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
   }).trim();
 }
@@ -72,26 +63,25 @@ export function kubectlOrEmpty(...args: string[]): string {
   }
 }
 
-function get(kind: string, name: string, jsonpath: string): string {
+export function podField(name: string, jsonpath: string): string {
   return kubectlOrEmpty(
     "-n",
     AGENT_NS,
     "get",
-    kind,
+    "pod",
     name,
     "-o",
     `jsonpath={${jsonpath}}`,
   );
 }
 
-export function statefulSetField(name: string, jsonpath: string): string {
-  return get("sts", name, jsonpath);
+export function podIsReady(name: string): boolean {
+  return (
+    podField(name, '.status.conditions[?(@.type=="Ready")].status') === "True"
+  );
 }
 
-export function podField(name: string, jsonpath: string): string {
-  return get("pod", name, jsonpath);
-}
-
+// UNIT_BOUNDARY_DESCRIPTION: one query of the platform's Postgres, through psql in the release's Postgres pod, answered unaligned with no headers.
 export function psql(query: string): string {
   return kubectl(
     "-n",
@@ -107,74 +97,4 @@ export function psql(query: string): string {
     "-tAc",
     query,
   );
-}
-
-function conditionPath(type: string): string {
-  return `.status.conditions[?(@.type=="${type}")].status`;
-}
-
-export function agentConditionStatus(agent: string, type: string): string {
-  return psql(
-    `select status from control.agent_conditions where agent_id = '${agent}' and type = '${type}'`,
-  ).trim();
-}
-
-export function podIsReady(name: string): boolean {
-  return get("pod", name, conditionPath("Ready")) === "True";
-}
-
-export function podEvents(name: string): string {
-  return kubectlOrEmpty(
-    "-n",
-    AGENT_NS,
-    "get",
-    "events",
-    "--field-selector",
-    `involvedObject.name=${name}`,
-    "-o",
-    "custom-columns=REASON:.reason,MSG:.message",
-    "--no-headers",
-  );
-}
-
-export function deleteAgentRow(name: string): void {
-  kubectlOrEmpty(
-    "-n",
-    RELEASE_NS,
-    "exec",
-    POSTGRES_POD,
-    "--",
-    "psql",
-    "-U",
-    "platform",
-    "-d",
-    "platform",
-    "-c",
-    `delete from control.agents where id = '${name}'`,
-  );
-}
-
-export function scaleController(replicas: 0 | 1): void {
-  const selector = `app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=controller`;
-  kubectl(
-    "-n",
-    RELEASE_NS,
-    "scale",
-    "deploy",
-    "-l",
-    selector,
-    `--replicas=${replicas}`,
-  );
-  if (replicas === 0) {
-    kubectlOrEmpty(
-      "-n",
-      RELEASE_NS,
-      "wait",
-      "--for=delete",
-      "pod",
-      "-l",
-      selector,
-      "--timeout=60s",
-    );
-  }
 }

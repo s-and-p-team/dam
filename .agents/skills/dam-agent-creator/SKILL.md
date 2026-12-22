@@ -141,7 +141,7 @@ Ask which **license** applies (default: the org's standard) and add `LICENSE`; w
   Reference it from each schedule's `precheck:` in `kit.yaml`.
 - `scripts/monitor.sh` (scheduled runs) — the generic conditions ship in the template; add the domain ones (a stuck pipeline, stalls, per-item anomalies) as `cand` blocks with a stable id and a clear (`references/architecture.md` → Monitor).
   Direct delivery and the technical history are optional additions (`scripts/monitor-direct.sh`, `scripts/health.sh`, `scripts/lib/mcp.sh`), written from the reference when designed.
-- `scripts/dispatch.sh` (fan-out) — `plan <worklist>` cuts one unit worklist per item after the first and prints the `schedule_once` calls; `rest <worklist> <ids>` writes the run's own worklist without them and prints its title.
+- `scripts/dispatch.sh` (fan-out) — `plan <worklist>` cuts one unit worklist per item after the first and prints the `dam schedule create --once --now` commands; `rest <worklist> <ids>` writes the run's own worklist without them and prints its title.
   Titles from ids and work kinds alone (`references/architecture.md` → Fan-out).
 - `scripts/harness/<harness>/` (a harness with hooks) — `install.sh` (idempotent, `--check`), the hook scripts, `denied-tools.txt`, `agents/<lean-subagent>.md` (`references/architecture.md` → Harness adapters); the tests that keep the deny list honest and the allow rules complete.
 - `scripts/definition-issue.sh` (when the agent files issues on its definition repo) — `file <title> <body-file>` and `check <body-file>`: the switch, the scan against the instance's values, shapes and foreign terms, the title dedup, the create (`references/architecture.md` → Writes to the definition repo); plus the `PreToolUse` guard in the harness adapter.
@@ -187,7 +187,7 @@ Commit (initial commit, version `1.0.0`) and give the operator this checklist:
    The refresh job picks it up without a redeploy; it appears in **Starter kits** within minutes.
 5. Create the agent from the kit: pick it, grant the connections its kit modal asks for, name it.
    Apply seeds the definition at the kit's commit, creates the schedules and opens the first session on `ONBOARDING.md`.
-   Schedules stay **held** until the agent calls `mark_onboarding_complete`, so a half-configured instance never fires.
+   Schedules stay **held** until the agent runs `dam kit onboarding complete`, so a half-configured instance never fires.
 6. Answer the onboarding conversation; the agent asks only what the operator alone can supply and ticks off its checklist.
 7. After onboarding completes, have it run `bash "$HOME/scripts/verify-onboarding.sh" --live` and paste the output: `PASS` is the acceptance test, and every `FAIL` says how to fix it.
 

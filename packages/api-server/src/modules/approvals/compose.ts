@@ -1,14 +1,7 @@
-import {
-  createChildEgressRequests,
-  type ChildEgressRequests,
-} from "./services/child-egress-requests.js";
-import {
-  createChildEgressRelease,
-  type ChildEgressRelease,
-} from "./services/child-egress-release.js";
 import type { Db } from "db";
 import type {
   ApprovalsService,
+  EgressProposalsService,
   PromotionRule,
   SessionCategory,
   SpendLimitPayload,
@@ -22,7 +15,6 @@ import { emit, EventType } from "../../events.js";
 import {
   createApprovalsService,
   type ApprovedPostSender,
-  type ChildEgressAnswered,
   type EgressRuleWriter,
   type ToolAnswerWriter,
   type WebSearchRuleWriter,
@@ -30,11 +22,12 @@ import {
 } from "./services/approvals-service.js";
 import {
   createWebSearchGate,
-  type ModelCallBody,
   type ScheduledSessions,
   type WebSearchControl,
   type WebSearchRules,
 } from "./services/web-search-gate.js";
+import { createPatternQueryInspector } from "./services/query-inspector.js";
+import type { QueryInspector } from "./services/web-search-hold.js";
 import {
   createApprovalsRelayService,
   type ApprovalsRelayService,
@@ -48,7 +41,7 @@ import {
   type ExtAuthzDecision,
   type ExtAuthzGate,
   type AgentIdentityResolver,
-  type WaitingRuleSpeaksFor,
+  type PlatformItself,
 } from "./services/ext-authz-gate.js";
 import {
   createToolAccessGate,
@@ -68,7 +61,6 @@ import {
   type DeliverySweeper,
 } from "./services/delivery-sweeper.js";
 import { startWakeHeldCallsSaga } from "./sagas/wake-held-calls.js";
-export { startChildEgressAnsweredSaga } from "./sagas/child-egress-answered.js";
 import { createToolApprovalReports } from "./services/tool-approval-reports.js";
 import {
   createEgressProposals,
@@ -97,6 +89,10 @@ import {
   createHeldPrompts,
   type HeldPrompts,
 } from "./services/held-prompts.js";
+import {
+  createRestrictedModelGate,
+  type RestrictedModelPorts,
+} from "./services/restricted-model-gate.js";
 
 interface ComposeApprovalsServiceDeps {
   db: Db;
@@ -104,16 +100,13 @@ interface ComposeApprovalsServiceDeps {
   actor: string;
   actorEmail: string | null;
   agentBinding: readonly string[] | "*";
+  wholeAccount?: boolean;
   via?: { surface: "slack"; slackUserId: string; teamId: string };
   isAgentOwnedBy(agentId: string, ownerSub: string): Promise<boolean>;
   egressRuleWriter: EgressRuleWriter;
   webSearchRuleWriter: WebSearchRuleWriter;
   toolAnswerWriter?: ToolAnswerWriter;
   wrapperFrameSender: WrapperFrameSender;
-  childEgressSwitch?: {
-    turnOnForRootOf(driverId: string, decidedBy: string): Promise<void>;
-  };
-  childEgressAnswered?: ChildEgressAnswered;
   approvedPostSender?: ApprovedPostSender;
 }
 
@@ -135,8 +128,9 @@ export function composeApprovalsService(deps: ComposeApprovalsServiceDeps): {
     actor: deps.actor,
     actorEmail: deps.actorEmail,
     agentBinding: deps.agentBinding,
-    childEgressSwitch: deps.childEgressSwitch,
-    childEgressAnswered: deps.childEgressAnswered,
+    ...(deps.wholeAccount === undefined
+      ? {}
+      : { wholeAccount: deps.wholeAccount }),
     ...(deps.approvedPostSender
       ? { approvedPostSender: deps.approvedPostSender }
       : {}),
@@ -164,17 +158,23 @@ interface ComposeApprovalsSystemDeps {
     rules: WebSearchRules;
     sessions: ScheduledSessions;
     platformSearch: boolean;
+    /* UNIT_BOUNDARY_DESCRIPTION: what checks a search's query for personal data and secrets. Left out, the platform's own patterns do. */
+    inspector?: QueryInspector;
   };
+  restrictedModels: RestrictedModelPorts;
   wrapperFrameSender: WrapperFrameSender;
   holdSeconds: number;
   /* UNIT_BOUNDARY_DESCRIPTION: whether an owner's approve once outlives the client that asked, for a hold window after the answer: so for an owner with owner requests in Slack on; false keeps the rule from before that feature. */
   allowOnceOutlivesClient: (ownerSub: string) => Promise<boolean>;
   platformAllowedAuthorities: readonly string[];
-  waitingRuleSpeaksFor: WaitingRuleSpeaksFor;
+  platformItself?: PlatformItself;
   promotionRulesOf: (
     agentId: string,
   ) => Promise<readonly (PromotionRule & { id: string })[]>;
-  spawnDeadlineOf?: (agentId: string) => Promise<Date | null>;
+  /* UNIT_BOUNDARY_DESCRIPTION: the access decision on the permission that opens an Agent's network, for a request's owner. A view of a request carries its answer, so a channel offers a remembered allowance only to an owner who holds it. */
+  opensNetwork?: (ownerSub: string, agentId: string) => Promise<boolean>;
+  /* UNIT_BOUNDARY_DESCRIPTION: whether an Agent is a Restricted Agent, for the hold of its web searches. */
+  isRestricted?: (agentId: string) => Promise<boolean>;
   sessionCategoryOf?: (
     agentId: string,
     sessionId: string,
@@ -182,7 +182,13 @@ interface ComposeApprovalsSystemDeps {
 }
 
 export { turnReleaseChannelOf } from "./services/held-verdict.js";
+export type {
+  InHouseCheck,
+  RestrictedModelPorts,
+  RestrictedProviderConnection,
+} from "./services/restricted-model-gate.js";
 export type { OwnerRequestPorts } from "./services/owner-request-ports.js";
+export type { GatewayBody } from "./domain/check-body.js";
 export type {
   HeldPromptOutcome,
   HeldPromptRequest,
@@ -212,8 +218,10 @@ export function composeApprovalsSystem(deps: ComposeApprovalsSystemDeps): {
     releases,
     rules: deps.webSearch.rules,
     sessions: deps.webSearch.sessions,
+    inspector: deps.webSearch.inspector ?? createPatternQueryInspector(),
     holdSeconds: deps.holdSeconds,
     allowOnceOutlivesClient: deps.allowOnceOutlivesClient,
+    ...(deps.isRestricted ? { isRestricted: deps.isRestricted } : {}),
   };
   const gate = createExtAuthzGate({
     repo,
@@ -232,6 +240,7 @@ export function composeApprovalsSystem(deps: ComposeApprovalsSystemDeps): {
       control: deps.webSearch.control,
       platformSearch: deps.webSearch.platformSearch,
     }),
+    restrictedModels: createRestrictedModelGate(deps.restrictedModels),
     toolAccess: createToolAccessGate({
       connections: deps.toolAccessConnections,
       decisions: deps.toolAccessDecisions,
@@ -242,7 +251,7 @@ export function composeApprovalsSystem(deps: ComposeApprovalsSystemDeps): {
     holdSeconds: deps.holdSeconds,
     allowOnceOutlivesClient: deps.allowOnceOutlivesClient,
     platformAllowedAuthorities: deps.platformAllowedAuthorities,
-    waitingRuleSpeaksFor: deps.waitingRuleSpeaksFor,
+    ...(deps.platformItself ? { platformItself: deps.platformItself } : {}),
   });
   const sweeper = createDeliverySweeper({
     repo,
@@ -256,7 +265,7 @@ export function composeApprovalsSystem(deps: ComposeApprovalsSystemDeps): {
     releaseTurnWaits: (agentId, release) =>
       releaseTurnWaits({ bus: deps.bus, releases }, agentId, release),
     promotionRulesOf: deps.promotionRulesOf,
-    ...(deps.spawnDeadlineOf ? { spawnDeadlineOf: deps.spawnDeadlineOf } : {}),
+    ...(deps.opensNetwork ? { opensNetwork: deps.opensNetwork } : {}),
     ...(deps.sessionCategoryOf
       ? { sessionCategoryOf: deps.sessionCategoryOf }
       : {}),
@@ -340,63 +349,30 @@ export function composeEgressProposals(deps: {
   ruleMatcher: EgressRuleMatcher;
   agentId: string;
   ownerSub: string;
+  isRestricted?: (agentId: string) => Promise<boolean>;
 }): EgressProposals {
   return createEgressProposals({
     repo: createApprovalsRepository(deps.db),
     ruleMatcher: deps.ruleMatcher,
     agentId: deps.agentId,
     ownerSub: deps.ownerSub,
+    ...(deps.isRestricted ? { isRestricted: deps.isRestricted } : {}),
   });
 }
 
-export function composeChildEgressRelease(deps: {
+/* UNIT_BOUNDARY_DESCRIPTION: the network rules proposed through the API for the owner's Agents, each for the one Agent the call names, after the enforcement point decided the call on that Agent. A proposal is an approval only the owner answers. */
+export function composeEgressProposalsForOwner(deps: {
   db: Db;
-  writer: EgressRuleWriter;
-  rootOf: (agentId: string) => Promise<string | null>;
-  answered?: ChildEgressAnswered;
-}): ChildEgressRelease {
-  return createChildEgressRelease({
-    repo: createApprovalsRepository(deps.db),
-    writer: deps.writer,
-    rootOf: deps.rootOf,
-    ...(deps.answered && { answered: deps.answered }),
-  });
-}
-
-// UNIT_BOUNDARY_DESCRIPTION: the requests a child's rules wait on with its owner, each with its host and request id, for a launch or an update to name them to the driver.
-export function childEgressWaiting(
-  db: Db,
-): (childId: string) => Promise<{ host: string; id: string }[]> {
-  const repo = createApprovalsRepository(db);
-  return async (childId) =>
-    (await repo.listPendingChildEgressRequests(childId)).flatMap((row) =>
-      row.payload.kind === "egress_proposal"
-        ? [{ host: row.payload.host, id: row.id }]
-        : [],
-    );
-}
-
-// UNIT_BOUNDARY_DESCRIPTION: which of the agents named have a rule their driver set that waits for the owner.
-export function childEgressWaitingAmong(
-  db: Db,
-): (agentIds: readonly string[]) => Promise<Set<string>> {
-  const repo = createApprovalsRepository(db);
-  return async (agentIds) =>
-    new Set(await repo.listAgentsWithPendingChildEgressRequests(agentIds));
-}
-
-export function composeChildEgressRequests(deps: {
-  db: Db;
-  ownerOf: (agentId: string) => Promise<string | null>;
-  nameOf: (agentId: string) => Promise<string | null>;
-  isEnvironment: (agentId: string) => Promise<boolean>;
-}): ChildEgressRequests {
-  return createChildEgressRequests({
-    repo: createApprovalsRepository(deps.db),
-    ownerOf: deps.ownerOf,
-    nameOf: deps.nameOf,
-    isEnvironment: deps.isEnvironment,
-  });
+  ruleMatcher: EgressRuleMatcher;
+  ownerSub: string;
+  isRestricted?: (agentId: string) => Promise<boolean>;
+}): EgressProposalsService {
+  const forAgent = (agentId: string) =>
+    composeEgressProposals({ ...deps, agentId });
+  return {
+    propose: (agentId, input) => forAgent(agentId).propose(input),
+    status: (agentId, id) => forAgent(agentId).status(id),
+  };
 }
 
 export function listPendingApprovalAgentIds(db: Db): Promise<string[]> {
@@ -404,12 +380,10 @@ export function listPendingApprovalAgentIds(db: Db): Promise<string[]> {
 }
 
 export type {
-  ChildEgressRequests,
   EgressProposals,
   ApprovalsRelayService,
   ExtAuthzDecision,
   WebSearchRuleWriter,
-  ModelCallBody,
   ExtAuthzGate,
   SpendLimitQuestions,
   WrapperFrameSender,

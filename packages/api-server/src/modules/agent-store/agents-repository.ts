@@ -21,20 +21,16 @@ import {
   ANN_AGENT_KIND,
   ANN_IMAGE_UPDATE_FROM,
   ANN_IMAGE_UPDATE_REFUSED,
-  ANN_KB_SHARE_ROOTS,
   ANN_KB_TEMPLATE,
   ANN_KIT_UPDATE_PENDING,
   ANN_KIT_UPDATE_SKIPPED,
-  ANN_LIFETIME_MS,
   ANN_ROLL_REV,
   ANN_STARTER_KIT,
   ANN_STARTER_KIT_DEFAULT_MODEL,
   ANN_STARTER_KIT_ONBOARDED,
   ANN_STARTER_KIT_SEED,
-  ANN_SWEEPABLE,
   DISABLED_BY_KEY,
   DISABLED_KEY,
-  INVOCATIONS_ACTIVE_KEY,
   LAST_ACTIVITY_KEY,
   RECLAIMED_AT_KEY,
   STOP_REQUESTED_KEY,
@@ -68,15 +64,6 @@ const timeOf = (value: string | undefined): Date | null => {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 };
 
-const splitRoots = (raw: string | null): string[] | null => {
-  if (raw === null) return null;
-  const roots = raw
-    .split(",")
-    .map((root) => root.trim())
-    .filter((root) => root !== "");
-  return roots.length > 0 ? roots : null;
-};
-
 const specOf = (patch: Spec): Spec => (patch.spec as Spec | undefined) ?? patch;
 
 /**
@@ -92,7 +79,7 @@ const specOf = (patch: Spec): Spec => (patch.spec as Spec | undefined) ?? patch;
  * bumped for it. A definition write names the generation it was decided from and
  * lands only if nothing rendered moved in between; a signal write is one
  * statement whose own predicate is the fact it depends on — the stop request,
- * the invocation pin version, the activity token — so no read
+ * the activity token — so no read
  * decides a write that a concurrent write invalidated. The sleep settle compares
  * the stop token it wrote, the precheck restore compares the activity token it
  * overwrote, and the reclaim mark is the one column it may read but never write.
@@ -150,11 +137,6 @@ export function createControlAgentsRepository(
         case ACTIVE_SESSION_KEY:
           signals.sessionPinned = value === "true";
           break;
-        case INVOCATIONS_ACTIVE_KEY:
-          signals.invocationPinned = value === "true";
-          if (value !== "true")
-            signals.invocationPinVersion = sql`${controlAgentSignals.invocationPinVersion} + 1`;
-          break;
         case STOP_REQUESTED_KEY:
           signals.stopRequestedAt = timeOf(value ?? undefined);
           signals.stopRequestToken = value === null ? null : randomUUID();
@@ -168,20 +150,11 @@ export function createControlAgentsRepository(
         case ANN_ROLL_REV:
           signals.rollRev = value ?? "";
           break;
-        case ANN_SWEEPABLE:
-          agents.sweepable = value === "true";
-          break;
-        case ANN_LIFETIME_MS:
-          agents.lifetimeMs = value === null ? null : Number(value);
-          break;
         case ANN_AGENT_KIND:
           agents.kind = value;
           break;
         case ANN_KB_TEMPLATE:
           agents.kbTemplateId = value;
-          break;
-        case ANN_KB_SHARE_ROOTS:
-          agents.kbShareRoots = splitRoots(value);
           break;
         case ANN_IMAGE_UPDATE_FROM:
           agents.imageUpdateFrom = value;
@@ -267,9 +240,6 @@ export function createControlAgentsRepository(
       values.secretRef = text(patch.secretRef) ?? null;
     if (patch.imagePullSecretRef !== undefined)
       values.imagePullSecretRef = text(patch.imagePullSecretRef) ?? null;
-    if (patch.telemetryAttributionId !== undefined)
-      values.telemetryAttributionId =
-        text(patch.telemetryAttributionId) ?? null;
     if (patch.requireConnectionAddress !== undefined)
       values.requireConnectionAddress = patch.requireConnectionAddress === true;
     if (patch.webSearchControl !== undefined)
@@ -332,8 +302,6 @@ export function createControlAgentsRepository(
       stopRequestedAt: now,
       stopRequestToken: token,
       sessionPinned: false,
-      invocationPinned: false,
-      invocationPinVersion: sql`${controlAgentSignals.invocationPinVersion} + 1`,
       updatedAt: now,
       ...(opts.disabled === true && {
         disabledAt: now,
@@ -748,56 +716,6 @@ export function createControlAgentsRepository(
       return swapped.length > 0;
     },
 
-    async setInvocationPin(id) {
-      const pinned = await db
-        .update(controlAgentSignals)
-        .set({
-          invocationPinned: true,
-          invocationPinVersion: sql`${controlAgentSignals.invocationPinVersion} + 1`,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(controlAgentSignals.agentId, id),
-            sql`${controlAgentSignals.stopRequestedAt} IS NULL`,
-          ),
-        )
-        .returning({
-          version: controlAgentSignals.invocationPinVersion,
-        });
-      return pinned.length > 0;
-    },
-
-    async readInvocationPin(id) {
-      const rows = await db
-        .select({
-          pinned: controlAgentSignals.invocationPinned,
-          version: controlAgentSignals.invocationPinVersion,
-        })
-        .from(controlAgentSignals)
-        .where(eq(controlAgentSignals.agentId, id))
-        .limit(1);
-      const row = rows[0];
-      return row?.pinned === true ? String(row.version) : null;
-    },
-
-    async releaseInvocationPin(id, version) {
-      await db
-        .update(controlAgentSignals)
-        .set({
-          invocationPinned: false,
-          lastActivityAt: new Date(),
-          lastActivityToken: randomUUID(),
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(controlAgentSignals.agentId, id),
-            eq(controlAgentSignals.invocationPinVersion, Number(version)),
-          ),
-        );
-    },
-
     async listAgentIdsWithAnnotation(key, value) {
       if (key === ACTIVE_SESSION_KEY && value === "true")
         return (
@@ -805,13 +723,6 @@ export function createControlAgentsRepository(
             .select({ id: controlAgentSignals.agentId })
             .from(controlAgentSignals)
             .where(eq(controlAgentSignals.sessionPinned, true))
-        ).map((row) => row.id);
-      if (key === INVOCATIONS_ACTIVE_KEY && value === "true")
-        return (
-          await db
-            .select({ id: controlAgentSignals.agentId })
-            .from(controlAgentSignals)
-            .where(eq(controlAgentSignals.invocationPinned, true))
         ).map((row) => row.id);
       if (key === ANN_ROLL_REV)
         return (

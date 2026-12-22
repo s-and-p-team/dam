@@ -78,7 +78,9 @@ export const e2ePerformFetchInputSchema = z
   .object({
     agentId: z.string().min(1),
     url: z.string().url(),
+    method: z.string().min(1).optional(),
     headers: z.record(z.string(), z.string()).optional(),
+    body: z.string().optional(),
     timeoutMs: z
       .number()
       .int()
@@ -86,23 +88,6 @@ export const e2ePerformFetchInputSchema = z
       .max(E2E_PERFORM_FETCH_MAX_TIMEOUT_MS)
       .optional(),
   })
-  .strict();
-
-export const e2eSpawnInvocationInputSchema = z
-  .object({
-    agentId: z.string().min(1),
-    prompt: z.string().min(1).optional(),
-    schema: z.record(z.string(), z.unknown()).optional(),
-    script: z.string().min(1).optional(),
-    harness: z.string().min(1).optional(),
-    image: z.string().min(1).optional(),
-    connections: z.array(z.string()).optional(),
-    ttlMs: z.number().int().positive().optional(),
-  })
-  .strict();
-
-export const spawnInvocationResultSchema = z
-  .object({ id: z.string().min(1) })
   .strict();
 
 export const slackFireMentionInputSchema = z

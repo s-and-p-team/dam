@@ -1137,3 +1137,61 @@ test_a_rule_with_no_kind_restricts if {
 	d.verdict == "deny"
 	d.rules[0].source == "company"
 }
+
+# An MCP server without a Secret is in the data marked restricted_only: only a
+# Restricted Agent's gateway reads its requests, so it decides only that
+# Agent's calls. For any other Agent the Connection limits nothing, and a call
+# that names it is refused as stale data, since the gate never asks for one.
+restricted_only_data := {
+	"version": 7,
+	"connections": {"c1": object.union(connection(null, mode_rows("ask_always")), {"restricted_only": true})},
+	"grants": {"agent-1": [{"connection": "c1", "rules": []}]},
+}
+
+test_restricted_only_decides_a_restricted_agents_call if {
+	decided(restricted_only_data, object.union(call("w_tool"), {"restricted": true})).verdict == "ask"
+	decided(restricted_only_data, object.union(call("r_tool"), {"restricted": true})).verdict == "allow"
+}
+
+test_restricted_only_limits_nothing_for_another_agent if {
+	d := decided(restricted_only_data, call("w_tool"))
+	d.verdict == "deny"
+	d.rules == []
+}
+
+# A grant its owner limited to some Slack channels decides a call on its host
+# even when the request names another Connection there: the second
+# Connection's looser rules never lift the limited grant's.
+channel_limited_data := {
+	"version": 7,
+	"connections": {
+		"c1": connection(null, []),
+		"c2": connection(null, []),
+	},
+	"grants": {"agent-1": [
+		{"connection": "c1", "channel_limited": true, "rules": grant_rows("allow", "block")},
+		{"connection": "c2", "rules": grant_rows("allow", "allow")},
+	]},
+}
+
+test_channel_limited_grant_decides_a_call_naming_another if {
+	d := decided(channel_limited_data, object.union(call("w_tool"), {"connection": "c2"}))
+	d.verdict == "deny"
+	d.rules[0].connection == "c1"
+}
+
+test_channel_limited_grant_keeps_the_named_grants_allow_on_reads if {
+	decided(channel_limited_data, object.union(call("r_tool"), {"connection": "c2"})).verdict == "allow"
+}
+
+test_unlimited_grants_still_decide_alone_when_named if {
+	d := {
+		"version": 7,
+		"connections": {"c1": connection(null, []), "c2": connection(null, [])},
+		"grants": {"agent-1": [
+			{"connection": "c1", "rules": grant_rows("allow", "block")},
+			{"connection": "c2", "rules": grant_rows("allow", "allow")},
+		]},
+	}
+	decided(d, object.union(call("w_tool"), {"connection": "c2"})).verdict == "allow"
+}

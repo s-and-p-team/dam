@@ -7,6 +7,8 @@ import {
 } from "../../acp/session-projection.js";
 import type { AcpUpdate, FrameMeta, UpdateHandler } from "../../acp/types.js";
 import { isOutputFrame } from "../lib/quiet-turn.js";
+import { sessionCache } from "../lib/session-cache.js";
+import { dismissSettledPermission } from "../lib/settled-permission.js";
 import { reportedCommandsOf } from "../lib/skill-commands.js";
 
 const MESSAGE_CONTENT_UPDATES: ReadonlySet<AcpUpdate["sessionUpdate"]> =
@@ -23,17 +25,6 @@ export function useAcpUpdateHandler(
 ): () => UpdateHandler {
   const setMessages = useStore((s) => s.setMessages);
 
-  const dismissStalePermission = useCallback(
-    (toolCallId: string | undefined) => {
-      if (!toolCallId) return;
-      const pending = useStore.getState().pendingPermissions;
-      if (pending.some((p) => p.toolCallId === toolCallId)) {
-        useStore.getState().dismissPendingPermission(toolCallId);
-      }
-    },
-    [],
-  );
-
   return useCallback(() => {
     return (update: AcpUpdate, sessionId: string, frame?: FrameMeta) => {
       const viewing = useStore.getState().sessionId;
@@ -45,13 +36,7 @@ export function useAcpUpdateHandler(
 
       const { sessionUpdate: kind } = update;
 
-      if (
-        (kind === "tool_call" || kind === "tool_call_update") &&
-        update.status &&
-        update.status !== "pending"
-      ) {
-        dismissStalePermission(update.toolCallId);
-      }
+      dismissSettledPermission(update);
 
       if (kind === "platform_run_started" && viewing === sessionId) {
         useStore.getState().addRunStart(update.at);
@@ -63,6 +48,7 @@ export function useAcpUpdateHandler(
       }
 
       if (kind === "platform_turn_started") {
+        useStore.getState().setTurnRunning(true);
         useStore.getState().setTurnSender(update.sender ?? null);
         return;
       }
@@ -72,8 +58,10 @@ export function useAcpUpdateHandler(
         return;
       }
 
-      if (kind === "platform_turn_ended")
+      if (kind === "platform_turn_ended") {
+        useStore.getState().setTurnRunning(false);
         useStore.getState().setTurnSender(null);
+      }
 
       if (kind === "platform_session_reset") {
         if (!inFlight) onSessionReset(sessionId);
@@ -81,6 +69,8 @@ export function useAcpUpdateHandler(
       }
 
       if (kind === "platform_queue_changed") {
+        const agentId = useStore.getState().selectedAgent;
+        if (agentId) sessionCache.keepQueue(agentId, sessionId, update.items);
         useStore.getState().setQueuedPrompts(update.items);
         setMessages((prev) => withoutQueuedSends(prev, update.items));
         return;
@@ -104,5 +94,5 @@ export function useAcpUpdateHandler(
       }
       setMessages((prev) => applyUpdate(prev, update, frame));
     };
-  }, [dismissStalePermission, setMessages, onSessionReset, onLoadErrorCleared]);
+  }, [setMessages, onSessionReset, onLoadErrorCleared]);
 }

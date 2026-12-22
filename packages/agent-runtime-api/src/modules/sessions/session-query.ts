@@ -13,6 +13,7 @@ interface QueriedSession {
   updatedAt?: string | null;
   seenAt?: string | null;
   running?: boolean;
+  title?: string | null;
 }
 
 export function sessionCategoryOf(session: {
@@ -23,7 +24,8 @@ export function sessionCategoryOf(session: {
   if (
     session.type === "channel_slack" ||
     session.type === "channel_telegram" ||
-    session.type === "artifact"
+    session.type === "artifact" ||
+    session.type === "page_conversation"
   )
     return "channels";
   if (session.type === "schedule_cron" || session.type === "schedule_once")
@@ -47,7 +49,8 @@ export function sessionChannelTypeOf(session: {
   if (session.mode === "terminal") return "terminal";
   if (session.type === "channel_slack") return "slack";
   if (session.type === "channel_telegram") return "telegram";
-  if (session.type === "artifact") return "artifact";
+  if (session.type === "artifact" || session.type === "page_conversation")
+    return "artifact";
   return "chat";
 }
 
@@ -72,6 +75,14 @@ function hasStatus(
   }
 }
 
+function titleContains(
+  title: string | null | undefined,
+  text: string,
+): boolean {
+  if (!title) return false;
+  return title.toLowerCase().includes(text.toLowerCase());
+}
+
 export function sessionMatchesQuery(
   session: QueriedSession,
   query: SessionListQuery,
@@ -83,6 +94,7 @@ export function sessionMatchesQuery(
       query.channelTypes.includes(sessionChannelTypeOf(session))) &&
     (query.status === undefined || hasStatus(session, query.status)) &&
     (query.sessionId === undefined || session.sessionId === query.sessionId) &&
+    (query.title === undefined || titleContains(session.title, query.title)) &&
     (query.scheduleId === undefined ||
       session.scheduleId === query.scheduleId ||
       (session.continuedScheduleIds?.includes(query.scheduleId) ?? false))

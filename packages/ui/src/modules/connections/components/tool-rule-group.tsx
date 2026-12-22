@@ -4,6 +4,7 @@ import type {
   GrantToolOrigin,
   ToolAnswerRule,
   ToolOperationNames,
+  ToolRule,
 } from "api-server-api";
 import { useState } from "react";
 
@@ -67,6 +68,8 @@ interface Props {
   company?: CompanyRulesOfTools;
   agentWide?: readonly ShownCompanyRule[];
   origins?: ToolOrigins;
+  /* UNIT_BOUNDARY_DESCRIPTION: the rules offered to this group and its tools; all four when absent. */
+  rules?: readonly ToolRule[];
 }
 
 /* UNIT_BOUNDARY_DESCRIPTION: the company rules that cover the Agent on this Connection, by tool and operation (null for the whole tool), read-only. */
@@ -185,6 +188,7 @@ export function ToolRuleGroup({
   company,
   agentWide,
   origins,
+  rules,
 }: Props) {
   const [open, setOpen] = useState(
     defaultOpen ||
@@ -266,6 +270,7 @@ export function ToolRuleGroup({
                 onChange(withGroupRule(access, group, rule, tools))
               }
               label={defaultLabel}
+              {...(rules ? { rules } : {})}
               testId={`tool-group-${group}-rule`}
             />
           </span>
@@ -293,6 +298,7 @@ export function ToolRuleGroup({
               rule={toolRuleOf(access, name, tools)}
               exception={exceptionNames.has(name)}
               own={overrideOf(access, name) !== undefined}
+              {...(rules ? { rules } : {})}
               onChange={(rule) =>
                 onChange(withToolRule(access, name, rule, tools))
               }

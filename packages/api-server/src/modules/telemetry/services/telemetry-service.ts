@@ -1,9 +1,8 @@
+import { TRPCError } from "@trpc/server";
 import {
-  TELEMETRY_MAX_SINCE_HOURS,
-  type TelemetryInvocationTurnsQuery,
-  type TelemetryInvocationTurnsResult,
-  type TelemetryLogsQuery,
-  type TelemetryLogsResult,
+  type CallContext,
+  type MetricsQuery,
+  type MetricsService,
   type TelemetryService,
   type TelemetrySpan,
   type TelemetryTurnQuery,
@@ -17,11 +16,7 @@ import {
   attachLogsToSpans,
   type UnattachedLog,
 } from "../domain/attach-logs.js";
-import {
-  BOUNDARY_DEBOUNCE_MS,
-  groupIntoTurns,
-  summariseRun,
-} from "../domain/group-turns.js";
+import { BOUNDARY_DEBOUNCE_MS, groupIntoTurns } from "../domain/group-turns.js";
 
 export const TELEMETRY_DISABLED_REASON =
   "The telemetry backend is not enabled on this deployment, so agent traces and logs are not recorded here.";
@@ -31,15 +26,11 @@ export interface TelemetryWindow {
   fromIso?: string;
   toIso?: string;
   sessionId?: string;
-  invocationIds?: readonly string[];
 }
 
 export interface TelemetryLogFilter extends TelemetryWindow {
-  traceId?: string;
   promptId?: string;
   routerCallsWithin?: { fromIso: string; toIso: string };
-  event?: string;
-  contains?: string;
 }
 
 const shiftIso = (iso: string, deltaMs: number): string => {
@@ -48,7 +39,6 @@ const shiftIso = (iso: string, deltaMs: number): string => {
 };
 
 const END_TRUNCATION_MS = 1;
-export const TELEMETRY_INVOCATION_ROWS = 20_000;
 
 /**
  * UNIT_BOUNDARY_DESCRIPTION: the window one turn is read through. The listing
@@ -66,10 +56,7 @@ export function turnWindow(query: TelemetryTurnQuery): TelemetryWindow {
   return {
     fromIso: shiftIso(query.from, -markerPadMs),
     toIso: shiftIso(query.to, markerPadMs + END_TRUNCATION_MS),
-    ...(query.sessionId === undefined ? {} : { sessionId: query.sessionId }),
-    ...(query.invocationId === undefined
-      ? {}
-      : { invocationIds: [query.invocationId] }),
+    sessionId: query.sessionId,
   };
 }
 
@@ -82,6 +69,55 @@ export function turnWindow(query: TelemetryTurnQuery): TelemetryWindow {
 export interface TelemetryExport<T> {
   truncated: boolean;
   rows: AsyncIterable<T>;
+}
+
+export interface TelemetryEvent {
+  at: string;
+  body: string;
+  severity: string;
+  sessionId: string;
+  traceId: string;
+  attributes: Record<string, string>;
+}
+
+export interface TraceSpan {
+  at: string;
+  traceId: string;
+  spanId: string;
+  parentSpanId: string;
+  name: string;
+  kind: string;
+  serviceName: string;
+  durationMs: number;
+  statusCode: string;
+  statusMessage: string;
+  attributes: Record<string, string>;
+}
+
+export interface MetricsReader {
+  modelsRanBy(
+    agentIds: readonly string[],
+    window: TelemetryWindow,
+  ): Promise<string[]>;
+  contextPerCall(
+    agentIds: readonly string[],
+    window: TelemetryWindow,
+    limit: number,
+  ): Promise<CallContext[]>;
+  telemetryEvents(
+    agentIds: readonly string[],
+    window: TelemetryWindow,
+    limit: number,
+  ): Promise<TelemetryEvent[]>;
+  sessionResolves(
+    agentIds: readonly string[],
+    window: TelemetryWindow,
+  ): Promise<boolean>;
+  traceSpans(
+    agentIds: readonly string[],
+    window: TelemetryWindow,
+    limit: number,
+  ): Promise<TraceSpan[]>;
 }
 
 export interface TelemetryReader {
@@ -147,20 +183,6 @@ export function newestTurns(
   limit: number,
 ): TurnSummary[] {
   return turns.slice(Math.max(0, turns.length - limit));
-}
-
-function groupByInvocation<T extends { invocationId: string | null }>(
-  rows: readonly T[],
-): Map<string, T[]> {
-  const byId = new Map<string, T[]>();
-  for (const row of rows) {
-    const id = row.invocationId;
-    if (id === null) continue;
-    const bucket = byId.get(id);
-    if (bucket === undefined) byId.set(id, [row]);
-    else bucket.push(row);
-  }
-  return byId;
 }
 
 export function createTelemetryService(deps: {
@@ -253,69 +275,6 @@ export function createTelemetryService(deps: {
         },
       };
     },
-
-    async invocationTurns(
-      query: TelemetryInvocationTurnsQuery,
-    ): Promise<TelemetryInvocationTurnsResult> {
-      const ids = await readableIds(undefined);
-      if (ids.length === 0) {
-        return { available: true, turns: {}, truncatedIds: [] };
-      }
-
-      const window: TelemetryWindow = {
-        hours: TELEMETRY_MAX_SINCE_HOURS,
-        invocationIds: query.ids,
-      };
-      const [logs, spans] = await Promise.all([
-        deps.reader.logRecords(ids, window, TELEMETRY_INVOCATION_ROWS),
-        deps.reader.sessionSpans(ids, window, TELEMETRY_INVOCATION_ROWS),
-      ]);
-
-      const logsById = groupByInvocation(logs);
-      const spansById = groupByInvocation(spans);
-      const turns: Record<string, TurnSummary> = {};
-      for (const id of query.ids) {
-        const run = summariseRun(
-          id,
-          logsById.get(id) ?? [],
-          spansById.get(id) ?? [],
-        );
-        if (run) turns[id] = run;
-      }
-      const capped =
-        logs.length >= TELEMETRY_INVOCATION_ROWS ||
-        spans.length >= TELEMETRY_INVOCATION_ROWS;
-      return {
-        available: true,
-        turns,
-        truncatedIds: capped ? [...new Set(query.ids)] : [],
-      };
-    },
-
-    async logs(query: TelemetryLogsQuery): Promise<TelemetryLogsResult> {
-      const ids = await readableIds(query.agentId);
-      if (ids.length === 0) {
-        return { available: true, records: [], truncated: false };
-      }
-      const records = await deps.reader.logRecords(
-        ids,
-        {
-          hours: query.sinceHours,
-          ...(query.sessionId === undefined
-            ? {}
-            : { sessionId: query.sessionId }),
-          ...(query.traceId === undefined ? {} : { traceId: query.traceId }),
-          ...(query.event === undefined ? {} : { event: query.event }),
-          ...(query.contains === undefined ? {} : { contains: query.contains }),
-        },
-        query.limit,
-      );
-      return {
-        available: true,
-        records: attachLogsToSpans([], records),
-        truncated: records.length >= query.limit,
-      };
-    },
   };
 }
 
@@ -327,7 +286,38 @@ export function createDisabledTelemetryService(): TelemetryService {
   return {
     turns: async () => unavailable,
     turn: async () => unavailable,
-    invocationTurns: async () => unavailable,
-    logs: async () => unavailable,
   };
+}
+
+export function createMetricsService(deps: {
+  reader: Pick<MetricsReader, "contextPerCall">;
+  listOwnedAgentIds: () => Promise<readonly string[]>;
+}): MetricsService {
+  return {
+    async overview(query: MetricsQuery) {
+      const owned = await deps.listOwnedAgentIds();
+      const ids = query.agentId
+        ? owned.includes(query.agentId)
+          ? [query.agentId]
+          : []
+        : [...owned];
+      if (ids.length === 0) return { contextPerCall: [] };
+      const contextPerCall = await deps.reader.contextPerCall(
+        ids,
+        { hours: query.sinceHours, sessionId: query.sessionId },
+        query.limit,
+      );
+      return { contextPerCall };
+    },
+  };
+}
+
+export function createDisabledMetricsService(): MetricsService {
+  const fail = async (): Promise<never> => {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message: "Agent metrics backend is not enabled on this deployment.",
+    });
+  };
+  return { overview: fail };
 }

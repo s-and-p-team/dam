@@ -2,6 +2,7 @@ import { match } from "ts-pattern";
 
 import { useAgent } from "../../../agents/api/queries.js";
 import { holds } from "../../../agents/lib/agent-permissions.js";
+import { useRestrictedOffer } from "../../../connections/api/queries.js";
 import { ConnectionCatalogModal } from "../../../connections/components/connection-catalog-modal.js";
 import { useGrantScopeAgent } from "../../../connections/hooks/use-grant-scope-agent.js";
 import { routeToPath } from "../../../platform/lib/routes.js";
@@ -91,7 +92,7 @@ function SkillsModalDialog({
   onClose: () => void;
 }) {
   const agent = useAgent(agentId);
-  const readOnly = !agent || !holds(agent.access, "skills");
+  const readOnly = !agent || !holds(agent.access, "skills:manage");
   const surface = useSkillsSurface(agentId, { readOnly, isError: false });
   const derived = useSkillsDerivations(surface, { readOnly, query: "" });
   const { deleteStandaloneWithConfirm } = useSkillsConfirms(surface, derived);
@@ -120,6 +121,7 @@ function AddConnectionDialog({
 }) {
   const grants = useAgentConnectionGrants(agentId);
   const scopeFor = useGrantScopeAgent(agentId);
+  const restrictedOffer = useRestrictedOffer(agentId);
   return (
     <ConnectionCatalogModal
       onClose={onClose}
@@ -128,6 +130,7 @@ function AddConnectionDialog({
         onToggleGrant: grants.toggleGrant,
         onRevoke: grants.revokeGrants,
         ...(scopeFor ? { scopeFor } : {}),
+        restrictedOffer,
       }}
       sharing={grants.sharing}
       oauthReturnView={routeToPath({ view: "chat", agent: agentId })}

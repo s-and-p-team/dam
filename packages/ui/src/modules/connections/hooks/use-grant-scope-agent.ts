@@ -9,6 +9,7 @@ export function useGrantScopeAgent(agentId: string): GrantAgent | undefined {
         id: agentId,
         name: agent.name,
         ...(agent.description ? { description: agent.description } : {}),
+        ...(agent.restricted && { restricted: true }),
       }
     : undefined;
 }

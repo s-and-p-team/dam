@@ -541,3 +541,38 @@ export function byRisk(
     s ? TONE_RANK[s.tone] : Object.keys(TONE_RANK).length;
   return rank(a) - rank(b);
 }
+
+// UNIT_BOUNDARY_DESCRIPTION: a tool access as a Restricted Agent holds it: every tool that is not a read tool asks where its rule would allow it, as the api-server enforces, so the dialog never shows or saves an allow it would refuse.
+export function writesAsk(
+  access: GrantToolAccess,
+  tools: ListedTools,
+): GrantToolAccess {
+  const ask = (rule: ToolRule): ToolRule => (rule === "allow" ? "ask" : rule);
+  const asked: GrantToolAccess = {
+    read: access.read,
+    write: ask(access.write),
+    overrides: Object.fromEntries(
+      Object.entries(access.overrides).map(([name, rule]) => [
+        name,
+        toolGroupOf(name, tools) === "read" ? rule : ask(rule),
+      ]),
+    ),
+  };
+  if (access.operations === undefined) return asked;
+  return {
+    ...asked,
+    operations: Object.fromEntries(
+      Object.entries(access.operations).map(([name, rules]) => [
+        name,
+        toolGroupOf(name, tools) === "read"
+          ? rules
+          : Object.fromEntries(
+              Object.entries(rules).map(([operation, rule]) => [
+                operation,
+                ask(rule),
+              ]),
+            ),
+      ]),
+    ),
+  };
+}

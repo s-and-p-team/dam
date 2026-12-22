@@ -273,6 +273,7 @@ describe("the gate decides by the Connection's operations", () => {
   it("decides a Template's own tool by its operations", async () => {
     const { call, asked } = gateOf([
       {
+        channels: null,
         connection: connectionOf("conn-t", "tickets", "tickets.example.com"),
         toolAccess: {
           ...ALLOWS,
@@ -299,6 +300,7 @@ describe("the gate decides by the Connection's operations", () => {
   it("reads an overridden tool by that Connection's Template only", async () => {
     const { call, asked } = gateOf([
       {
+        channels: null,
         connection: connectionOf("conn-f", "forge", "forge.example.com"),
         toolAccess: {
           ...ALLOWS,
@@ -306,6 +308,7 @@ describe("the gate decides by the Connection's operations", () => {
         },
       },
       {
+        channels: null,
         connection: connectionOf(
           "conn-g",
           "custom-mcp-none",

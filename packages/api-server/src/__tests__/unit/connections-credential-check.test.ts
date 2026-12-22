@@ -15,7 +15,11 @@ import { configureLogger } from "../../core/logger.js";
 import { TEST_CLUSTER_CERT as CA_PEM } from "../helpers/test-cluster-cert.js";
 import {
   fakeMcpToolLister,
+  memorySecretStore,
   noConnectionsParent,
+  type StoredSecret,
+  unused,
+  ownerGrantCheck,
 } from "../helpers/connections-service.js";
 
 /**
@@ -33,26 +37,23 @@ import {
 
 configureLogger({ level: "error", write: () => {} });
 
-function unused<T extends object>(fields: Partial<T> = {}): T {
-  return new Proxy(fields, {
-    get(target, key) {
-      if (key in target) return Reflect.get(target, key);
-      throw new Error(`Unexpected dependency: ${String(key)}`);
-    },
-  }) as T;
-}
-
 function makeService(initial: CredentialProbeOutcome) {
   const rows = new Map<string, Connection>();
-  const secrets = new Map<string, Record<string, string>>();
+  const secrets = new Map<string, StoredSecret>();
+  const baseSecretStore = memorySecretStore(secrets);
   const probed: (CredentialProbeTarget & { value: string })[] = [];
   const answer = { outcome: initial };
   const svc = createConnectionsService({
+    agentHasEditors: async () => false,
+    signedIn: true,
     parentOf: noConnectionsParent,
     mcpToolLister: fakeMcpToolLister(),
+    slackChannelLister: unused(),
     harnesses: { default: "claude-code", harnesses: [] },
+    isRestrictedAgent: async () => false,
     isOwnedAgent: async () => true,
     ownerId: "owner",
+    grantCheck: ownerGrantCheck(),
     templates: createConnectionTemplateRegistry(buildCatalog()),
     repo: unused<ConnectionsRepository>({
       insert: async (c) => void rows.set(c.id, c),
@@ -67,19 +68,19 @@ function makeService(initial: CredentialProbeOutcome) {
       },
     }),
     secretStore: unused<SecretStore>({
-      storeId: "test",
-      mintRef: (meta) => ({ storeId: "test", path: meta.purpose, field: "" }),
-      put: async (ref, fields) => void secrets.set(ref.path, fields),
-      putFields: async (ref, fields) =>
-        void secrets.set(ref.path, { ...secrets.get(ref.path), ...fields }),
-      get: async (ref) => secrets.get(ref.path) ?? null,
-      getField: async (ref) => secrets.get(ref.path)?.["value"] ?? null,
+      storeId: baseSecretStore.storeId,
+      mintRef: baseSecretStore.mintRef,
+      put: baseSecretStore.put,
+      putFields: baseSecretStore.putFields,
+      get: baseSecretStore.get,
+      getField: baseSecretStore.getField,
     }),
     fanOut: unused(),
     oauthFlow: unused(),
     oauthEngine: unused(),
     githubAppEngine: unused(),
     s3CredentialProbe: unused(),
+    providerModelCatalog: unused(),
     providerBalance: unused(),
     providerKeyProbe: {
       probe: async (templateId) =>
@@ -94,7 +95,6 @@ function makeService(initial: CredentialProbeOutcome) {
     oauthCallbackUrl: "https://example.com/callback",
     brandName: "Test",
     connectionLock: (_key, fn) => fn(),
-    resolveKbShare: unused(),
   });
   return { svc, rows, secrets, probed, answer };
 }

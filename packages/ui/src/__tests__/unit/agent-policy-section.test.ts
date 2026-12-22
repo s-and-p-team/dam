@@ -1,5 +1,5 @@
-// TEST_OVERVIEW: an Agent's own policy in its General settings, on an install with Sentry. The owner, who holds the `policy` permission, gets the text to edit with its version and who saved it, and the rules split from it listed under it, each saying what it grants or restricts and to which roles; while a newer save is being split it says which version's rules apply. An editor, who lacks the permission, sees the text and its rules read-only, and nothing where no policy was saved. An install without Sentry shows no policy.
-import { AGENT_PERMISSIONS } from "api-server-api";
+// TEST_OVERVIEW: an Agent's own policy in its General settings, on an install with Sentry. The owner, who holds `agentPolicy:manage`, gets the text to edit with its version and who saved it, and the rules split from it listed under it, each saying what it grants or restricts and to which roles; while a newer save is being split it says which version's rules apply. An editor, who lacks the permission, sees the text and its rules read-only, and nothing where no policy was saved. An install without Sentry shows no policy.
+import { ROLES } from "api-server-api";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -73,11 +73,11 @@ const agentAs = (role: "owner" | "editor"): AgentView =>
     id: "agent-q",
     access:
       role === "owner"
-        ? { role, editors: [], permissions: [...AGENT_PERMISSIONS] }
+        ? { role, editors: [], permissions: [...ROLES.owner] }
         : {
             role,
             ownerEmail: "owner@platform.local",
-            permissions: ["view", "settings", "sessions"],
+            permissions: [...ROLES.editor],
           },
   }) as unknown as AgentView;
 

@@ -5,6 +5,7 @@ import { type CSSProperties, useState } from "react";
 import { TREE_GUIDE, treeGuideX } from "@/components/ui/tree-guide";
 
 import { EnvironmentExpiryDialog } from "./environment-expiry-dialog.js";
+import { EnvironmentRenameDialog } from "./environment-rename-dialog.js";
 import { EnvironmentRow } from "./environment-row.js";
 import { EnvironmentShareDialog } from "./environment-share-dialog.js";
 
@@ -27,8 +28,10 @@ export function EnvironmentsGroup({
 }) {
   const [shareId, setShareId] = useState<string | null>(null);
   const [expiryId, setExpiryId] = useState<string | null>(null);
+  const [renameId, setRenameId] = useState<string | null>(null);
   const shareTarget = environments.find((e) => e.id === shareId);
   const expiryTarget = environments.find((e) => e.id === expiryId);
+  const renameTarget = environments.find((e) => e.id === renameId);
   const count = environments.length;
 
   return (
@@ -41,9 +44,9 @@ export function EnvironmentsGroup({
           className="flex h-full min-w-0 flex-1 items-center gap-1.5 px-3 text-left text-sm text-foreground"
         >
           <Cloud size={16} className="shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1 truncate">Environments</span>
+          <span className="min-w-0 flex-1 truncate">Apps</span>
           <span className="shrink-0 text-xs text-muted-foreground">
-            {count} Environment{count === 1 ? "" : "s"}
+            {count} App{count === 1 ? "" : "s"}
           </span>
         </button>
       </div>
@@ -57,6 +60,7 @@ export function EnvironmentsGroup({
                 showAgent={showAgent}
                 onShare={(e) => setShareId(e.id)}
                 onSetExpiry={(e) => setExpiryId(e.id)}
+                onRename={(e) => setRenameId(e.id)}
               />
             </div>
           ))}
@@ -72,6 +76,12 @@ export function EnvironmentsGroup({
         <EnvironmentExpiryDialog
           environment={expiryTarget}
           onClose={() => setExpiryId(null)}
+        />
+      )}
+      {renameTarget && (
+        <EnvironmentRenameDialog
+          environment={renameTarget}
+          onClose={() => setRenameId(null)}
         />
       )}
     </div>

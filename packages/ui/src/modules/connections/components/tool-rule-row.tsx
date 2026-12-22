@@ -39,6 +39,7 @@ interface Props {
   operationSource: (operation: string) => RuleSource;
   operationCompany?: (operation: string) => readonly ShownCompanyRule[];
   operationsOpen?: boolean;
+  rules?: readonly ToolRule[];
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: one tool in the tool access dialog with its Allow, Ask always, Ask once or Block control. Its fifth choice, "Default (<its group's rule>)", is selected while the tool has no rule of its own, and choosing it removes the tool's own rule, so it follows its group's Default. Under the control, a rule a person set shows who changed it and when, and the remembered answer of its own Ask once rule. A rule a person set where the description has a rule of its own has "Reset to the description". Where a policy rule covers the tool and matters there (see `rulesThatMatter`: a restrict changes nothing on a blocked row, and a grant opens only a row no person set), a lock beside the control gives the policy's rules and what is in effect in its tooltip, and the control is named "Your rule for <tool>". A tool with its own rule that the tool list does not name is marked as such. A tool that does several things through its arguments expands into its operations, each with its own control, mark, Reset and remembered answer.
@@ -65,6 +66,7 @@ export function ToolRuleRow({
   operationSource,
   operationCompany = () => [],
   operationsOpen = false,
+  rules,
 }: Props) {
   const shown = rulesThatMatter(company, rule, source);
   const covered = shown.length > 0;
@@ -115,6 +117,7 @@ export function ToolRuleRow({
         label={covered ? ownRuleLabel(name) : name}
         quiet={!own}
         inherited={{ rule: inherited, selected: !own, onSelect: onDefault }}
+        {...(rules ? { rules } : {})}
         testId={`tool-rule-${name}-rule`}
       />
       {mark && <div className="basis-full">{mark}</div>}
@@ -132,6 +135,7 @@ export function ToolRuleRow({
           companyOf={operationCompany}
           sourceOf={operationSource}
           openAtOnce={operationsOpen}
+          {...(rules ? { rules } : {})}
         />
       )}
     </li>

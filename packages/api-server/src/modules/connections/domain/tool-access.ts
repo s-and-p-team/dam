@@ -11,15 +11,18 @@ import {
 } from "api-server-api";
 import type { ConnectionTemplate } from "./connection-template.js";
 
+/* UNIT_BOUNDARY_DESCRIPTION: what the tool-access check reads of a Template: its tool access, default tool mode and own tool operations, and, where it has them, its contributions and auth kind, which place a channel limit on the Template's MCP host. */
 export type ToolAccessTemplate = Pick<
   ConnectionTemplate,
   "toolAccess" | "defaultToolMode" | "toolOperations"
->;
+> &
+  Partial<Pick<ConnectionTemplate, "contributions" | "authKind">>;
 
-/* UNIT_BOUNDARY_DESCRIPTION: one Connection granted to an Agent, with the tool access stored on that grant, or null when the grant stores none and follows its Connection's tool mode. */
+/* UNIT_BOUNDARY_DESCRIPTION: one Connection granted to an Agent, with the tool access stored on that grant, or null when the grant stores none and follows its Connection's tool mode, and the Slack channel ids the grant is limited to, or null when it has no channel limit. */
 export interface GrantedConnection {
   readonly connection: Connection;
   readonly toolAccess: GrantToolAccess | null;
+  readonly channels: readonly string[] | null;
 }
 
 export interface LimitingConnection {
@@ -28,10 +31,14 @@ export interface LimitingConnection {
   readonly templateId: string;
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: what limits the tool calls of one request. The fields name the Connection that a refusal names when it is about no single tool. `subject` answers one of the Connections whose grants decide the request's tool calls, by id, or null when that Connection is not one of them. `operationsOfCall` reads the operations of one call of the request as those Connections read them (see `toolAccessFor`). */
+/* UNIT_BOUNDARY_DESCRIPTION: what limits the tool calls of one request. The fields name the Connection that a refusal names when it is about no single tool. `channelLimited` says a channel limit is one of those limits, which refuses the reads that are not channel reads. `subject` answers one of the Connections whose grants decide the request's tool calls, by id, or null when that Connection is not one of them. `operationsOfCall` reads the operations of one call of the request as those Connections read them (see `toolAccessFor`). `channelLimitOf` answers the channel-limited grant that refuses one call, or null when no channel limit refuses it. `writeAsks` says a call of the tool must ask on a Restricted Agent, since a grant that decides it does not count it as a read tool. `addressed` is the Connection an allowed or asked call is attributed to when the request addressed one the Agent holds. */
 export interface ToolAccessLimit extends LimitingConnection {
+  readonly channelLimited: boolean;
+  readonly addressed: LimitingConnection | null;
   subject(connectionId: string): LimitingConnection | null;
   operationsOfCall(tool: string, args: unknown): readonly string[];
+  channelLimitOf(tool: string, args: unknown): LimitingConnection | null;
+  writeAsks(tool: string): boolean;
 }
 
 export interface McpServer {
@@ -265,7 +272,7 @@ export function normalizedAccess(access: GrantToolAccess): GrantToolAccess {
 
 /* UNIT_BOUNDARY_DESCRIPTION: the tool access of one grant: the one it stores, else the access of its Connection's tool mode. */
 export function grantAccessOf(
-  grant: GrantedConnection,
+  grant: Pick<GrantedConnection, "connection" | "toolAccess">,
   template: ToolAccessTemplate | null | undefined,
 ): GrantToolAccess {
   return (
@@ -326,6 +333,41 @@ export function limitsToolCalls(access: GrantToolAccess): boolean {
   return rulesOf(access).some((rule) => rule !== "allow");
 }
 
+/* UNIT_BOUNDARY_DESCRIPTION: the tool access a grant has on a Restricted Agent: every tool that is not a read tool asks where its rule would allow it, so no write through a tool goes without its owner's approval, whatever the grant stores; so does each operation of such a tool. A read tool keeps its rule and its operations' rules, and so does a block or an Ask once. */
+export function writesAsk(
+  access: GrantToolAccess,
+  readTools: readonly string[],
+): GrantToolAccess {
+  const ask = (rule: ToolRule): ToolRule => (rule === "allow" ? "ask" : rule);
+  const asked: GrantToolAccess = {
+    read: access.read,
+    write: ask(access.write),
+    overrides: Object.fromEntries(
+      Object.entries(access.overrides).map(([tool, rule]) => [
+        tool,
+        readTools.includes(tool) ? rule : ask(rule),
+      ]),
+    ),
+  };
+  if (access.operations === undefined) return asked;
+  return {
+    ...asked,
+    operations: Object.fromEntries(
+      Object.entries(access.operations).map(([tool, rules]) => [
+        tool,
+        readTools.includes(tool)
+          ? rules
+          : Object.fromEntries(
+              Object.entries(rules).map(([operation, rule]) => [
+                operation,
+                ask(rule),
+              ]),
+            ),
+      ]),
+    ),
+  };
+}
+
 function blocksAny(access: GrantToolAccess): boolean {
   return rulesOf(access).some((rule) => rule === "block");
 }
@@ -334,6 +376,90 @@ interface GrantOnHost {
   readonly connection: LimitingConnection;
   readonly access: GrantToolAccess;
   readonly operations: ToolOperations;
+  readonly readTools: readonly string[];
+  readonly channelReads: Readonly<Record<string, string>> | undefined;
+  readonly channels: readonly string[] | null;
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: whether a grant limits a tool call at all: a rule other than allow, or a channel limit, which refuses every call that is not a read of one of its channels. */
+function limitsCalls(grant: GrantOnHost): boolean {
+  return limitsToolCalls(grant.access) || grant.channels !== null;
+}
+
+function plainArgument(args: unknown, name: string): string | null {
+  if (typeof args !== "object" || args === null || Array.isArray(args))
+    return null;
+  const value = (args as Record<string, unknown>)[name];
+  return typeof value === "string" ? value : null;
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: whether a channel-limited grant refuses one tool call under its limit: every call but one of a tool the Template names as a read of one channel, whose channel argument is one of the limit's ids. Unknown tools, an argument that is missing, not a string or not an id in the limit, and a channel named rather than identified are all refused, so the limit is an allow-list. A picked-channel read is not refused here: the tool-access policy decides it by the grant's rules, so one whose own rule blocks gets the ordinary refusal. */
+function channelLimitRefuses(
+  grant: GrantOnHost,
+  tool: string,
+  args: unknown,
+): boolean {
+  if (grant.channels === null) return false;
+  if (!grant.channelReads || !Object.hasOwn(grant.channelReads, tool))
+    return true;
+  const argument = grant.channelReads[tool]!;
+  const channel = plainArgument(args, argument);
+  return channel === null || !grant.channels.includes(channel);
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: whether a Connection injects a credential on a host, so a request the gateway sends there carries that Connection's credential even when it reads no MCP server, as a header-only Connection on the Slack host does. */
+function addressesHost(connection: Connection, host: string): boolean {
+  return connection.contributions.some(
+    (contribution) =>
+      contribution.kind === "egress-inject" &&
+      contribution.host.toLowerCase().split(":")[0] === host,
+  );
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the MCP host a Template names, for a channel-limited grant whose stored Connection cannot be read for its own server. Null when the Template names none. */
+function templateMcpHost(
+  template: ToolAccessTemplate | null | undefined,
+): string | null {
+  if (!template || template.authKind === "none") return null;
+  for (const entry of template.contributions ?? []) {
+    if (entry.kind !== "mcp-entry") continue;
+    try {
+      return new URL(entry.url).hostname;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the host of a Connection's MCP server, whatever its auth. A Restricted Agent's gateway reads every request, so even a server with no Secret has its tool calls checked there. */
+export function mcpHostOf(connection: Connection): string | undefined {
+  for (const entry of connection.contributions) {
+    if (entry.kind !== "mcp-entry") continue;
+    try {
+      return new URL(entry.url).hostname;
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the Hosts a grant limits a request on, or null when nothing places it so it limits every request. Those are the MCP server the stored Connection reads and, for a grant that carries a channel limit, the MCP server its Template names, since the Template is what says where the limit applies and a stored row that disagrees must not move it off. A grant with no readable server and no channel limit limits nothing. */
+function placedHosts(
+  grant: GrantedConnection,
+  template: ToolAccessTemplate | null | undefined,
+  restricted: boolean,
+): readonly string[] | null {
+  const server = restricted
+    ? mcpHostOf(grant.connection)
+    : mcpServerOf(grant.connection)?.host;
+  if (grant.channels === null) return server === undefined ? [] : [server];
+  const templateHost = templateMcpHost(template);
+  if (server === undefined)
+    return templateHost === null ? null : [templateHost];
+  if (templateHost === null || templateHost === server) return [server];
+  return [server, templateHost];
 }
 
 function limitingConnectionOf(connection: Connection): LimitingConnection {
@@ -344,44 +470,101 @@ function limitingConnectionOf(connection: Connection): LimitingConnection {
   };
 }
 
+/* UNIT_BOUNDARY_DESCRIPTION: one grant as the tool-access check reads it. On a Restricted Agent every write asks. */
+function grantOnHost(
+  grant: GrantedConnection,
+  template: ToolAccessTemplate | null | undefined,
+  restricted: boolean,
+): GrantOnHost {
+  const readTools = readToolsOf(grant.connection, template);
+  const access = grantAccessOf(grant, template);
+  return {
+    connection: limitingConnectionOf(grant.connection),
+    access: restricted ? writesAsk(access, readTools) : access,
+    operations: toolOperationsOf(template),
+    readTools,
+    channelReads: template?.toolAccess?.channelReads,
+    channels: grant.channels,
+  };
+}
+
 function grantsOnHost(
   granted: readonly GrantedConnection[],
   templateOf: (templateId: string) => ToolAccessTemplate | null | undefined,
   host: string,
+  restricted: boolean,
 ): (GrantOnHost & { readonly id: string })[] {
   return granted.flatMap((grant) => {
-    if (mcpServerOf(grant.connection)?.host !== host) return [];
     const template = templateOf(grant.connection.templateId);
+    const placed = placedHosts(grant, template, restricted);
+    if (placed !== null && !placed.includes(host)) return [];
     return [
       {
         id: grant.connection.id,
-        connection: limitingConnectionOf(grant.connection),
-        access: grantAccessOf(grant, template),
-        operations: toolOperationsOf(template),
+        ...grantOnHost(grant, template, restricted),
       },
     ];
   });
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the tool-access limit that applies to one request an Agent sends to a host, or null when nothing limits it. Only a granted Connection whose MCP server is on that host can limit a request, and only when its grant has a rule other than allow, or for an Agent with Sentry on (`everyGrant`), whose every call the company security policy's rules may decide. A request that names such a Connection is decided by that grant's rules alone. Any other request can still leave with a granted credential, because the gateway adds one where nothing contests the host, so it is decided by every grant of the Agent there; the tool-access policy gives each tool the strictest of their rules. The Connection a refusal names is the first limiting one with a block, else the first limiting one, since block refuses at once and never asks a person for an approval they did not expect. A call's operations are read by the Connections that decide it, each with its Template's own operations over the shipped ones: the named Connection's alone, else every operation any of them reads, since each operation is decided and the strictest wins. */
+/* UNIT_BOUNDARY_DESCRIPTION: the grant a refusal names on a host: a channel-limited grant that blocks first, then any channel-limited grant, then a grant that blocks, then the first of the rest. A channel limit comes first because it refuses more than a rule does, and its refusal says what to change. */
+function shownGrant(grants: readonly GrantOnHost[]): GrantOnHost | undefined {
+  return (
+    grants.find(
+      (grant) => grant.channels !== null && blocksAny(grant.access),
+    ) ??
+    grants.find((grant) => grant.channels !== null) ??
+    grants.find((grant) => blocksAny(grant.access)) ??
+    grants[0]
+  );
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: the tool-access limit that applies to one request an Agent sends to a host, or null when nothing limits it. A granted Connection whose MCP server is on that host limits a request when its grant has a rule other than allow or a channel limit, or for an Agent with Sentry on (`everyGrant`), whose every call the company security policy's rules may decide; every channel-limited grant on the host limits it too, so a second Connection there cannot lift a limit. On a Restricted Agent (`restricted`) every MCP server counts, with or without a Secret, and every write asks. A channel-limited grant whose stored Connection and Template name no server limits every request, since nothing places it elsewhere. A request that names a limiting Connection is decided by that grant's rules, and by those of every channel-limited grant there. Any other request can still leave with a granted credential, because the gateway adds one where nothing contests the host, so it is decided by every grant of the Agent there; the tool-access policy gives each tool the strictest of their rules. The Connection a refusal names is a channel-limited one first, then the first limiting one with a block, else the first limiting one, since block refuses at once and never asks a person for an approval they did not expect. A call's operations are read by the Connections that decide it, each with its Template's own operations over the shipped ones: the named Connection's alone, else every operation any of them reads, since each operation is decided and the strictest wins. */
 export function toolAccessFor(
   granted: readonly GrantedConnection[],
   templateOf: (templateId: string) => ToolAccessTemplate | null | undefined,
   request: { host: string; connectionId: string | null },
-  opts: { everyGrant?: boolean } = {},
+  opts: { everyGrant?: boolean; restricted?: boolean } = {},
 ): ToolAccessLimit | null {
-  const onHost = grantsOnHost(granted, templateOf, request.host);
+  const restricted = opts.restricted === true;
+  const onHost = grantsOnHost(granted, templateOf, request.host, restricted);
   const named = onHost.find((grant) => grant.id === request.connectionId);
-  const subjects = named ? [named] : onHost;
-  const limiting = subjects.filter(
-    (grant) => opts.everyGrant === true || limitsToolCalls(grant.access),
+  const subjects = [
+    ...new Set([
+      ...(named ? [named] : onHost),
+      ...onHost.filter((grant) => grant.channels !== null),
+    ]),
+  ];
+  const namedAny = granted.find(
+    (grant) =>
+      grant.connection.id === request.connectionId &&
+      addressesHost(grant.connection, request.host),
   );
-  const shown =
-    limiting.find((grant) => blocksAny(grant.access)) ?? limiting[0];
+  const namedConnection =
+    named?.connection ??
+    (namedAny ? limitingConnectionOf(namedAny.connection) : undefined);
+  const limiting = subjects.filter(
+    (grant) => opts.everyGrant === true || limitsCalls(grant),
+  );
+  const shown = shownGrant(limiting);
   if (!shown) return null;
   const operations = subjects.map((grant) => grant.operations);
   return {
     ...shown.connection,
+    channelLimited: shown.channels !== null,
+    /* UNIT_BOUNDARY_DESCRIPTION: which Connection an allowed or asked call is attributed to: the one the request addressed when the Agent holds it, since its gateway adds that Connection's credential and a hold must be filed and keyed for it; else (null) the grant that gave the rule. A block always names the grant that blocked. */
+    addressed: namedConnection ?? null,
+    channelLimitOf(tool, args) {
+      return (
+        subjects.find((grant) => channelLimitRefuses(grant, tool, args))
+          ?.connection ?? null
+      );
+    },
+    writeAsks(tool) {
+      return (
+        restricted && subjects.some((grant) => !grant.readTools.includes(tool))
+      );
+    },
     subject(connectionId) {
       return (
         subjects.find((grant) => grant.id === connectionId)?.connection ?? null
@@ -397,23 +580,19 @@ export function toolAccessFor(
   };
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: a granted Connection whose grant has a rule other than allow (any grant, with `everyGrant`), on any host, or null when every grant the gateway reads allows every tool. A grant with a block comes first. It is for a request whose real host the gateway did not say. */
+/* UNIT_BOUNDARY_DESCRIPTION: a granted Connection that limits the tool calls of its Agent (any grant, with `everyGrant`), on any host, or null when every grant the gateway reads allows every tool and holds no channel limit. A channel-limited grant counts as limiting, and comes first like one that blocks, and a limited grant nothing can place limits every host. It is for a request whose real host the gateway did not say. */
 export function heldToolAccess(
   granted: readonly GrantedConnection[],
   templateOf: (templateId: string) => ToolAccessTemplate | null | undefined,
-  opts: { everyGrant?: boolean } = {},
+  opts: { everyGrant?: boolean; restricted?: boolean } = {},
 ): LimitingConnection | null {
+  const restricted = opts.restricted === true;
   const limiting = granted.flatMap((grant) => {
-    if (!mcpServerOf(grant.connection)) return [];
-    const access = grantAccessOf(
-      grant,
-      templateOf(grant.connection.templateId),
-    );
-    return opts.everyGrant === true || limitsToolCalls(access)
-      ? [{ connection: limitingConnectionOf(grant.connection), access }]
-      : [];
+    const template = templateOf(grant.connection.templateId);
+    const placed = placedHosts(grant, template, restricted);
+    if (placed !== null && placed.length === 0) return [];
+    const onHost = grantOnHost(grant, template, restricted);
+    return opts.everyGrant === true || limitsCalls(onHost) ? [onHost] : [];
   });
-  const shown =
-    limiting.find((grant) => blocksAny(grant.access)) ?? limiting[0];
-  return shown?.connection ?? null;
+  return shownGrant(limiting)?.connection ?? null;
 }

@@ -19,9 +19,8 @@ export function listedAgents(
   );
 }
 
-export function toAgentView(agent: Agent, spawnedBy: string | null = null) {
+export function toAgentView(agent: Agent) {
   return {
-    spawnedBy,
     environmentOf: agent.spec.environmentOf ?? null,
     id: agent.id,
     name: agent.name,
@@ -63,8 +62,8 @@ export function toAgentView(agent: Agent, spawnedBy: string | null = null) {
     workspaceFailures: agent.workspaceFailures,
     channels: agent.channels,
     kind: agent.kind,
+    restricted: agent.restricted,
     kbTemplateId: agent.kbTemplateId ?? null,
-    ...(agent.kbShareRoots ? { kbShareRoots: agent.kbShareRoots } : {}),
     starterKit: agent.starterKit ?? null,
     starterKitOnboarded: agent.starterKitOnboarded ?? null,
     kitUpdatePending: agent.kitUpdatePending ?? null,
@@ -74,9 +73,10 @@ export function toAgentView(agent: Agent, spawnedBy: string | null = null) {
   };
 }
 
-export function toListedAgentView(
-  { agent, access }: AgentWithAccess,
-  spawnedBy: string | null = null,
-) {
-  return { ...toAgentView(agent, spawnedBy), access };
+export function toListedAgentView({
+  agent,
+  access,
+  parentId,
+}: AgentWithAccess) {
+  return { ...toAgentView(agent), access, parentId };
 }

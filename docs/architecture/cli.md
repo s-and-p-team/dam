@@ -1,6 +1,6 @@
 # CLI
 
-Last verified: 2026-12-04
+Last verified: 2026-12-11
 
 The `dam` CLI is the command-line client of a DAM install.
 Users install it from npm on their own machine and point it at an install, and every Agent's image carries the same client for the install it runs on.
@@ -11,7 +11,7 @@ It is at parity with the web UI: every action a user can take in the browser has
 ### A thin client
 
 The CLI shares the api-server's contract package, and calls the api-server over plain HTTP for most commands.
-The doors that open a live conversation or a shell, such as attaching to a harness, a headless run or SSH, open a WebSocket to the api-server's relays.
+The doors that open a live conversation, such as attaching to a harness or a headless run, open a WebSocket to the api-server's relays.
 
 The CLI owns no domain logic.
 Each command group is a thin surface over the procedures its subsystem already exposes, so the concepts live on that subsystem's page.
@@ -37,19 +37,21 @@ A flag wins over an environment variable, which wins over the file, and there is
 ### Authentication
 
 `dam auth login` signs the user in to the install's Keycloak realm with the OAuth device flow.
-The CLI prints a verification address, the user approves the sign-in in a browser, and the CLI saves the credential.
-Credentials are kept per host, so switching between installs never overwrites one, and a lapsed access token is refreshed on its own.
-Logging out revokes the refresh token and removes the local entry, but leaves the web UI's sign-in session alone.
+The CLI prints a verification address, the user approves it in a browser, and it saves the credential.
+Credentials are kept per host, so switching installs never overwrites one.
+A lapsed access token is refreshed, and a logout revokes the refresh token, against the issuer saved at sign-in.
+An authenticated call is never replayed to a moved install; an upload is refused too, and only `dam auth login` follows the move.
+Logging out removes the local entry, leaving the web UI's session alone.
 
-For CI and other headless use, a bearer in the `DAM_TOKEN` environment variable is used as it is and bypasses the credential store.
+For CI and other headless use, a `DAM_TOKEN` bearer is used as it is and bypasses the credential store.
 It may be a Keycloak access token or a Platform **API key**, and the server tells them apart.
-There is no flag for a token, which keeps tokens out of shell history and process lists.
+No flag takes a token, which keeps it out of shell history and process lists.
 
-API keys are long-lived keys scoped to a set of capabilities, and optionally bound to specific Agents.
+API keys are long-lived and hold permissions; one made for an Agent acts as it.
 A new key's plaintext is shown once.
-A principal signed in with an API key cannot mint further keys, and the server enforces that.
+A principal signed in with an API key cannot mint further keys; the server enforces that.
 
-The CLI tells a refused request apart from a lost connection, and an expired session apart from a missing permission.
+The CLI tells a refused request from a lost connection, and an expired session from a missing permission.
 
 ### Naming an Agent
 
@@ -61,12 +63,13 @@ An owner's Agent names are unique, so a name matches one Agent or none.
 
 The commands cover what the web UI does, in groups that each belong to a subsystem's page:
 
-- Agents: create, update, restart, disable, enable and delete, their providers and models, their name and avatar ([agent-lifecycle](agent-lifecycle.md), [harness-config](harness-config.md)).
+- Agents: create, update, restart, sleep, wake, disable, enable and delete, their providers and models, their name and avatar, their [sub-agents](sub-agents.md) ([agent-lifecycle](agent-lifecycle.md), [harness-config](harness-config.md)).
 - [Starter kits](starter-kits.md): apply a kit and take or skip its updates.
 - Sessions, telemetry and [metrics](metrics.md): an Agent's Sessions, their turns and their spend.
 - Files: upload folders into an Agent's workspace, and get, put and list single files.
 - [Connections](connections.md), [channels](channels.md), [skills](skills.md) and [schedules](schedules.md).
-- Network rules and approvals ([security-and-credentials](security-and-credentials.md)), [spend limits](spend-limits.md) and [artifact](artifact-library.md) sharing.
+- Network rules, approvals and proposals ([security-and-credentials](security-and-credentials.md)), [spend limits](spend-limits.md), and [artifacts](artifact-library.md).
+- [Chat forms](chat-forms.md).
 - Operator tasks, such as each user's [Budget](budgets.md) and Spend Ceiling.
 - The reports the [assistant](assistant.md) makes about a person's onboarding and security check.
 - The [Satellite](satellites.md) worker, which turns this machine into a tool surface an Agent can call.
@@ -78,12 +81,17 @@ The CLI follows a few conventions across groups:
 - Destructive commands confirm on a terminal, and refuse without one unless told to go ahead.
 - Where the CLI and the UI must show or compute the same thing, both use one helper in the contract package.
 
-### Terminal attach
+### Chat from the terminal
 
-The CLI can attach the local terminal to a running Agent's harness, using the same terminal protocol as the UI's terminal mode.
-Keystrokes, Ctrl+C included, pass through to the harness, and closing the terminal is how the user leaves.
-Sessions belong to the Agent, so the CLI lists them over the same relay the UI uses and picks the Session itself.
-After a dropped connection it reconnects to the same Session.
+`dam chat` is a chat Session from the user's own terminal, spoken over the Agent's chat relay as the web chat speaks it.
+It starts nothing on the machine but the Agent's harness, and reaches no shell there.
+A new chat is a regular chat Session, made on its first prompt, so the UI lists it with the other chats and either side can continue it.
+The reply streams in, and each tool call shows as one line.
+A chat form the Agent draws for the web chat shows as one line that points there, and a form's answer as one line too.
+A permission request on the Session is asked at the prompt; one answered elsewhere leaves the prompt once its tool call moves on.
+Ctrl+C stops a running turn, and Ctrl+C at an empty prompt or Ctrl+D leaves without stopping anything.
+A permission request left open then waits for the owner, as any other does.
+After a dropped connection it reconnects to the same Session, shows what the Agent did in between, and sends again a prompt the Agent never received.
 
 ### Headless runs
 
@@ -96,16 +104,6 @@ A run that loses its connection reconnects and finishes from the record.
 The CLI never answers a permission request, because an automatic deny would also deny the platform's network approvals.
 It prints which approval the run waits on, and a person answers it on Home or in the approvals queue.
 A request nobody answers within the runtime's wait is dropped, and the turn runs on.
-
-### SSH access
-
-The CLI opens a plain login shell in the Agent's workspace, and supports what real SSH does: file copy, port forwarding and editor remote sessions.
-The shell has the Agent's environment, so tools reach the network through its gateway as they do for the harness.
-An `sshd` inside the Agent is started per connection and tunnelled over the Agent's WebSocket; the api-server relays the bytes and reads none of them.
-The user's identity is the bearer checked when the WebSocket opens.
-The SSH key is a transport credential of the CLI's own, so the Agent's host key is not checked.
-The CLI never touches the user's own SSH keys.
-For editors it adds one include line to the user's SSH configuration, pointing at host entries in a file of its own.
 
 ### Agent skill
 
@@ -125,6 +123,7 @@ Every Agent image puts `dam` on the path, with no configuration of its own.
 The DAM Connection ([connection-presets](connection-presets.md)) sets the server and a placeholder token for an Agent that holds it, and adds the `dam` skill.
 The Agent's gateway swaps the placeholder for a real API key on the wire, the Agent's own or its owner's ([grant-scopes](grant-scopes.md#the-dam-connection)).
 The WebSocket doors also send the bearer as a header, where the gateway swaps it, so they carry the same key.
+The image's SSH helper asks through it for each [link ticket](sub-agents.md#entering-a-sub-agents-machine), which only the Agent's own key gets.
 
 An agent reaches an install only through the CLI, never through the API directly.
 A task the CLI cannot do is a gap in its parity with the web UI, closed in the CLI.
@@ -132,8 +131,7 @@ A task the CLI cannot do is a gap in its parity with the web UI, closed in the C
 ## Trust boundary
 
 The CLI runs on the user's machine.
-It keeps its state only in its own config and state directories, and calls only the configured server.
-The version and update commands also ask the npm registry for the latest CLI.
+It keeps its state only in its own config and state directories, and calls only the configured server and npm.
 There is no telemetry: the CLI sends nothing about the user anywhere else.
 
 ## Guarantees
@@ -147,7 +145,7 @@ There is no telemetry: the CLI sends nothing about the user anywhere else.
 ## Related
 
 - [security-and-credentials](security-and-credentials.md): Keycloak, API keys and the Terms gate.
-- [sessions](sessions.md): Sessions, the relays and terminal reconnects.
+- [sessions](sessions.md): Sessions and the relays.
 - [satellites](satellites.md): the worker the CLI runs.
 - [connection-presets](connection-presets.md#platform-preset-this-install-itself): the DAM Connection.
 - [credential-gateway](credential-gateway.md): how a placeholder becomes a credential.

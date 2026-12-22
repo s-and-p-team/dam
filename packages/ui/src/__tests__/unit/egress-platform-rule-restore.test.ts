@@ -22,11 +22,13 @@ vi.mock("../../modules/egress-rules/api/queries.js", () => ({
   }),
   useCurrentPreset: () => ({ data: "none" }),
   usePlatformRule: () => ({ data: state.platform }),
-  useChildEgress: () => ({ data: { state: "unavailable" } }),
+  useInsideHosts: () => ({ data: [] }),
+}));
+vi.mock("../../modules/agents/api/queries.js", () => ({
+  useAgent: () => null,
 }));
 vi.mock("../../modules/egress-rules/api/mutations.js", () => ({
   useApplyEgressPreset: () => ({ mutate: vi.fn(), isPending: false }),
-  useSetChildEgress: () => ({ mutate: vi.fn(), isPending: false }),
   useCreateEgressRule: () => ({ mutate: vi.fn(), isPending: false }),
   useRevokeEgressRule: () => ({ mutate: vi.fn(), isPending: false }),
   useRestorePlatformRule: () => ({
@@ -36,6 +38,11 @@ vi.mock("../../modules/egress-rules/api/mutations.js", () => ({
 }));
 vi.mock("../../modules/connections/api/queries.js", () => ({
   useAgentPageConnections: () => ({ data: [] }),
+}));
+vi.mock("../../modules/agents/hooks/use-sub-agents.js", () => ({
+  useSubAgents: () => [],
+  useParentAgent: () => null,
+  useIsSubAgent: () => false,
 }));
 vi.mock("../../auth.js", () => ({
   getUser: () => ({ profile: { sub: "alice" } }),

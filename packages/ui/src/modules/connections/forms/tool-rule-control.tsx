@@ -24,6 +24,8 @@ interface Props {
   onChange: (rule: ToolRule) => void;
   label: string;
   quiet?: boolean;
+  /* UNIT_BOUNDARY_DESCRIPTION: the rules offered; all four when absent. A Restricted Agent's write tools are offered no Allow. */
+  rules?: readonly ToolRule[];
   testId?: string;
   inherited?: InheritedRule;
 }
@@ -43,11 +45,12 @@ export function ToolRuleControl({
   onChange,
   label,
   quiet = false,
+  rules = TOOL_RULES,
   testId,
   inherited,
 }: Props) {
   const items: readonly { value: string; label: string; dot: ToolRule }[] = [
-    ...TOOL_RULES.map((rule) => ({
+    ...rules.map((rule) => ({
       value: rule as string,
       label: RULE_LABEL[rule],
       dot: rule,
@@ -71,7 +74,7 @@ export function ToolRuleControl({
           inherited?.onSelect();
           return;
         }
-        const rule = TOOL_RULES.find((r) => r === next);
+        const rule = rules.find((r) => r === next);
         if (rule) onChange(rule);
       }}
       orientation="horizontal"

@@ -1,24 +1,29 @@
-import { ArrowLeft, Close, Save } from "@carbon/icons-react";
+import { Close, Save } from "@carbon/icons-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 
+import { DockedPanelHeader } from "@/components/docked-panel-header";
 import { Button } from "@/components/ui/button";
 import { LoadFailed, PanelMessage } from "@/components/ui/empty-state";
-import { cn } from "@/lib/utils";
 
+import { queryClient } from "../../../query-client.js";
 import { useStore } from "../../../store.js";
+import { trpc } from "../../../trpc.js";
 import {
   useArtifact,
   useArtifactContent,
+  useArtifactPageState,
   useArtifactPreview,
   useArtifactVersions,
 } from "../api/queries.js";
 import { useArtifactEditor } from "../hooks/use-artifact-editor.js";
 import { useArtifactSessionPrompt } from "../hooks/use-artifact-session-prompt.js";
 import { useConfirmDeleteArtifact } from "../hooks/use-confirm-delete-artifact.js";
+import { useFrameConversations } from "../hooks/use-frame-conversations.js";
 import { useStartArtifactSession } from "../hooks/use-start-artifact-session.js";
 import {
+  canSendArtifactChatPrompt,
   canStartArtifactSession,
-  canUseArtifactBridge,
+  canUseArtifactAgentApi,
 } from "../lib/artifact-bridge.js";
 import { isEditableArtifact } from "../lib/editable.js";
 import { isRenderedKind } from "../lib/kinds.js";
@@ -30,6 +35,8 @@ import {
   ArtifactShareButton,
 } from "./artifact-bar-actions.js";
 import { ArtifactSourceView } from "./artifact-source-view.js";
+import { BlockedNotice } from "./blocked-notice.js";
+import { ConversationApprovalNotice } from "./conversation-approval-notice.js";
 import { DeferredFrame } from "./deferred-frame.js";
 import { MoveArtifactDialog } from "./move-artifact-dialog.js";
 import { RenameArtifactDialog } from "./rename-artifact-dialog.js";
@@ -44,29 +51,27 @@ type ArtifactDialog = "share" | "rename" | "move" | "retention";
  * version switcher, Share with the current visibility, Download, Open in new
  * tab and a ⋮ menu for the rest. The side panel docks it beside a page or a
  * chat, and the artifact page shows it alone in its own browser tab, so both
- * places offer the same actions. `onBack` and `close` are the side panel's;
- * the artifact page has neither, and as it already fills its tab it offers no
- * Open in new tab.
+ * places offer the same actions. `close` is the side panel's X, the bar's last
+ * control; the artifact page has none, and as it already fills its tab it
+ * offers no Open in new tab.
  */
 export function ArtifactPanel({
   artifactId,
   agentId,
   onSendPrompt,
-  onBack,
   close,
   standalone = false,
 }: {
   artifactId: string;
   agentId: string | null;
   onSendPrompt?: (prompt: string) => Promise<void>;
-  onBack?: () => void;
   close?: ReactNode;
   standalone?: boolean;
 }) {
-  const openArtifactEdit = useStore((s) => s.openArtifactEdit);
-  const setOpenArtifactEdit = useStore((s) => s.setOpenArtifactEdit);
-  const setOpenArtifactDirty = useStore((s) => s.setOpenArtifactDirty);
-  const openArtifactDirty = useStore((s) => s.openArtifactDirty);
+  const dockEdit = useStore((s) => s.dockEdit);
+  const setDockEdit = useStore((s) => s.setDockEdit);
+  const setDockDirty = useStore((s) => s.setDockDirty);
+  const dockDirty = useStore((s) => s.dockDirty);
   const {
     data: stale,
     isPending: artifactPending,
@@ -75,7 +80,7 @@ export function ArtifactPanel({
     refetch: refetchArtifact,
   } = useArtifact(artifactId);
   const artifact =
-    artifactMissing(artifactFailure) && !openArtifactDirty ? undefined : stale;
+    artifactMissing(artifactFailure) && !dockDirty ? undefined : stale;
 
   const renderable = artifact ? isRenderedKind(artifact.kind) : false;
   const [dialog, setDialog] = useState<ArtifactDialog | null>(null);
@@ -97,17 +102,14 @@ export function ArtifactPanel({
     artifact,
     content: content.data,
     isHeadVersion: pinnedVersion === null,
-    initialEdit: openArtifactEdit,
-    onEditConsumed: useCallback(
-      () => setOpenArtifactEdit(false),
-      [setOpenArtifactEdit],
-    ),
+    initialEdit: dockEdit,
+    onEditConsumed: useCallback(() => setDockEdit(false), [setDockEdit]),
   });
 
   useEffect(() => {
-    setOpenArtifactDirty(editor.dirty);
-    return () => setOpenArtifactDirty(false);
-  }, [editor.dirty, setOpenArtifactDirty]);
+    setDockDirty(editor.dirty);
+    return () => setDockDirty(false);
+  }, [editor.dirty, setDockDirty]);
 
   const showFrame = renderable && !source && !editor.editing;
   const preview = useArtifactPreview(
@@ -117,21 +119,51 @@ export function ArtifactPanel({
   const startSession = useStartArtifactSession(artifact);
   const confirmDelete = useConfirmDeleteArtifact();
 
-  const bridgeOpen = canUseArtifactBridge(artifact, agentId, shownVersion);
+  const pageState = useArtifactPageState(
+    artifact?.interactive ? artifact.id : null,
+  );
+  const agentGone =
+    pageState.data !== undefined &&
+    pageState.data !== null &&
+    pageState.data.agent !== "live" &&
+    shownVersion === artifact?.version;
+  const chatPromptOpen =
+    !agentGone && canSendArtifactChatPrompt(artifact, agentId, shownVersion);
+  const agentApiOpen =
+    !agentGone && canUseArtifactAgentApi(artifact, shownVersion);
+  useEffect(() => {
+    void queryClient.invalidateQueries({
+      queryKey: trpc.artifactLibrary.preview.queryKey(),
+    });
+  }, [agentGone]);
   const sessionPrompt = useArtifactSessionPrompt(
     canStartArtifactSession(artifact, shownVersion) ? artifact?.id : undefined,
+  );
+  const frameKey = `${artifactId}@${shownVersion}${agentGone ? ":snapshot" : ""}`;
+  const [blockedFrame, setBlockedFrame] = useState<string | null>(null);
+  const onBlocked = useCallback(() => setBlockedFrame(frameKey), [frameKey]);
+  const conversations = useFrameConversations(
+    artifact,
+    shownVersion,
+    agentGone,
+    frameKey,
+    preview.data?.sealed ?? false,
   );
   const frame =
     artifact && preview.data ? (
       <DeferredFrame
-        key={`${artifact.id}@${shownVersion}`}
-        html={preview.data}
+        key={frameKey}
+        html={preview.data.html}
         title={artifact.title}
         className="h-full w-full bg-white"
         deferMs={0}
-        onSendPrompt={bridgeOpen ? onSendPrompt : undefined}
+        onSendPrompt={chatPromptOpen ? onSendPrompt : undefined}
         onNewSessionPrompt={sessionPrompt}
-        agentApiArtifactId={bridgeOpen ? artifact.id : undefined}
+        agentApiArtifactId={agentApiOpen ? artifact.id : undefined}
+        pageDataArtifactId={artifact.interactive ? artifact.id : undefined}
+        conversations={conversations.conversations}
+        onBlocked={onBlocked}
+        onApprovalWaiting={conversations.onApprovalWaiting}
       />
     ) : null;
   const frameFallback = (
@@ -142,24 +174,7 @@ export function ArtifactPanel({
 
   return (
     <div className="flex h-full flex-col">
-      <div
-        className={cn(
-          "flex h-12 shrink-0 items-center gap-2 border-b border-border pr-4",
-          onBack ? "pl-2" : "pl-4",
-        )}
-      >
-        {onBack && (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="shrink-0"
-            aria-label="Back to artifacts"
-            tooltip="Back to artifacts"
-            onClick={onBack}
-          >
-            <ArrowLeft size={16} />
-          </Button>
-        )}
+      <DockedPanelHeader>
         <span
           className="min-w-0 flex-1 truncate text-sm font-medium text-foreground"
           title={artifact?.title}
@@ -229,7 +244,7 @@ export function ArtifactPanel({
           )
         )}
         {close}
-      </div>
+      </DockedPanelHeader>
 
       <div className="min-h-0 flex-1">
         {artifactError && !artifactMissing(artifactFailure) ? (
@@ -244,7 +259,26 @@ export function ArtifactPanel({
             Artifact not found — it may have been deleted.
           </PanelMessage>
         ) : showFrame ? (
-          (frame ?? frameFallback)
+          <div className="flex h-full flex-col">
+            {agentGone && pageState.data && (
+              <p
+                role="status"
+                className="shrink-0 border-b border-border bg-warning-light px-4 py-2 text-xs"
+              >
+                Snapshot
+                {pageState.data.snapshotTakenAt
+                  ? ` · as of ${new Date(pageState.data.snapshotTakenAt).toLocaleString()}`
+                  : ""}{" "}
+                · not live · its agent is {pageState.data.agent}. Everyone, you
+                included, sees this snapshot until the agent is back.
+              </p>
+            )}
+            {blockedFrame === frameKey && <BlockedNotice artifact={artifact} />}
+            {conversations.waiting && (
+              <ConversationApprovalNotice waiting={conversations.waiting} />
+            )}
+            <div className="min-h-0 flex-1">{frame ?? frameFallback}</div>
+          </div>
         ) : (
           <div
             className={

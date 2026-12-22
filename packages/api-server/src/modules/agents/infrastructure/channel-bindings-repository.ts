@@ -1,11 +1,18 @@
-import type { Db } from "db";
-import { channels, eq, and, sql } from "db";
+import type { Db, DbTx } from "db";
+import {
+  channels,
+  eq,
+  and,
+  inArray,
+  slackDmBridges,
+  sql,
+  telegramConversations,
+} from "db";
 import {
   ChannelType,
   type ChannelConfig,
   type SessionPair,
 } from "api-server-api";
-import type { Tx } from "../../../core/unit-of-work.js";
 import { isUniqueViolation } from "../../../core/db-errors.js";
 
 function toChannelConfig(row: {
@@ -70,7 +77,7 @@ export function hasAnyBinding(db: Db) {
 }
 
 export async function upsertChannelTx(
-  tx: Tx,
+  tx: DbTx,
   owner: string,
   agentId: string,
   channel: ChannelConfig,
@@ -98,7 +105,7 @@ export async function upsertChannelTx(
 }
 
 export async function listChannelsByAgentTx(
-  tx: Tx,
+  tx: DbTx,
   owner: string,
   agentId: string,
 ): Promise<ChannelConfig[]> {
@@ -107,12 +114,6 @@ export async function listChannelsByAgentTx(
     .from(channels)
     .where(and(eq(channels.agentId, agentId), eq(channels.owner, owner)));
   return rows.map(toChannelConfig);
-}
-
-export function deleteChannelsByAgent(db: Db) {
-  return async (agentId: string): Promise<void> => {
-    await db.delete(channels).where(eq(channels.agentId, agentId));
-  };
 }
 
 export function deleteChannelByType(db: Db, owner: string) {
@@ -137,15 +138,6 @@ export function findChannelOwnerByAgent(db: Db) {
       .where(eq(channels.agentId, agentId))
       .limit(1);
     return rows[0]?.owner ?? null;
-  };
-}
-
-export function allChannelAgentIds(db: Db) {
-  return async (): Promise<string[]> => {
-    const rows = await db
-      .selectDistinct({ agentId: channels.agentId })
-      .from(channels);
-    return rows.map((r) => r.agentId);
   };
 }
 
@@ -235,6 +227,60 @@ export function claimUnscopedSlackBindings(db: Db) {
     });
 }
 
+/* UNIT_BOUNDARY_DESCRIPTION: holds the bindings of Restricted Agents to the
+ * rule their binds keep (#7610): a Slack binding stays only for a DM people
+ * talk to it in, which only its owner's own DM can be since the bind checks,
+ * or the DM its owner's own DM Bridge settled; every channel, group DM and
+ * post-only binding is released, and so is every Telegram chat. It deletes
+ * only what breaks the rule, so it may run at every start. */
+export function confineRestrictedAgentBindings(db: Db) {
+  return async (
+    agentIds: readonly string[],
+  ): Promise<{ slack: number; telegram: number }> => {
+    if (agentIds.length === 0) return { slack: 0, telegram: 0 };
+    const ids = [...agentIds];
+    return db.transaction(async (tx) => {
+      const slack = await tx
+        .delete(channels)
+        .where(
+          and(
+            eq(channels.type, ChannelType.Slack),
+            inArray(channels.agentId, ids),
+            sql`NOT (
+              ${channels.config}->>'slackChannelId' LIKE 'D%'
+              AND ${channels.config}->>'postOnly' IS DISTINCT FROM 'true'
+            )`,
+            sql`NOT EXISTS (
+              SELECT 1 FROM ${slackDmBridges}
+              WHERE ${slackDmBridges.agentId} = ${channels.agentId}
+                AND ${slackDmBridges.ownerSub} = ${channels.owner}
+                AND ${slackDmBridges.state} = 'active'
+                AND ${slackDmBridges.dmChannelId} = ${channels.config}->>'slackChannelId'
+            )`,
+          ),
+        )
+        .returning({ agentId: channels.agentId });
+      const chats = await tx
+        .delete(telegramConversations)
+        .where(inArray(telegramConversations.agentId, ids))
+        .returning({ agentId: telegramConversations.agentId });
+      const telegramRows = await tx
+        .delete(channels)
+        .where(
+          and(
+            eq(channels.type, ChannelType.Telegram),
+            inArray(channels.agentId, ids),
+          ),
+        )
+        .returning({ agentId: channels.agentId });
+      return {
+        slack: slack.length,
+        telegram: chats.length + telegramRows.length,
+      };
+    });
+  };
+}
+
 export function setSlackChannelAmbient(db: Db) {
   return async (
     agentId: string,
@@ -314,7 +360,7 @@ export function isSlackDefaultUniqueViolation(e: unknown): boolean {
 }
 
 async function claimDefault(
-  runner: Db | Tx,
+  runner: Db | DbTx,
   owner: string,
   agentId: string,
   slackChannelId: string,
@@ -340,7 +386,7 @@ async function claimDefault(
 }
 
 export function claimSlackDefaultIfVacantTx(
-  tx: Tx,
+  tx: DbTx,
   owner: string,
   agentId: string,
   slackChannelId: string,
@@ -355,7 +401,7 @@ export function claimSlackDefaultIfVacantTx(
  * connected. Returns the Agent that took it, or null when none is reachable
  * or the conversation has a default already. */
 export async function handSlackDefaultToFirstReachableTx(
-  tx: Tx,
+  tx: DbTx,
   slackChannelId: string,
 ): Promise<string | null> {
   try {

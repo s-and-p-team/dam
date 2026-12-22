@@ -18,9 +18,21 @@ Given(
 );
 
 Given(
+  "{word} has a running restricted agent called {string}",
+  async ({ setup }, persona: Persona, name: string) =>
+    setup.restrictedAgent(persona, name),
+);
+
+Given(
   "{word} has an agent called {string}",
   async ({ setup }, persona: Persona, name: string) =>
     setup.agent(persona, name),
+);
+
+Given(
+  "{word} has the restricted agents feature turned {word}",
+  async ({ setup }, persona: Persona, state: string) =>
+    setup.flag(persona, "restricted-agents", state === "on"),
 );
 
 Given("{string} has gone to sleep", async ({ setup }, name: string) =>
@@ -60,15 +72,31 @@ When(
 );
 
 When(
-  "{word} makes an agent from the Generalist starter kit, known here as {string}",
+  "{word} makes a general agent, known here as {string}",
   async ({ driver, person }, persona: Persona, alias: string) =>
-    driver.agents.makeFromGeneralist(await person(persona), alias),
+    driver.agents.makeGeneralAgent(await person(persona), alias),
 );
 
 When(
   "{word} makes an agent called {string}",
   async ({ driver, person }, persona: Persona, name: string) =>
     driver.agents.make(await person(persona), name),
+);
+
+When(
+  "{word} describes {string} as {string}",
+  async (
+    { driver, person },
+    persona: Persona,
+    name: string,
+    description: string,
+  ) => driver.agents.describe(await person(persona), name, description),
+);
+
+When(
+  "{word} restarts {string}",
+  async ({ driver, person }, persona: Persona, name: string) =>
+    driver.agents.restart(await person(persona), name),
 );
 
 When(
@@ -85,6 +113,22 @@ Then(
 
 Then(
   "{word} does not see an agent called {string}",
+  async ({ driver, person }, persona: Persona, name: string) =>
+    driver.agents.expectListed(await person(persona), name, false),
+);
+
+Then(
+  "{word} sees {string}, owned by {word}",
+  async ({ driver, person }, persona: Persona, name: string, owner: Persona) =>
+    driver.agents.expectOwnedBy(
+      await person(persona),
+      name,
+      await person(owner),
+    ),
+);
+
+Then(
+  "{word} does not see {string}",
   async ({ driver, person }, persona: Persona, name: string) =>
     driver.agents.expectListed(await person(persona), name, false),
 );
@@ -111,4 +155,22 @@ Then(
   "{word} sees the settings of {string} over its chat, at its {word}",
   async ({ driver, person }, persona: Persona, name: string, section: string) =>
     driver.agents.expectSettingsOverChat(await person(persona), name, section),
+);
+
+When(
+  "{word} makes a restricted agent, known here as {string}",
+  async ({ driver, person }, persona: Persona, alias: string) =>
+    driver.agents.makeRestricted(await person(persona), alias),
+);
+
+Then(
+  "{word} sees {string} marked as restricted",
+  async ({ driver, person }, persona: Persona, name: string) =>
+    driver.agents.expectRestricted(await person(persona), name),
+);
+
+Then(
+  "{word} is offered no restricted agent",
+  async ({ driver, person }, persona: Persona) =>
+    driver.agents.expectNoRestrictedOffer(await person(persona)),
 );

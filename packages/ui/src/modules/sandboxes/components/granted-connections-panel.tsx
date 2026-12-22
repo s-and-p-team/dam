@@ -11,6 +11,7 @@ import {
   type GrantDetails,
 } from "../../connections/components/default-accounts-callout.js";
 import { GrantGithubScopeDialog } from "../../connections/components/grant-github-scope-dialog.js";
+import { GrantPlatformKeyDialog } from "../../connections/components/grant-platform-key-dialog.js";
 import { GrantRivalryCallout } from "../../connections/components/grant-rivalry-callout.js";
 import {
   type GrantAgent,
@@ -20,6 +21,7 @@ import { useConnectionMaintenance } from "../../connections/hooks/use-connection
 import { useGrantRowScope } from "../../connections/hooks/use-grant-row-scope.js";
 import { useGrantRowToolAccess } from "../../connections/hooks/use-grant-row-tool-access.js";
 import type { CatalogProviderGroup } from "../../connections/lib/catalog-providers.js";
+import { isDamConnection } from "../../connections/lib/dam-connection.js";
 
 interface Props {
   groups: CatalogProviderGroup[];
@@ -33,10 +35,7 @@ interface Props {
   title?: string;
   leading?: React.ReactNode;
   extraGroups?: React.ReactNode;
-  addRowHidden?: boolean;
   readOnly?: boolean;
-  flush?: boolean;
-  flat?: boolean;
   toolAccessFor?: GrantAgent;
 }
 
@@ -52,10 +51,7 @@ export function GrantedConnectionsPanel({
   title,
   leading,
   extraGroups,
-  addRowHidden = false,
   readOnly = false,
-  flush = false,
-  flat = false,
   toolAccessFor,
 }: Props) {
   const maintenance = useConnectionMaintenance();
@@ -89,7 +85,6 @@ export function GrantedConnectionsPanel({
       )}
       {leading && <div className="mb-4">{leading}</div>}
       <ListSection
-        className={flush ? "mb-0" : undefined}
         label={title}
         isEmpty={groups.length === 0 && !extraGroups}
         empty="No connections added to this agent yet."
@@ -97,8 +92,7 @@ export function GrantedConnectionsPanel({
         newLabel="Add connection"
         newTestId="open-connection-catalog"
         addRow={
-          !readOnly &&
-          !addRowHidden && (
+          !readOnly && (
             <AddRow onClick={onOpenCatalog} testId="open-connection-catalog">
               <Add size={16} className="shrink-0" />
               <div className="min-w-0 flex-1">
@@ -119,8 +113,6 @@ export function GrantedConnectionsPanel({
             key={group.provider.id}
             group={group}
             templateById={templateById}
-            showCount={!flat}
-            flat={flat}
             grant={
               readOnly
                 ? undefined
@@ -153,6 +145,14 @@ export function GrantedConnectionsPanel({
           connection={editingScope}
           held={{ scope: grants?.get(editingScope.id)?.scope }}
           onGrantFull={() => {}}
+          onClose={() => setEditingScope(null)}
+        />
+      )}
+      {toolAccessFor && editingScope && isDamConnection(editingScope) && (
+        <GrantPlatformKeyDialog
+          agent={toolAccessFor}
+          connection={editingScope}
+          scope={grants?.get(editingScope.id)?.scope}
           onClose={() => setEditingScope(null)}
         />
       )}

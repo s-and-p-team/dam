@@ -2,6 +2,7 @@ import {
   aliasForProviderType,
   harnessFits,
   type HarnessView,
+  inHouseModels,
   parseQualifiedModel,
   type ProviderPresetType,
   providerTypeForTemplateId,
@@ -9,7 +10,6 @@ import {
 } from "api-server-api";
 
 import { providerName } from "../../providers/lib/provider-rows.js";
-import { attachableProviders } from "./catalog-groups.js";
 
 export interface ProviderConnectionRef {
   id: string;
@@ -109,10 +109,11 @@ export function nextPair(
 export function grantedProviderRefs(
   grantedIds: readonly string[],
   connections: readonly { id: string; name: string; templateId: string }[],
+  restricted = false,
 ): { granted: ProviderConnectionRef[]; owned: ProviderConnectionRef[] } {
   const owned = connections.flatMap((c) => {
     const type = providerTypeForTemplateId(c.templateId);
-    return type
+    return type && (!restricted || inHouseModels.servedBy(c.templateId))
       ? [
           {
             id: c.id,
@@ -141,44 +142,6 @@ export function fittingProviders(
 ): (harness: string) => string[] {
   return (harness) =>
     providerOptions(harness, catalog, granted, []).granted.map((p) => p.id);
-}
-
-export interface TerminalHarness {
-  name: string;
-  displayName: string;
-  provider: string | null;
-  attachable: ProviderConnectionRef[];
-}
-
-export type TerminalHarnessChoice =
-  | { kind: "loading" }
-  | { kind: "fallback" }
-  | { kind: "harnesses"; harnesses: TerminalHarness[] };
-
-// UNIT_BOUNDARY_DESCRIPTION: what a new web terminal can start with. Nothing is offered while the agent's harnesses, the catalog or the provider grants still load. A failed load, or an agent that names no harnesses, falls back to one plain terminal on the runtime's default harness. Otherwise only the carried harnesses that can start are offered: each with the first granted provider that fits it, else with the providers its owner holds that the agent could be granted.
-export function terminalHarnessChoice(input: {
-  loading: boolean;
-  failed: boolean;
-  carried: readonly string[];
-  catalog: readonly HarnessView[] | undefined;
-  granted: readonly ProviderConnectionRef[];
-  owned: readonly ProviderConnectionRef[];
-}): TerminalHarnessChoice {
-  const { loading, failed, carried, catalog, granted, owned } = input;
-  if (loading) return { kind: "loading" };
-  if (failed || !catalog || carried.length === 0) return { kind: "fallback" };
-  return {
-    kind: "harnesses",
-    harnesses: carried.flatMap((name) => {
-      const fit = providerOptions(name, catalog, granted, owned);
-      const provider = fit.granted[0]?.id ?? null;
-      const attachable =
-        provider === null ? attachableProviders(granted, fit.addable) : [];
-      if (provider === null && attachable.length === 0) return [];
-      const displayName = harnessDisplayName(name, catalog) ?? name;
-      return [{ name, displayName, provider, attachable }];
-    }),
-  };
 }
 
 export function modelProviderLabel(

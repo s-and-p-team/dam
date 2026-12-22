@@ -1,6 +1,6 @@
 # Agent editors
 
-Last verified: 2026-12-09
+Last verified: 2026-12-21
 
 An Agent has exactly one owner, who can name **Agent Editors**: other people who work on the Agent with them.
 The Agent's **Editor List** holds them, and an Agent with at least one editor is a **Shared Agent**, shown as **Shared**.
@@ -11,14 +11,18 @@ A Channel Binding never makes an Agent shared; that is Shared Access ([channels]
 
 ### What an editor may do
 
-An editor changes the Agent's set-up much as its owner does.
-That covers its settings, environment variables, Egress Rules, skills, schedules, chat forms, Environments and spend limits, and restarting, disabling, enabling and updating it.
-An editor also uses its sessions as the owner does: they start and continue them, chat, and answer the approvals the Agent asks for in the chat.
+An editor has the `editor` role on the Agent ([access](access.md)), and works with the Agent as its owner does.
+They chat, start and continue its sessions, and answer the tool calls it asks to approve in the chat.
+They change the files in its home, start, stop, restart and update it, and answer and stop its sub-agents.
+They manage its schedules, skills, artifacts, chat forms and Apps, read the rest of it, and may take themselves off the Editor List.
+They publish a skill it made as a pull request, as the Agent itself may.
+They make, rename and delete its [sub-agents](sub-agents.md), and are editors of each.
+They read the Agent's own policy ([agent-policy](agent-policy.md)), and never change it: that takes `agentPolicy:manage`, which only the owner holds, signed in.
 
-What reaches the owner's credentials, or decides who can talk to the Agent, stays with the owner.
-That covers its connections and providers, the credential injection switch, a Secret named by `secretRef`, its Channel Bindings and whispers, and its skill library.
-Terminals and SSH stay with the owner too.
-Only the owner changes the Editor List or deletes the Agent.
+What changes what the Agent holds, or who can reach it, stays with the owner.
+That covers its name and deletion, its connections and credential injection, its network rules and network approvals, and its Channel Bindings.
+Its Editor List, App members, settings, environment variables and spend limits stay with the owner too.
+An editor who chats makes the Agent act with everything its owner gave it, so naming an editor trusts them with that.
 
 ### The Editor List
 
@@ -30,46 +34,46 @@ A person matches the list only by a **verified** email from their sign-in.
 An unverified email, and every API key, matches nothing.
 So editors reach a Shared Agent only in the web UI, never through the CLI or an API key.
 
-One check decides how a person stands to an Agent: **owner**, **editor**, or no access.
-No access reads exactly like an Agent that does not exist.
-The web UI lists the caller's own agents and the ones shared with them, each with the caller's role and the owner's name.
+No role on an Agent reads exactly like an Agent that does not exist.
+The web UI lists the caller's own agents and the ones shared with them, each with the caller's role, the owner's name and what the caller may do.
 
-### Agent Permissions
+### An Agent that acts as its owner
 
-What a person may do to an Agent is a fixed list of named **Agent Permissions**, such as `schedules`, `egressRules`, `connections` or `delete`.
-One policy maps a role to its permissions: the owner holds every one, an editor a fixed set.
-Every check, and every lock in the UI, asks for a permission rather than a role, so an owner could later choose the set.
+An Agent that holds the [DAM Connection](grant-scopes.md#the-dam-connection) as its owner is never shared.
+Every editor could make it act as the owner on everything the owner holds, far beyond this one Agent.
+So the platform refuses an Editor List that names anyone for such an Agent; taking every editor off is always allowed.
+It also refuses to make an Agent that has editors act as its owner, on every path that would.
+Both writes hold the Agent's grant lock and read the other's state under it, so two changes at once cannot both pass.
+The access decision is the second wall: a name on the Editor List of such an Agent gives no `editor` role ([access](access.md)).
+An Agent that acts as itself is shared as before.
 
-Each agent-scoped procedure in the api-server declares the permission it needs.
-An editor who holds it runs the procedure as if they were the Agent's owner, bound to that one Agent and named as the person acting.
-The services then work as they do for the owner, on the owner's budget, connections and records.
-An editor without the permission is refused as forbidden, never as not found.
-The owner, an API key and a stranger keep their own context, so nothing changes for them.
+The release that brought this rule took the editors off every Agent that was both, and recorded each removal.
+The Agent's People page names whom it took off and when.
+It says why the Agent cannot be shared, and how to share it: make it act as itself first.
 
-Reading the Agent's set-up needs `view`.
-Changing the Agent's own policy ([agent-policy](agent-policy.md)) needs `policy`, which only the owner holds.
-Reading its connections gives an editor each granted connection's display fields, never a secret.
-An approval adds the permission of what it lets through: `sessions` for a tool call, and `egressRules` for network access, a proposed rule or a web search ([web-search-control](web-search-control.md)).
-A spend limit question stays with the owner, because continuing it raises the owner's own spending.
+### What an editor's change runs on
+
+An editor's change runs in the owner's account, bound to that one Agent, and names the editor as the person acting.
+A schedule an editor makes then fires as the owner's schedules do, on the owner's budget and connections.
 
 ### Sessions
 
-The agent proxies admit the owner, and an editor who holds the permission each socket needs.
-The chat, the runtime's own calls and the browser stream need `sessions`; the terminal and SSH need `terminal`, which only the owner holds.
-Every runtime call an editor may make maps to one permission, and a call not on the map stays with the owner.
+The agent proxies admit whoever holds the permission each socket needs ([access](access.md)).
+The chat, the runtime's own calls and the browser stream need `sessions:manage`, which an editor holds.
+`dam chat` is a chat too, so an editor may use it.
+A runtime call the server does not list, such as a skill write, needs `terminal:manage`, which only the owner holds.
 A session is full access to the Agent's machine anyway, so the side panels give an editor nothing more.
-
-Read state stays the owner's: an editor's view never marks a session seen ([home feed](home-feed.md)).
-In Slack only the owner answers a request card, so editors answer in the web ([owner requests in Slack](slack-owner-requests.md)).
+Read state stays the owner's: only the owner's view marks a session seen ([home feed](home-feed.md)).
+The owner's chat inside a page is the exception: an editor gets no chat there, and the runtime refuses an editor's writes in its Session, settings included ([page-conversations](page-conversations.md)).
 
 ### Who did what
 
-The owner and the editors work in the same Sessions, so a Session records who did what.
-The chat relay writes the signed-in person into every prompt as its **Sender**, and into every answer to a tool call approval.
+A Session records who did what, for whenever more than one person may write to it.
+The chat relay writes the signed-in person into every prompt and settings change as its **Sender**, and into every answer to a tool call approval.
 It replaces whatever the client wrote there, because only the relay knows who is signed in.
 The runtime keeps each Sender, and the person who started the Session, in the Session's metadata ([sessions](sessions.md)).
 A Sender keeps the email they had at the time, so a person removed later is still named.
-Only a person is a Sender: a prompt the platform makes has none.
+Only a person, or the parent of a [sub-agent](sub-agents.md#who-may-do-what), is a Sender: a prompt the platform makes has none.
 
 The relay also records whom each Agent acts for right now in each of its Sessions, for the tool-access policy ([call-attribution](call-attribution.md)).
 A prompt the relay stamps opens a turn for its Sender.
@@ -80,52 +84,57 @@ The record is kept per Session, and per api-server replica, in memory.
 So a tool call is decided for the people of the Session that made it, which the call names by the Session token the api-server signed for it.
 
 The chat marks a change of Sender with a divider that names the person, or "You".
+A parent is named by its name, or "An agent" to a viewer who does not list it.
 A running turn, a queued prompt and a tool call's verdict name their person when it is not the viewer.
 A Session that only one person wrote to looks as it always did.
 
-When the Editor List changes or the Agent is deleted, every open socket of a removed editor is closed.
+When the Editor List changes or the Agent is deleted, every open socket to the Agent is decided again at once, and one no longer allowed is closed.
 Live hints for the Agent reach its editors too, so it appears in or leaves their sidebar at once ([platform-topology](platform-topology.md)).
 
 ### In the web UI
 
-The owner's sidebar marks a Shared Agent with a people icon, and the agent's **People** settings edit the list, under a warning of what an editor can see and do.
+The owner's sidebar marks a Shared Agent with a people icon.
+The agent's **People** settings show who can do what with the Agent, as one ladder from most to least.
+Its rows are the owner, the editors, the Agent itself, and anyone who can put text in front of it.
+The owner edits the list in the editors' row, beside what an editor can read and do, environment variables included.
+The owner's view names the connections a chat or a schedule works with, and warns when the Agent acts as its owner on this install.
+Such an Agent offers no way to add an editor, and says why.
+An editor reads the same ladder in general terms.
 An editor finds the Agent under **Shared with me**, with a Shared badge and its owner's name.
+In the sidebar's tree, a Shared Agent's group starts folded, and unfolding it wakes the Agent ([sidebar](sidebar.md#shared-agents-in-the-tree)).
+Unfolded, it shows the editor's own pins and recent Sessions, with failed and working marks and no unread marks or counts.
 Their page is the owner's, with every control they lack permission for hidden or disabled.
 A section they hold no permission in, such as People, Connections or Channels, carries a lock and says whom to ask.
-
-An editor's approval prompts name the owner and the Agent's other connections, since the platform cannot know which one a tool call will use.
-Wherever the owner gives a Shared Agent a connection, they are reminded that its editors can use it with the owner's access.
 When an editor loses access while the Agent is open, the page goes home and says so.
-
-**Profiles** are the owner's, not the Agent's ([profiles](profiles.md)).
-An editor may pick one of the owner's profiles for the Agent, but never saves, renames or deletes one, since the owner's other Agents use them too.
 
 ## Guarantees
 
 - An Agent has one owner, and it always runs on that owner's budget and connections.
 - Only a verified email from a sign-in matches an Editor List; no API key ever does.
-- No access to an Agent reads exactly like an Agent that does not exist.
-- An editor never sees a secret of the owner's connections.
-- Only the owner changes the Editor List, deletes the Agent, opens a terminal or SSH, or continues a spend limit.
+- No role on an Agent reads exactly like an Agent that does not exist.
+- An editor never changes what the Agent holds or who can reach it, and never sees a secret of the owner's connections.
+- Only the owner changes the Editor List, deletes the Agent, or changes its settings.
+- An Agent that acts as its owner on this install has no editor, and no write makes an Agent both shared and acting as its owner.
 - Only the relay writes a Sender, and attribution never depends on the Agent being shared now.
-- Every change of the list, every change an editor makes, every socket they open and every refusal is an audit record naming the editor and the owner ([logging](logging.md)).
+- Every change of the list, every change an editor makes and every refusal is an audit record naming the editor and the owner ([logging](logging.md)).
 
 ## Known limits
 
-- An expired connection stops the Agent until its owner fixes it.
 - Editors have no CLI or API access to Shared Agents.
-- An editor's turns count toward the owner's own spend limits.
+- An editor's turns and schedules count toward the owner's own spend limits.
 - An editor can delete any session of the Agent, the owner's included.
+- A network approval, and a spend limit that stops the Agent, wait for the owner.
 - Two people saving the whole Editor List at once: the last save wins.
-- A new host an Environment asks for, and a spend limit that stops the Agent, file approvals on the owner's Home only.
 - The owner is not told when an editor changes something; the audit trail names the editor.
 - Matching depends on the identity provider marking emails verified.
+- A Slack or Telegram channel where other people talk to an Agent that acts as its owner is not refused yet.
 
 ## Related
 
 - [channels](channels.md): Shared Access, which is not editing.
 - [sessions](sessions.md): where a Session keeps its Senders.
 - [home-feed](home-feed.md): why read state stays the owner's.
-- [environments](environments.md): how an editor opens and shares Environments.
-- [profiles](profiles.md): the owner's profiles an editor may pick.
+- [sidebar](sidebar.md): what an editor sees of a Shared Agent in the tree.
+- [access](access.md): roles, permissions and the one decision.
+- [Apps](apps.md): how an editor opens the Agent's Apps.
 - [logging](logging.md): the audit records.

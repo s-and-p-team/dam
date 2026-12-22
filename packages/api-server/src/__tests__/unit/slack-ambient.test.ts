@@ -1,23 +1,16 @@
-import { createMemoryTtlStore } from "../../core/ttl-store.js";
 import { describe, it, expect, beforeEach } from "vitest";
 import { slackThreadKey, type AgentsService } from "api-server-api";
 import type { ContentBlock } from "@agentclientprotocol/sdk";
-import { createSlackWorker } from "../../modules/channels/infrastructure/slack.js";
-import { createFakeSlackGateway } from "../../modules/channels/infrastructure/fake-slack-gateway.js";
 import type { ChannelTurnOpening } from "../../core/turn-attendance.js";
 import { stubTurnAttendance } from "../helpers/turn-attendance.js";
-import { stubWorkspaceFiles } from "../helpers/workspace-files.js";
-import type { AcpClient, SendPromptOpts } from "../../core/acp-client.js";
+import type { SendPromptOpts } from "../../core/acp-client.js";
 import { configureLogger } from "../../core/logger.js";
-import {
-  EventType,
-  type ChannelTurnRelayed,
-  type DomainEvent,
-} from "../../events.js";
+import { EventType, type ChannelTurnRelayed } from "../../events.js";
 import { AgentWakeTimeoutError } from "../../modules/agents/index.js";
-import { noArtifacts } from "../helpers/artifact-links.js";
-
-const OWNER = "kc|owner-1";
+import {
+  SLACK_HARNESS_OWNER as OWNER,
+  slackWorkerHarness,
+} from "../helpers/slack-worker.js";
 const STRANGER = "U-STRANGER";
 const signed = (t: string) => `:robot_face: *agent-1*\n\n${t}`;
 
@@ -42,8 +35,6 @@ function harness(opts: {
   ensureReady?: AgentsService["ensureReady"];
   wakePatienceMs?: number;
 }) {
-  const gw = createFakeSlackGateway();
-  const events: DomainEvent[] = [];
   const prompts: Array<string | ContentBlock[]> = [];
   const nudges: Array<string | ContentBlock[]> = [];
   const sendOpts: SendPromptOpts[] = [];
@@ -64,76 +55,53 @@ function harness(opts: {
           },
         ]
       : [];
-  const acp: AcpClient = {
-    steer: async () => "unsupported" as const,
-    listSessions: async () => [],
-    sendPrompt: async (prompt, o) => {
-      o.onSession?.("sess-ambient");
-      if (String(prompt).includes("<turn-undelivered>")) {
-        nudges.push(prompt);
-        return "nudged";
-      }
-      prompts.push(prompt);
-      sendOpts.push(o);
-      return opts.respond ? await opts.respond(prompt) : "the answer";
-    },
-    triggerSession: () => Promise.reject(new Error("unused")),
-    turnStatus: async () => "unknown" as const,
-  };
   const agents = {
     ensureReady: opts.ensureReady ?? (async () => {}),
   } as unknown as AgentsService;
 
-  const worker = createSlackWorker({
-    makeAcpClient: () => acp,
-    createGateway: () => gw,
-    agents: () => agents,
-    identityLinks: { resolve: async () => opts.linkedSub ?? null } as never,
-    oauthConfig: { authUrl: "http://kc", clientId: "c" } as never,
-    pendingOAuthFlows: createMemoryTtlStore(600_000),
-    getInstanceOwner: async () => OWNER,
-    ownerDisplayName: async () => null,
-    channelRegistry: {
-      resolveSlackBindings: async () =>
-        toRoster(
-          opts.resolveBinding ? await opts.resolveBinding() : opts.binding,
-        ),
-      resolveSlackChannelsByInstance: async () => [{ id: "C1", teamId: "" }],
-    } as never,
-    unbindSlackChannel: async () => {},
-    setSlackChannelAmbient: async (
-      agentId: string,
-      channelId: string,
-      ambient: boolean,
-    ) => {
-      ambientCalls.push({ agentId, channelId, ambient });
-    },
-    setSlackChannelHistory: async () => {},
-    agentsFor: () => ({}) as never,
-    ignoredApps: {
-      list: async () => [],
-      ignore: async () => true,
-      unignore: async () => true,
-    },
-    setSlackDefault: async () => true,
-    brand: { name: "DAM", short: "dam" },
-    isTermsAccepted: async (sub) => opts.termsAccepted?.(sub) ?? true,
-    uiBaseUrl: "http://ui",
-    linkArtifacts: noArtifacts,
-    attendance: {
-      ...stubTurnAttendance(),
-      openChannelTurn: (_agentId, turn) => {
-        openedTurns.push(turn);
-        return () => {};
+  const { gw, events, worker, settled } = slackWorkerHarness({
+    linkedSub: opts.linkedSub ?? undefined,
+    makeAcp: (base) => ({
+      ...base,
+      sendPrompt: async (prompt, o) => {
+        o.onSession?.("sess-ambient");
+        if (String(prompt).includes("<turn-undelivered>")) {
+          nudges.push(prompt);
+          return "nudged";
+        }
+        prompts.push(prompt);
+        sendOpts.push(o);
+        return opts.respond ? await opts.respond(prompt) : "the answer";
       },
-    },
-    workspaceFiles: stubWorkspaceFiles(),
-    listWorkspaces: async () => [],
-    emit: (e) => events.push(e),
-    settleMs: 0,
-    wakeWait: {
-      patienceMs: opts.wakePatienceMs ?? 60_000,
-      sleep: async () => {},
+    }),
+    deps: {
+      agents: () => agents,
+      channelRegistry: {
+        resolveSlackBindings: async () =>
+          toRoster(
+            opts.resolveBinding ? await opts.resolveBinding() : opts.binding,
+          ),
+        resolveSlackChannelsByInstance: async () => [{ id: "C1", teamId: "" }],
+      } as never,
+      setSlackChannelAmbient: async (
+        agentId: string,
+        channelId: string,
+        ambient: boolean,
+      ) => {
+        ambientCalls.push({ agentId, channelId, ambient });
+      },
+      isTermsAccepted: async (sub) => opts.termsAccepted?.(sub) ?? true,
+      attendance: {
+        ...stubTurnAttendance(),
+        openChannelTurn: (_agentId, turn) => {
+          openedTurns.push(turn);
+          return () => {};
+        },
+      },
+      wakeWait: {
+        patienceMs: opts.wakePatienceMs ?? 60_000,
+        sleep: async () => {},
+      },
     },
   });
 
@@ -176,10 +144,7 @@ function harness(opts: {
       return gw.fireCommand({ text, userId, channelId: "C1" });
     },
     async settled(done: () => boolean) {
-      for (let i = 0; i < 100 && !done(); i++) {
-        await new Promise((r) => setTimeout(r, 0));
-      }
-      expect(done()).toBe(true);
+      expect(await settled(done)).toBe(true);
     },
     messages: () => gw.readOutbound().filter((r) => r.kind === "message"),
     reactions: () => gw.readOutbound().filter((r) => r.kind === "reaction"),
@@ -271,19 +236,18 @@ describe("slack ambient inbound", () => {
     expect(h.prompts).toHaveLength(1);
     const prompt = String(h.prompts[0]);
     expect(prompt).toContain("<reading-along>");
-    expect(prompt).toContain("<how-to-respond>");
-    expect(prompt).toContain("no_reply_needed");
+    expect(prompt).toContain("<slack-turn>");
     expect(prompt).toContain(`<@${STRANGER}>: what is our deploy process?`);
-    expect(prompt).toContain('the bot "DAM"');
-    expect(prompt).toContain("@dam");
-    expect(prompt).toContain("answer it as you would a mention");
-    expect(prompt).toContain("with a reaction or a reply, not both");
-    expect(prompt).toContain("React instead of replying when an emoji says");
-    expect(prompt).toContain("Both together is the exception");
-    expect(prompt).not.toContain("before you do anything else");
-    expect(prompt).not.toContain("acknowledgement");
-    expect(prompt).toContain("in place of a reply when the emoji says enough");
     expect(prompt).not.toContain("agent-1");
+    const rules = h.sendOpts[0]!.channelRules ?? "";
+    expect(rules).toContain("no_reply_needed");
+    expect(rules).toContain('the bot "DAM"');
+    expect(rules).toContain("@dam");
+    expect(rules).toContain("One that calls you by name is for you: answer it");
+    expect(rules).toContain("react with the React value");
+    expect(rules).toContain("Never react just to show you saw a message");
+    expect(rules).not.toContain("before you do anything else");
+    expect(rules).not.toContain("acknowledgement");
 
     expect(h.gw.readOutbound()).toHaveLength(0);
   });
@@ -501,10 +465,10 @@ describe("slack ambient inbound", () => {
     expect(batched).toContain("[ts 2.2] <@U-B>: two");
     expect(batched).toContain("[ts 3.3] <@U-C>: three");
 
-    expect(batched).toContain("You're reading 2 messages from");
-    expect(batched).not.toContain("You're answering a message sent");
+    expect(batched).toContain("Messages: 2,");
+    expect(batched).not.toContain("Sent: ");
     expect(batched).not.toContain("permalink");
-    expect(String(h.prompts[0])).toContain("You're answering a message sent");
+    expect(String(h.prompts[0])).toContain("Sent: ");
 
     const refused = await h.worker.reply("agent-1", { text: "on it" });
     expect(refused).toMatchObject({
@@ -728,10 +692,10 @@ describe("slack ambient inbound", () => {
     expect(h.prompts).toHaveLength(1);
     const prompt = String(h.prompts[0]);
     expect(prompt).not.toContain("<reading-along>");
-    expect(prompt).toContain("<how-to-respond>");
+    expect(prompt).toContain("<slack-turn>");
     expect(prompt).toContain("<addressed-to-you>");
     expect(prompt).toContain("You were @-mentioned");
-    expect(prompt).toContain("Slack user id U-BOT");
+    expect(prompt).toContain("Bot id: U-BOT");
     expect(h.reactions()).toHaveLength(0);
     expect(h.messages()).toHaveLength(0);
     expect(h.openedTurns[0]).toEqual({ channel: "slack", addressed: true });
@@ -739,19 +703,21 @@ describe("slack ambient inbound", () => {
 
   /**
    * TEST_SCENARIO: a plain message reaches the agent only where the binding is
-   * ambient (or in a DM), so the contract states the untagged-name form there
-   * and nowhere else — a prompt must not promise an inbound path the router
-   * drops.
+   * ambient (or in a DM). The turn says it reads along there, and the rules
+   * give the untagged-name form only where the turn says so. A prompt must
+   * not promise an inbound path the router drops.
    */
   it("states the untagged-name form where a plain message is actually delivered", async () => {
     const h = harness({ binding: ambient });
     await h.message(STRANGER, "anyone around?", { ts: "9.1" });
     await h.settled(() => h.turnEvents().length === 1);
 
-    const prompt = String(h.prompts[0]);
-    expect(prompt).toContain("People address you three ways");
-    expect(prompt).toContain('by typing "dam" with no tag');
-    expect(prompt).not.toContain("only a tag reaches you");
+    expect(String(h.prompts[0])).toContain("reads along here: yes");
+    const rules = h.sendOpts[0]!.channelRules ?? "";
+    expect(rules).toContain(
+      "A <reading-along> message did not @-mention you. One that calls you " +
+        "by name is for you",
+    );
   });
 
   it("read-along turns are framed as read-along, never as addressed", async () => {
@@ -762,7 +728,7 @@ describe("slack ambient inbound", () => {
     const prompt = String(h.prompts[0]);
     expect(prompt).toContain("<reading-along>");
     expect(prompt).not.toContain("<addressed-to-you>");
-    expect(prompt).toContain("Slack user id U-BOT");
+    expect(prompt).toContain("Bot id: U-BOT");
     expect(h.openedTurns).toEqual([{ channel: "slack", addressed: false }]);
   });
 });

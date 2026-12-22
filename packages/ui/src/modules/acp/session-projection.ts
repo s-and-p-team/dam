@@ -34,7 +34,14 @@ const PLUMBING_RE = new RegExp(
   `<(${PLUMBING_TAGS.join("|")})(?:\\s[^>]*(?<!/))?>[\\s\\S]*?<\\/\\1>`,
   "g",
 );
-function stripPlumbing(raw: string): string {
+/**
+ * UNIT_BOUNDARY_DESCRIPTION: A user's message without the framing blocks the
+ * platform and the harness wrap around a turn, each a whole block from its
+ * opening tag, attributes allowed, to its closing tag. A tag that is not
+ * closed, or closes itself, stays as text, since the person may have typed
+ * it.
+ */
+export function stripPlumbing(raw: string): string {
   return raw.replace(PLUMBING_RE, "").trim();
 }
 
@@ -503,6 +510,13 @@ export function partsOf(record: { blocks: PromptBlock[] }): MessagePart[] {
   return parts.length > 0 ? parts : [{ kind: "text", text: "" }];
 }
 
+export function resendOf(record: PlatformUndeliveredPrompt): {
+  text: string;
+  blocks: PlatformUndeliveredPrompt["blocks"];
+} {
+  return { text: textOf(record), blocks: record.blocks };
+}
+
 function undeliveredError(record: PlatformUndeliveredPrompt): Message["error"] {
   const reason = record.reason ?? UNDELIVERED_MESSAGE;
   const lost = record.droppedAttachments;
@@ -605,6 +619,20 @@ export function settleReplay(
   { turnInFlight }: { turnInFlight: boolean },
 ): Message[] {
   return turnInFlight ? messages : finalizeAllStreaming(messages);
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: a turn the load says is running may not have written anything yet, its reply still a thought away, so the history ends at the prompt; the working reply the sender saw right after sending is added back, and the reply's first output fills it, so a return never shows a running turn as finished. */
+export function withWorkingReply(
+  messages: Message[],
+  turnInFlight: boolean,
+): Message[] {
+  if (!turnInFlight) return messages;
+  const last = messages[messages.length - 1];
+  if (last?.role === "assistant" && last.streaming) return messages;
+  return [
+    ...messages,
+    { id: crypto.randomUUID(), role: "assistant", parts: [], streaming: true },
+  ];
 }
 
 export function appendInterruptedNotice(

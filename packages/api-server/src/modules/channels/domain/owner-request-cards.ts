@@ -1,6 +1,9 @@
 import { match } from "ts-pattern";
 import {
+  flaggedQueryLine,
+  flaggedQueryNote,
   messageVerb,
+  type SensitiveDataKind,
   targetName,
   templateToolCallOf,
   toolCallObject,
@@ -26,13 +29,14 @@ export const SUMMARY_MAX = 200;
 export const ARGUMENTS_MAX = 2500;
 export const CALL_MESSAGE_MAX = 1200;
 export const CALL_ARGUMENTS_MAX = 800;
+export const POST_TEXT_MAX = 2900;
 export const QUERY_MAX = 200;
 export const HOST_ROW_PATHS = 5;
 export const PATH_LINE_MAX = 500;
-export const REACH_MAX = 300;
 export const DISMISS_DAYS = 7;
 export const MANY_HOSTS = 10;
 
+// UNIT_BOUNDARY_DESCRIPTION: what a card holds. A "question" card is only read from a stored row: it is never drawn again, waits for nothing, and closes on the sweep.
 export type OwnerCardKind = "turn" | "background" | "call" | "question";
 
 export type OwnerAnswer =
@@ -165,21 +169,25 @@ export interface OwnerRequestView {
     path: string;
     query: string | null;
   } | null;
-  search: { query: string | null; followUps: number } | null;
-  from: { kind: "environment"; name: string } | { kind: "sub-agent" } | null;
+  /* UNIT_BOUNDARY_DESCRIPTION: set on a request its owner answers by reading all it carries, which a Restricted Agent's request to a host outside its organization is. A card shows a request's address and not its content, so such a request is placed on no card and waits in the web UI. */
+  readOnWeb?: true;
+  /* UNIT_BOUNDARY_DESCRIPTION: set when the request's owner does not hold the permission that opens the Agent's network, as on a Restricted Agent. A card then offers no button that would remember an allowance. */
+  noRememberedAllow?: true;
+  /* UNIT_BOUNDARY_DESCRIPTION: what a post the agent asked to make in a Slack conversation carries: the conversation, its name when Slack gave one, and the message as it would be posted, which the approval keeps only while it waits. */
+  post?: {
+    conversationId: string;
+    targetLabel: string | null;
+    text: string | null;
+  };
+  search: {
+    query: string | null;
+    followUps: number;
+    flagged: SensitiveDataKind[] | null;
+  } | null;
+  from: { kind: "environment"; name: string } | null;
   refusedIn: "slack" | "telegram" | "artifact" | "unknown" | "schedule" | null;
   timesToday: number;
   restart: { path: boolean; host: boolean };
-  cardAgentId: string;
-  launch: {
-    reason: string;
-    reach: string;
-    driverName: string | null;
-    wider: boolean;
-    allowLabel: string;
-    hostWideLabel: string | null;
-    deadline: string | null;
-  } | null;
   prompt: {
     title: string;
     input: string | null;
@@ -291,11 +299,6 @@ export function codeBlock(text: string, max: number): Clipped {
   return { text: `\`\`\`${body.text}\`\`\``, cut: body.cut };
 }
 
-function inlineCode(text: string, max: number): Clipped {
-  const body = escapedCode(text, max);
-  return { text: `\`${body.text}\``, cut: body.cut };
-}
-
 function slackDate(iso: string): string {
   const seconds = Math.floor(new Date(iso).getTime() / 1000);
   return `<!date^${seconds}^{time}|${new Date(iso).toISOString().slice(11, 16)} UTC>`;
@@ -339,6 +342,7 @@ export function outcomeLine(
     return "The turn was stopped";
   if (view.status === "expired" && view.prompt?.ended === "released")
     return "The person who asked went on without it";
+  if (view.kind === "slack_post") return postOutcomeLine(row);
   if (view.status === "expired")
     return view.kind === "mcp_tool_call" || view.kind === "acp_native"
       ? "Expired: the call was refused"
@@ -347,6 +351,8 @@ export function outcomeLine(
         : "Expired: the request was refused";
   if (view.decidedBy === "system:owner-unreachable")
     return "Refused: the card could not reach you";
+  if (view.decidedBy === "system:client-gone")
+    return "Closed: the agent stopped waiting";
   const answer = {
     allow_once: "Allowed once",
     allow: "Always allowed",
@@ -360,16 +366,31 @@ export function outcomeLine(
   return `${answer} in the app by ${who}`;
 }
 
+// UNIT_BOUNDARY_DESCRIPTION: the outcome line of a settled post, in the words of its buttons: posted or not posted, and who answered, as for any other request; an expired post was not posted.
+function postOutcomeLine(
+  row: Pick<CardRow, "view"> & Partial<Omit<CardRow, "view">>,
+): string {
+  const { view } = row;
+  if (view.status === "expired") return "Expired: the message was not posted";
+  const answer = view.verdict === "allow_once" ? "Posted" : "Not posted";
+  if (row.answeredHere) return `${answer}: answered by you`;
+  if (view.decidedBy?.startsWith("system:")) return `${answer} automatically`;
+  const who =
+    view.decidedBy === view.ownerSub ? "you" : (row.deciderName ?? "an editor");
+  return `${answer}: answered in the app by ${who}`;
+}
+
 export function rowWaits(view: OwnerRequestView): boolean {
   return view.status === "pending" && view.refusedIn === null;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: whether a row still offers a rule button: a network or web-search request that expired or that the gate refused at once, and that the owner neither answered nor dismissed.
+// UNIT_BOUNDARY_DESCRIPTION: whether a row still offers a rule button: a network or web-search request that expired or that the gate refused at once, and that the owner neither answered nor dismissed. A search whose query was flagged offers none, since no rule answers such a search.
 export function rowOffersRule(row: CardRow): boolean {
   return (
     !row.dismissed &&
     row.view.status !== "resolved" &&
     (row.view.kind === "ext_authz" || row.view.kind === "web_search") &&
+    !row.view.search?.flagged &&
     !rowWaits(row.view)
   );
 }
@@ -393,7 +414,7 @@ export function isRuleKind(view: Pick<OwnerRequestView, "kind">): boolean {
   return view.kind === "ext_authz" || view.kind === "web_search";
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: whether a request is held at the agent's gateway, where its waits are counted and can all end while the request stays pending. Any other request, such as a harness's permission prompt or a sub-agent's launch rule, waits as long as it is pending.
+// UNIT_BOUNDARY_DESCRIPTION: whether a request is held at the agent's gateway, where its waits are counted and can all end while the request stays pending. Any other request, such as a harness's permission prompt, waits as long as it is pending.
 export function heldAtGateway(view: Pick<OwnerRequestView, "kind">): boolean {
   return (
     view.kind === "ext_authz" ||
@@ -451,6 +472,7 @@ function requestLine(view: OwnerRequestView): string {
     );
   }
   if (view.kind === "web_search") return "Web search";
+  if (view.post) return postTitle(view);
   return callTitle(view);
 }
 
@@ -461,9 +483,7 @@ function searchLine(view: OwnerRequestView): string {
 
 function fromLine(view: OwnerRequestView): string | null {
   if (!view.from) return null;
-  return view.from.kind === "environment"
-    ? `From its Environment ${view.from.name}`
-    : `From its sub-agent ${view.agentName}`;
+  return `From its App ${view.from.name}`;
 }
 
 const RESTART_NOTE =
@@ -512,8 +532,9 @@ function networkRuleButtons(input: {
     : network.path === "*" && paths.size === 1
       ? host
       : `these ${String(paths.size)} paths on ${host}`;
+  const remembers = !input.views.some((view) => view.noRememberedAllow);
   return [
-    ...(onePath
+    ...(onePath && remembers
       ? [
           button({
             label: "Always allow this path",
@@ -531,20 +552,24 @@ function networkRuleButtons(input: {
           }),
         ]
       : []),
-    button({
-      label: "Allow whole host",
-      actionId: OWNER_REQUEST_APPROVE_HOST_ACTION,
-      requests: ids,
-      ...(first.restart.host
-        ? {
-            confirm: confirmOf({
-              title: "Restart network access?",
-              text: `Every later request to ${host} goes through. ${RESTART_NOTE}`,
-              confirm: "Allow and restart",
-            }),
-          }
-        : {}),
-    }),
+    ...(remembers
+      ? [
+          button({
+            label: "Allow whole host",
+            actionId: OWNER_REQUEST_APPROVE_HOST_ACTION,
+            requests: ids,
+            ...(first.restart.host
+              ? {
+                  confirm: confirmOf({
+                    title: "Restart network access?",
+                    text: `Every later request to ${host} goes through. ${RESTART_NOTE}`,
+                    confirm: "Allow and restart",
+                  }),
+                }
+              : {}),
+          }),
+        ]
+      : []),
     button({
       label: "Always deny…",
       actionId: OWNER_REQUEST_DENY_FOREVER_ACTION,
@@ -564,14 +589,23 @@ function searchRuleButtons(input: {
   views: readonly OwnerRequestView[];
   dismiss: boolean;
 }) {
-  const ids = input.views.map((view) => view.id);
+  const ruled = input.views.filter((view) => !view.search?.flagged);
+  const dismiss = input.dismiss
+    ? [dismissButton(input.views.map((view) => view.id))]
+    : [];
+  if (ruled.length === 0) return dismiss;
+  const ids = ruled.map((view) => view.id);
   const agent = input.views[0]?.agentName ?? "the agent";
   return [
-    button({
-      label: "Always allow web search",
-      actionId: OWNER_REQUEST_APPROVE_PATH_ACTION,
-      requests: ids,
-    }),
+    ...(ruled.some((view) => view.noRememberedAllow)
+      ? []
+      : [
+          button({
+            label: "Always allow web search",
+            actionId: OWNER_REQUEST_APPROVE_PATH_ACTION,
+            requests: ids,
+          }),
+        ]),
     button({
       label: "Always deny web search…",
       actionId: OWNER_REQUEST_DENY_FOREVER_ACTION,
@@ -583,7 +617,7 @@ function searchRuleButtons(input: {
         danger: true,
       }),
     }),
-    ...(input.dismiss ? [dismissButton(ids)] : []),
+    ...dismiss,
   ];
 }
 
@@ -652,14 +686,18 @@ function turnWaitText(
 
 function followUpLines(view: OwnerRequestView): string[] {
   const followUps = view.search?.followUps ?? 0;
-  return followUps > 0
-    ? [
-        `If you allow it, the search can also run up to ${String(followUps)} more queries that the model writes after it reads the first results.`,
-      ]
-    : [];
+  const flagged = view.search?.flagged;
+  return [
+    ...(flagged ? [flaggedQueryNote(flagged)] : []),
+    ...(followUps > 0
+      ? [
+          `If you allow it, the search can also run up to ${String(followUps)} more queries that the model writes after it reads the first results.`,
+        ]
+      : []),
+  ];
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the row of one network request or web search on a turn card. While it waits: the request without its query string as the title, the query string or the search under it as plain text cut at about 200 characters, the sub-agent or Environment it came from, who waits for it, and the web's verdicts for its type. Without the turn card's threads, as in the approvals list, it shows the expiry instead of who waits. A row whose request expired or was refused at once offers only the rule buttons. When a cut hides part of the request or its query, the row says so once.
+// UNIT_BOUNDARY_DESCRIPTION: the row of one network request or web search on a turn card. While it waits: the request without its query string as the title, the query string or the search under it as plain text cut at about 200 characters, the sub-agent or Environment it came from, who waits for it, and the web's verdicts for its type. Without the turn card's threads, as in the approvals list, it shows the expiry instead of who waits. A row whose request expired or was refused at once offers only the rule buttons. A search whose query was flagged says which kinds of data it looks like it holds, and never offers a rule button. When a cut hides part of the request or its query, the row says so once.
 export function networkRow(
   row: CardRow,
   appUrl: string,
@@ -673,6 +711,9 @@ export function networkRow(
       { type: "section", text: plainText(line.text) },
       ...contextOf([
         view.refusedIn ? REFUSED_IN[view.refusedIn] : outcomeLine(row),
+        ...(view.search?.flagged
+          ? [flaggedQueryLine(view.search.flagged)]
+          : []),
         ...cutNote(line),
       ]),
       {
@@ -732,7 +773,7 @@ function pathLine(view: OwnerRequestView): Clipped {
   return { text: line.text, cut: line.cut || (query?.cut ?? false) };
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the row of every network request to one host from one source, or every web search from one source, on a background card: "Blocked on <host>", its paths with their query strings while they wait, the waiting ones first (up to five, then how many more), how many times the agent was blocked there today, the sub-agent or Environment, and the expiry of the newest waiting request. While a request waits it offers Allow once and Deny for the waiting requests whose paths the row lists, so a click answers only what the owner saw; a waiting request past the five paths keeps waiting and moves up when the row is drawn again. It always offers the rule buttons and "Dismiss" until every request settled. A row whose requests the gate refused at once says so and where, and offers no Allow once. When a cut hides part of a listed path or query, the row says so once.
+// UNIT_BOUNDARY_DESCRIPTION: the row of every network request to one host from one source, or every web search from one source, on a background card: "Blocked on <host>", its paths with their query strings while they wait, the waiting ones first (up to five, then how many more), how many times the agent was blocked there today, the sub-agent or Environment, and the expiry of the newest waiting request. While a request waits it offers Allow once and Deny for the waiting requests whose paths the row lists, so a click answers only what the owner saw; a waiting request past the five paths keeps waiting and moves up when the row is drawn again. It always offers the rule buttons and "Dismiss" until every request settled. Once every request settled the title no longer says "blocked": it reads "Request to <host>" or "Web search", above the outcome. A row whose requests the gate refused at once says so and where, and offers no Allow once. When a cut hides part of a listed path or query, the row says so once.
 export function hostRow(
   rows: readonly CardRow[],
   appUrl: string,
@@ -752,8 +793,14 @@ export function hostRow(
   );
   if (open.length === 0) {
     const last = rows.at(-1)!;
+    const settled = clipped(
+      search
+        ? "Web search"
+        : `Request to ${visible(first.network ? hostLabel(first.network) : (first.host ?? "a host"))}`,
+      SUMMARY_MAX,
+    );
     return [
-      { type: "section", text: plainText(title.text) },
+      { type: "section", text: plainText(settled.text) },
       ...contextOf([outcomeLine(last)]),
     ];
   }
@@ -790,10 +837,21 @@ export function hostRow(
     ...infoContext(
       [
         `${String(timesToday)} ${timesToday === 1 ? "time" : "times"} today`,
-        ...(search && waiting.length > 0 ? followUpLines(first) : []),
+        ...(search && waiting.length > 0
+          ? followUpLines(
+              waiting.find((row) => row.view.search?.flagged)?.view ?? first,
+            )
+          : []),
         ...(from ? [from] : []),
         ...(waiting.length === 0
-          ? [refused ? REFUSED_IN[refused] : outcomeLine(open.at(-1)!)]
+          ? [
+              refused ? REFUSED_IN[refused] : outcomeLine(open.at(-1)!),
+              ...open
+                .map((row) => row.view.search?.flagged)
+                .filter((flagged) => flagged != null)
+                .slice(0, 1)
+                .map(flaggedQueryLine),
+            ]
           : []),
         ...cutNote(title, shownCut ?? null),
       ],
@@ -901,6 +959,71 @@ export function callRow(
   ];
 }
 
+// UNIT_BOUNDARY_DESCRIPTION: where a post goes, as the card names it: the conversation's name when Slack gave one, else Slack's own link to the conversation, which shows its name to the owner.
+function postTarget(post: NonNullable<OwnerRequestView["post"]>): string {
+  return post.targetLabel
+    ? escapeMrkdwn(visible(cut(post.targetLabel, 200)))
+    : `<#${post.conversationId.replace(/[^A-Z0-9]/gi, "")}>`;
+}
+
+function postTitle(view: OwnerRequestView): string {
+  return visible(
+    cut(
+      `${view.agentName} wants to post in ${view.post?.targetLabel ?? "a Slack conversation"}`,
+      300,
+    ),
+  );
+}
+
+const POST_TOO_LONG =
+  "The message is too long to show here in full. Read it in the app to post it.";
+
+// UNIT_BOUNDARY_DESCRIPTION: the row of a post the agent asked to make in a Slack conversation, which nothing posts until its owner says so: who wants to post where, the message exactly as it would be posted as a code block, so no mention, link or markup in it acts on the card, the conversation, the expiry, and "Post it" and "Don't post". A message that does not fit the card in full offers no "Post it" there, so the owner never posts what they could not read; "Open in app" shows all of it.
+export function postRow(row: CardRow, appUrl: string): SlackBlock[] {
+  const { view } = row;
+  const post = view.post;
+  if (!post || post.text === null) return fallbackRow(row, appUrl);
+  const body = codeBlock(post.text, POST_TEXT_MAX);
+  return [
+    { type: "section", text: plainText(postTitle(view)) },
+    { type: "section", text: { type: "mrkdwn", text: body.text } },
+    {
+      type: "context",
+      elements: [
+        { type: "mrkdwn", text: `To: ${postTarget(post)}` },
+        {
+          type: "mrkdwn",
+          text: body.cut
+            ? POST_TOO_LONG
+            : `Answer by ${slackDate(view.expiresAt)}`,
+        },
+      ],
+    },
+    {
+      type: "actions",
+      elements: [
+        ...(body.cut
+          ? []
+          : [
+              button({
+                label: "Post it",
+                actionId: OWNER_REQUEST_APPROVE_ONCE_ACTION,
+                requests: [view.id],
+                style: "primary",
+              }),
+            ]),
+        button({
+          label: "Don't post",
+          actionId: OWNER_REQUEST_DENY_ONCE_ACTION,
+          requests: [view.id],
+          style: "danger",
+        }),
+        openInAppButton(appUrl),
+      ],
+    },
+  ];
+}
+
 const PROMPT_BUTTONS: Record<
   PromptOption,
   { label: string; actionId: string; style?: "primary" | "danger" }
@@ -969,67 +1092,13 @@ export function promptRow(
     {
       type: "actions",
       elements: [
-        ...prompt.options.map((option) =>
-          button({ ...PROMPT_BUTTONS[option], requests: [view.id] }),
-        ),
-        openInAppButton(appUrl),
-      ],
-    },
-  ];
-}
-
-// UNIT_BOUNDARY_DESCRIPTION: the row of a network rule a Driver set at a one-off sub-agent's launch, which holds the sub-agent's task until the owner answers: what the rule reaches, on a line of its own cut at about 300 characters, so a long sub-agent name in the reason cannot hide the host that "Allow this" writes a rule for; the rule in the platform's words; whether it is wider than the Driver's own rules; until when the sub-agent waits; and the web's verdicts for it. Letting the Driver widen every later launch on its own stays in the app.
-export function launchRow(row: CardRow, appUrl: string): SlackBlock[] {
-  const { view } = row;
-  const launch = view.launch;
-  if (!launch) return fallbackRow(row, appUrl);
-  const ids = [view.id];
-  const restartConfirm = confirmOf({
-    title: "Restart network access?",
-    text: `The sub-agent's network access restarts to apply the rule, so its outbound requests stop for a moment.`,
-    confirm: "Allow and restart",
-  });
-  const reach = inlineCode(launch.reach, REACH_MAX);
-  return [
-    { type: "section", text: { type: "mrkdwn", text: `Reach: ${reach.text}` } },
-    { type: "section", text: plainText(cut(visible(launch.reason), 600)) },
-    ...infoContext(
-      [
-        ...(launch.wider && launch.driverName
-          ? [`This is wider than ${launch.driverName}'s own network rules.`]
-          : []),
-        ...cutNote(reach),
-      ],
-      launch.deadline
-        ? `The sub-agent waits until ${slackDate(launch.deadline)}, then stops.`
-        : `Answer by ${slackDate(view.expiresAt)}`,
-    ),
-    {
-      type: "actions",
-      elements: [
-        button({
-          label: launch.allowLabel,
-          actionId: OWNER_REQUEST_APPROVE_PATH_ACTION,
-          requests: ids,
-          style: "primary",
-          ...(view.restart.path ? { confirm: restartConfirm } : {}),
-        }),
-        ...(launch.hostWideLabel
-          ? [
-              button({
-                label: launch.hostWideLabel,
-                actionId: OWNER_REQUEST_APPROVE_HOST_ACTION,
-                requests: ids,
-                ...(view.restart.host ? { confirm: restartConfirm } : {}),
-              }),
-            ]
-          : []),
-        button({
-          label: "Decline",
-          actionId: OWNER_REQUEST_DENY_ONCE_ACTION,
-          requests: ids,
-          style: "danger",
-        }),
+        ...prompt.options
+          .filter(
+            (option) => option !== "allow_always" || !view.noRememberedAllow,
+          )
+          .map((option) =>
+            button({ ...PROMPT_BUTTONS[option], requests: [view.id] }),
+          ),
         openInAppButton(appUrl),
       ],
     },
@@ -1058,11 +1127,11 @@ export function rowBlocks(
   if (row.dismissed || row.view.status === "resolved") return settledRow(row);
   if (isRuleKind(row.view)) return networkRow(row, appUrl, threads);
   if (row.view.status !== "pending") return settledRow(row);
-  if (row.view.launch) return launchRow(row, appUrl);
   if (row.view.prompt) return promptRow(row, appUrl, argumentsMax, threads);
-  return row.view.kind === "mcp_tool_call"
-    ? callRow(row, appUrl, argumentsMax, threads)
-    : fallbackRow(row, appUrl);
+  return match(row.view.kind)
+    .with("mcp_tool_call", () => callRow(row, appUrl, argumentsMax, threads))
+    .with("slack_post", () => postRow(row, appUrl))
+    .otherwise(() => fallbackRow(row, appUrl));
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: where a turn card's requests were asked: the threads grouped by the person who started them, one phrase per person, such as "a thread started by @A" or "2 threads started by @B (1, 2)", where "a thread" and each number link to its thread. A link is the thread's Slack permalink, which names the workspace; without one it opens the thread's channel in the thread's workspace.
@@ -1097,16 +1166,12 @@ function threadContext(threads: readonly OwnerCardThread[]): SlackBlock[] {
 
 type CardUnit = { rows: CardRow[]; host: boolean };
 
-// UNIT_BOUNDARY_DESCRIPTION: what puts network requests or web searches in one host row: the host and the source, which is the agent itself, one sub-agent, or one Environment. A row names one source and its rule buttons write rules for every request in it, so the requests of two sources never share a row. Null for a request that has no host row.
+// UNIT_BOUNDARY_DESCRIPTION: what puts network requests or web searches in one host row: the host and the source, which is the agent itself or one Environment. A row names one source and its rule buttons write rules for every request in it, so the requests of two sources never share a row. Null for a request that has no host row.
 export function hostRowKey(
   view: Pick<OwnerRequestView, "kind" | "host" | "from" | "agentId">,
 ): string | null {
   if (!isRuleKind(view) || view.host === null) return null;
-  const source = !view.from
-    ? "own"
-    : view.from.kind === "environment"
-      ? `environment ${view.from.name}`
-      : `sub-agent ${view.agentId}`;
+  const source = view.from ? `environment ${view.from.name}` : "own";
   return `${view.host} ${source}`;
 }
 
@@ -1259,11 +1324,11 @@ function requestCount(n: number): string {
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: the note a click on a card leaves in it, as one plain-text line that stays until the card is drawn again: Slack may hide a private note in the owner's DM with the app.
-export function noteBlock(note: string): SlackBlock {
-  return { type: "context", elements: [plainText(cut(note, 3000))] };
+function noteBlock(note: string): SlackBlock {
+  return { type: "section", text: plainText(`⚠️ ${cut(note, 2900)}`) };
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: a card in the owner's DM, as text and blocks: the turn card holds the requests of the agent's addressed Slack turns, one row per request, names its threads by the people who started them, and says that the agent waits in Slack, with the count of rows a person in a thread still waits for, while there is one, else that it asked in Slack; the background card holds the agent's other requests, with one row per host and source for network requests and one per source for web searches. Rows that still wait come first, then rule rows, then settled rows, at most ten, then a count with "Open in app". The note of the click that drew the card goes under the header, or last on a call card. Agent-written text never appears as Slack markup, and a call card's notification text names only the agent and the Connection.
+// UNIT_BOUNDARY_DESCRIPTION: a card in the owner's DM, as text and blocks: the turn card holds the requests of the agent's addressed Slack turns, one row per request, names its threads by the people who started them, and says that the agent waits in Slack, with the count of rows a person in a thread still waits for, while there is one, else that it asked in Slack; the background card holds the agent's other requests, with one row per host and source for network requests and one per source for web searches. Rows that still wait come first, then rule rows, then settled rows, at most ten, then a count with "Open in app". The note of the click that drew the card goes under the header, or last on a call card. Agent-written text never appears as Slack markup, a call card's notification text names only the agent and the Connection, and a post card's only the agent.
 export function ownerCard(input: {
   kind: OwnerCardKind;
   agentName: string;
@@ -1279,7 +1344,9 @@ export function ownerCard(input: {
     const [row] = input.rows;
     const text = row?.view.call
       ? `${escapeMrkdwn(input.agentName)} wants to call a tool on ${escapeMrkdwn(row.view.call.connectionName)}`
-      : `${escapeMrkdwn(input.agentName)} wants a call`;
+      : row?.view.kind === "slack_post"
+        ? `${escapeMrkdwn(input.agentName)} wants to post in Slack`
+        : `${escapeMrkdwn(input.agentName)} wants a call`;
     return {
       text,
       blocks: [...(row ? rowBlocks(row, input.appUrl) : []), ...note],
@@ -1490,7 +1557,7 @@ export function closedCard(input: {
   kind: OwnerCardKind;
   agentName: string;
   appUrl: string;
-  why: "unlinked" | "cards-off";
+  why: "unlinked" | "cards-off" | "disconnected";
 }): { text: string; blocks: SlackBlock[] } {
   const header =
     input.kind === "turn"
@@ -1499,7 +1566,9 @@ export function closedCard(input: {
   const line =
     input.why === "unlinked"
       ? "Slack was unlinked: answer in the app"
-      : "You turned cards off: answer in the app";
+      : input.why === "disconnected"
+        ? "This DM was disconnected: answer in the app"
+        : "You turned cards off: answer in the app";
   return {
     text: line,
     blocks: [

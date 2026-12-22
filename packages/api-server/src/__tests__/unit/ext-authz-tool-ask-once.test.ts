@@ -9,7 +9,7 @@ import * as securityLogModule from "../../core/security-log.js";
 import { createExtAuthzGate } from "../../modules/approvals/services/ext-authz-gate.js";
 import { createApprovalsService } from "../../modules/approvals/services/approvals-service.js";
 import { createToolAccessGate } from "../../modules/approvals/services/tool-access-gate.js";
-import type { ModelCallBody } from "../../modules/approvals/services/web-search-gate.js";
+import type { GatewayBody } from "../../modules/approvals/domain/check-body.js";
 import {
   heldToolAccess,
   toolAccessFor,
@@ -63,7 +63,7 @@ function connectionOf(id: string): Connection {
   } as unknown as Connection;
 }
 
-function bodyOf(value: unknown): ModelCallBody {
+function bodyOf(value: unknown): GatewayBody {
   return {
     sent: true,
     partial: false,
@@ -102,7 +102,11 @@ function askOnceRulesOf(access: GrantToolAccess): ToolAnswerRule[] {
 /* UNIT_BOUNDARY_DESCRIPTION: one Agent with one grant of an MCP Connection, its rules and remembered answers held in memory as the database would: the gate decides each call with the real policy from that state, and the approvals service answers the approvals the gate files, writing remembered answers back into it. */
 function world(opa: RunningOpa, access: GrantToolAccess) {
   const state: { grant: AnsweredGrant } = {
-    grant: { connection: connectionOf("conn-a"), toolAccess: access },
+    grant: {
+      channels: null,
+      connection: connectionOf("conn-a"),
+      toolAccess: access,
+    },
   };
   const approvals = makeFakeApprovalsRepo();
   const bus = makeFakeApprovalsBus();
@@ -135,7 +139,6 @@ function world(opa: RunningOpa, access: GrantToolAccess) {
     spend: { checkCall: async () => ({ verdict: "allow" as const }) },
     questions: { ask: async () => {} },
     platformAllowedAuthorities: [],
-    waitingRuleSpeaksFor: () => false,
     toolAccess: createToolAccessGate({
       connections: {
         forAgent: async () => {
@@ -201,7 +204,7 @@ function world(opa: RunningOpa, access: GrantToolAccess) {
     actorEmail: "editor@example.com",
     agentBinding: "*",
   });
-  const send = (body: ModelCallBody) =>
+  const send = (body: GatewayBody) =>
     gate.gateRequest({
       agentId: "agent-1",
       host: HOST,

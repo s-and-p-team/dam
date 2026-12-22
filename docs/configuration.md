@@ -37,7 +37,7 @@ A connection that carries its upstream's own CA still validates against that CA 
 ### Agents that inject only addressed requests
 
 A gateway injects a Connection's credential only when the request names the Connection, by its token placeholder or by its `/__platform_conn/<connection id>/` path prefix.
-Every other request keeps its own credential, so tools that call the same services with their own credentials or none — Docker containers, nested agents, the browser panel — are left alone.
+Connection injectors add nothing to any other request, so tools that call those services with their own credentials or none — Docker containers, nested agents, the browser panel — are left alone.
 This holds for every Agent, whether it carries the setting below or not.
 
 An Agent may also **require named connections**, which is on for a new Agent and no user-facing setting changes it: the interface shows no switch, though an Agent created before that still carries the value it was given.
@@ -116,20 +116,6 @@ The chart's default is still `crd`, which serves an install that has not switche
 An install that never had a custom resource can skip the switch and take `authority: contract` with `contract.emptyArchive: true`.
 The CRDs stay on the cluster and are not touched: another install in another namespace may still read them.
 
-## Knowledge base sharing
-
-Sharing a knowledge base as a read-only MCP endpoint needs object storage configured (above) — snapshot bytes live in the store.
-Caps are set under `apiServer.kbShares`:
-
-- `perFileMaxBytes` (default 2 MiB) — largest single text file a publish includes.
-- `totalMaxBytes` (default 200 MiB) — total text content per published snapshot.
-- `maxFiles` (default 5000) — most files a publish includes before it fails loudly.
-- `grepDeadlineMs` (default 2000) — hard deadline for one consumer grep or glob call; the worker thread running the consumer-supplied regex/glob is terminated when it lapses.
-- `maxConnectionsPerOwner` (default 20) — most shared-knowledge-base connections one account may hold.
-
-Consumers read shared snapshots over the **in-cluster harness route** (`/api/agents/:id/kb`), not the egress gateway, so the cluster's own service DNS must resolve (the standard CoreDNS setup — no extra configuration).
-The same serving app is also reachable on the share host as a by-link endpoint for external MCP clients.
-
 ## Slack Integration
 
 Platform runs a single Slack app (Socket Mode) for the entire installation.
@@ -185,6 +171,11 @@ The Stop button also needs Slack's agent messaging (`agent_view` in the manifest
 Slack refuses a manifest that declares both, so an app created from an earlier manifest is moved in its app settings: the **Agent** tab offers the update.
 The switch is one-way, people in the workspace see it only after a hard refresh of Slack, and a distributed app may need Marketplace review again.
 Until the app is moved, the working status still shows through the older assistant API, without a Stop button.
+
+The app's Home tab needs the `app_home_opened` subscription and `home_tab_enabled` in the manifest the same way.
+The tab is the platform's page in Slack: the person's agents, and links into the web app ([the Home tab](architecture/slack-home.md)).
+An app without it answers the platform's publish with `not_enabled`, which the platform notes once per workspace and otherwise ignores, so the tab stays off until the app is updated.
+Neither the tab nor the event changes a scope, so as far as Slack documents it, an app that gets both needs no reinstall; re-run the install flow if Slack asks for one.
 
 Owner requests in Slack, where a request that needs the owner's answer reaches the owner's DM and an addressed Slack turn waits for it, are the experimental feature `slack-owner-requests`, off by default; each person turns it on with `/dam approvals on` ([owner requests in Slack](architecture/slack-owner-requests.md#rollout)).
 `features.slack-owner-requests: off` keeps it off for everyone, with the behavior from before; `on` gives it to everyone and hides the switch, so it is not the way to release it to everyone.
@@ -335,7 +326,7 @@ Every agent runs as a microVM, so the sandbox must be able to open `/dev/kvm`: `
 Such an agent can open `/dev/kvm` only when its Agent asks for nesting with `nestedVirtualization: true` on it, or the install asks for every agent with `controller.agent.harnessTemplateDefaults.nestedVirtualization=true`, on an install with `virtualization.runner.nestedVirtualization=true`: then that machine alone gets the node's virtualization extensions, where the node's KVM allows nesting, and its `NestedVirtualization` condition says whether it got them.
 Changing the ask restarts that agent's machine and no other; changing the template default restarts every agent's machine that does not ask itself, and while it is on no Agent can opt out.
 Nesting is the kernel default (`kvm_intel` and `kvm_amd` `nested=1`), and turning it off on a node takes a module reload, so the chart value is the switch.
-Both values are on by default, so every agent and every Environment opens `/dev/kvm` wherever the node's KVM allows nesting: an agent can run a platform install of its own, in its sandbox or in an Environment.
+Both values are on by default, so every agent and every App opens `/dev/kvm` wherever the node's KVM allows nesting: an agent can run a platform install of its own, in its sandbox or in an App.
 A nesting guest reaches the host kernel's nested-virtualization code, which has had guest-to-host escapes: an install that does not accept that sets `virtualization.runner.nestedVirtualization=false`, which no Agent can override, or `controller.agent.harnessTemplateDefaults.nestedVirtualization=false` to leave nesting to the Agents that ask for it.
 The api-server offers no way to ask, so with the template default off only someone who can write the Agent itself can turn it on for one: an operator on the api-server's database login or the bootstrap superuser, or, on an install that has not switched, whoever may edit the custom resource.
 
@@ -346,8 +337,8 @@ In the cluster, each runs inside a **VM runner** — a pod per owner that holds 
 A local install on an Apple silicon Mac has no such pod, unless it keeps the runner pods on nested virtualization: one runner outside the cluster serves every owner from the Mac's own hypervisor ([vm-host-runner](architecture/vm-host-runner.md)).
 An agent persists its home on its machine's disk, and the rest of the machine as a root overlay kept across stops while the image's root generation stays the same ([vm storage](architecture/vm-storage.md)).
 The install requires `virtualization.runner.resources.limits.memory`, the limit the runner admits machines against, `virtualization.runner.releaseHostPath`, and `virtualization.imageCache.hostPath` unless the Mac host runner is in use, or it refuses to render.
-An install may still carry `virtualization.enabled`, `controller.warmPool`, `controller.storageMigration` or `controller.requestsFromLimits`: Helm drops a value nothing reads, and those configured the agent pod and its volumes, which are gone.
-The blocks the controller decodes as JSON are the exception: it refuses a field its structs do not declare, so the chart refuses to render a key under `controller.agent.base`, `controller.agent.harnessTemplateDefaults` or `controller.gatewayEgress`, or anywhere in the `AGENT_VM` it assembles out of `imagePullSecrets`, `virtualization.runner` and `virtualization.gateway` — naming the key, and naming the container backend for a pod field such as `controller.agent.base.runtimeClassName`.
+Helm drops values nothing in the chart reads.
+The blocks the controller decodes as JSON are the exception: it refuses a field its structs do not declare, so the chart refuses to render a key under `controller.agent.base`, `controller.agent.harnessTemplateDefaults` or `controller.gatewayEgress`, or anywhere in the `AGENT_VM` it assembles out of `imagePullSecrets`, `virtualization.runner` and `virtualization.gateway` — naming the key.
 It checks the `AGENT_VM` dict itself rather than a list of the values meant to reach it, so a runner field the chart starts copying is checked the day it moves.
 That reaches into the Kubernetes types those blocks hold, so `resources.claims` and `affinity.nodeAffinity` are checked field by field as well, and a free-form map the decoder takes as it comes — `limits`, `podLabels`, `nodeSelector`, `devices` — is checked for the kind of its values rather than their keys.
 Every value is held to the kind its field declares, so `mounts` given as a map, `vmIdleTimeout` as a list, a fraction or a number wider than the field's own int, or an `env` value written unquoted and read as a number fails the render, which names the kind, or the width, the field wants.

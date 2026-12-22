@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -149,6 +148,7 @@ func (r *AgentReconciler) deleteByAnchor(ctx context.Context, name string) error
 	case err != nil && !apierrors.IsNotFound(err):
 		return fmt.Errorf("reading the deleted agent %s: %w", name, err)
 	}
+	r.forgetIncarnation(name, types.UID(incarnation))
 
 	if err := r.deleteReleaseNsAgentResources(ctx, name); err != nil {
 		return err
@@ -156,7 +156,7 @@ func (r *AgentReconciler) deleteByAnchor(ctx context.Context, name string) error
 	if err := r.deletePVCs(ctx, name); err != nil {
 		return err
 	}
-	if err := r.deleteMachine(ctx, name, owner); err != nil {
+	if err := r.deleteMachine(ctx, name, owner, nil); err != nil {
 		return err
 	}
 	// UNIT_BOUNDARY_DESCRIPTION: The preconditions make the delete the one made from the anchor this pass
@@ -173,25 +173,43 @@ func (r *AgentReconciler) deleteByAnchor(ctx context.Context, name string) error
 	}
 	r.forgetAgent(name)
 	r.ownerGatewayGone.Delete(owner)
-	r.legacyOwnerGatewayFilesGone.Delete(ownerGatewayName(r.config.ReleaseName, owner))
 	slog.Info("deleted agent cleanup: anchor removed", "agent", name, "owner", owner, "incarnation", incarnation)
 	return nil
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: the state kept per incarnation is forgotten as soon as this incarnation is known gone, and only when it is this incarnation's: the cleanup of a deleted Agent can run long after the delete, while an Agent created since under the same name already holds a machine or a grace of its own. Ceiling: a runner answer for the deleted incarnation noted after its cleanup stays, one entry per such race, until the name is used again; a sweep against the Agent cache is the upgrade if that ever adds up.
+func (r *AgentReconciler) forgetIncarnation(name string, uid types.UID) {
+	forgetKept(&r.vmLive, name, uid)
+	forgetKept(&r.grantHolds, name, uid)
+	r.clearMemoryGrace(name, uid)
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: a relist can report an Agent deleted and created again under the same name as one update, with no delete for the old incarnation, so nothing else would forget what the controller kept for it. Only the memory goes here: the objects outside the controller are the new Agent's to adopt.
+func (r *AgentReconciler) ForgetReplacedIncarnation(old, current metav1.Object) {
+	if old.GetUID() != current.GetUID() {
+		r.forgetIncarnation(old.GetName(), old.GetUID())
+	}
+}
+
+func forgetKept(kept *sync.Map, name string, uid types.UID) {
+	if v, ok := kept.Load(name); ok && v.(interface{ incarnation() types.UID }).incarnation() == uid {
+		kept.CompareAndDelete(name, v)
+	}
 }
 
 func (r *AgentReconciler) forgetAgent(name string) {
 	r.vmRunning.Delete(name)
 	r.vmAnswers.Delete(name)
 	r.allocationWaits.Delete(name)
-	r.vmDiskGrows.Delete(name)
 	r.notReadyPolls.Delete(name)
 	r.vmStartClocks.Delete(name)
 	r.ownerGatewayRevisions.Delete(name)
 	r.ownerGatewayAnswered.Delete(name)
-	r.ownerGatewayLegacyRevisions.Delete(name)
 	r.ownerGatewayEpochs.Delete(name)
 	r.ownGatewayGone.Delete(name)
 	r.clearParkedRetry(name)
 	r.memoryWaitWrites.Delete(name)
+	r.orphans.clear(orphanAnchorPrefix + name)
 	unresolvedGrants.forget(name)
 }
 
@@ -227,7 +245,7 @@ func (r *AgentReconciler) ReconcileOrphanAnchors(ctx context.Context, enqueue fu
 			continue
 		}
 		if incarnation, live := agents[name]; live && string(incarnation) == anchor.Data[anchorIncarnation] {
-			r.anchorOrphanSince.Delete(name)
+			r.orphans.clear(orphanAnchorPrefix + name)
 			continue
 		}
 		live, err := r.backend.Get(ctx, name)
@@ -242,7 +260,7 @@ func (r *AgentReconciler) ReconcileOrphanAnchors(ctx context.Context, enqueue fu
 			orphaned = true
 		}
 		if !orphaned {
-			r.anchorOrphanSince.Delete(name)
+			r.orphans.clear(orphanAnchorPrefix + name)
 			continue
 		}
 		// UNIT_BOUNDARY_DESCRIPTION: a sweep that finds an anchor unclaimed waits the
@@ -250,13 +268,12 @@ func (r *AgentReconciler) ReconcileOrphanAnchors(ctx context.Context, enqueue fu
 		// UNIT_BOUNDARY_DESCRIPTION: back empty is not proof the Agent is gone and its disk
 		// UNIT_BOUNDARY_DESCRIPTION: has no backup. The feed's own delete is immediate.
 		// UNIT_BOUNDARY_DESCRIPTION: the grace is measured from the read that confirmed the anchor unclaimed, not from the pass's start, so a slow fleet read cannot shorten it.
-		now := r.clockNow()
-		first, seen := r.anchorOrphanSince.LoadOrStore(name, now)
-		if !seen {
+		_, first, expired := r.orphans.check(orphanAnchorPrefix+name, r.clockNow(), orphanGrace)
+		if first {
 			slog.Info("anchor sweep: an anchor's Agent is gone; it is removed if that lasts", "agent", name, "grace", orphanGrace)
 			continue
 		}
-		if now.Sub(first.(time.Time)) < orphanGrace {
+		if !expired {
 			continue
 		}
 		enqueue(name)

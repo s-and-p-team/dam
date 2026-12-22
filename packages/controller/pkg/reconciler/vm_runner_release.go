@@ -36,6 +36,9 @@ const (
 	// UNIT_BOUNDARY_DESCRIPTION: how often the sweep asks a runner with nothing running whether it took its release yet. The loader reads the release it is named every second.
 	runnerHandoffFollowPoll = time.Second
 
+	// UNIT_BOUNDARY_DESCRIPTION: how often an owner check that may wait a long time asks again — a release or changed pod waiting for a free place in the roll, a claim that could not be grown. During a fleet-wide roll most owners wait, so this keeps the five minutes the drift pass gave a running agent rather than a minute each.
+	ownerSlowRecheck = 5 * time.Minute
+
 	// UNIT_BOUNDARY_DESCRIPTION: a release the node's stager has not staged yet is no fault of the release, and a chart upgrade stages it on every node at once, each after its own image pull. While the runner reports it not staged, the hand-off's start moves up to now, at most this often, so the settle timeout counts from about when the release reached the node rather than from when it was named. A stager that never stages it keeps the hand-off waiting, and its place, without a stall.
 	runnerHandoffUnstagedRestart = time.Minute
 
@@ -44,9 +47,6 @@ const (
 
 	// UNIT_BOUNDARY_DESCRIPTION: the message a hand-off logs when the roll has no free place for its owner, so a test reads the give-up from the controller's own log rather than trusting that no owner went missing.
 	handoffWaitsForPlace = "vm runner: a new release is waiting for other runners to finish rolling or handing off"
-
-	// UNIT_BOUNDARY_DESCRIPTION: the ConfigMap a controller before the machine API's release call named each runner's release in, owned by the runner's Deployment. Only a pod that controller rendered mounts it, and that pod rolls once onto the pod this controller renders, so the roll deletes it. Remove this once every install has run a controller with this change.
-	legacyRunnerReleaseSuffix = "-release"
 )
 
 // UNIT_BOUNDARY_DESCRIPTION: names the runner release an owner's runner pod should run, the runner image this controller is configured with, to the pod's loader over the runner's machine API, which hands the machines to it once the node's stager has staged it, so a new runner image reaches an owner without a pod restart. A hand-off reboots nothing, but a release that runs and then refuses the machines' ensures would still break every owner it reaches, so a new release is named only while fewer than the roll's width (`rollout.maxConcurrent`, or `rollout.maxConcurrentPercent` of the install's runners) of runners are mid-roll or mid-hand-off. A runner already mid-hand-off takes the release in the place it holds (runnerRollPlace): a fleet that shrinks under a share leaves more runners on a broken release than the width has places, and counting their peers alone would never offer them the corrected one. A hand-off ends no turn, so it does not wait for idle agents. A runner whose pod is about to roll is left to the roll, which starts it on the configured image. The release is recorded before the runner is called, and named again on a later turn while the runner does not report it, so a failed call or a controller restart only delays the hand-off. A release that declares its machines must reboot onto it holds the hand-off (`reboot`), which ends it: the pod rolls onto the release instead.
@@ -68,12 +68,20 @@ func (r *AgentReconciler) applyRunnerRelease(ctx context.Context, owner string, 
 	}
 	if runnerReleaseOf(dep) == release {
 		r.settleRunnerHandoff(ctx, owner, dep)
+		// UNIT_BOUNDARY_DESCRIPTION: a hand-off that still holds is an owner-level check with something to settle, and it is settled on an owner's turn, so one of the owner's running agents is put back on the queue rather than waiting for the drift pass.
+		if dep.Annotations[annRunnerHandoffAt] != "" && dep.Annotations[annRunnerHandoffStalled] == "" {
+			r.recheckOwner(owner, vmHealthPoll)
+		}
 		return nil
 	}
 	r.runnerRollMu.Lock()
 	_, free, err := r.runnerRollPlace(ctx, owner, dep.Name, handoffWaitsForPlace, true)
 	r.runnerRollMu.Unlock()
 	if err != nil || !free {
+		// UNIT_BOUNDARY_DESCRIPTION: a place freed by another runner requeues only that runner's owner, so a release waiting for one asks again on the drift pass's old cadence.
+		if err == nil {
+			r.recheckOwner(owner, ownerSlowRecheck)
+		}
 		return err
 	}
 	ready, _ := r.readyMachines(ctx, owner)
@@ -81,6 +89,9 @@ func (r *AgentReconciler) applyRunnerRelease(ctx context.Context, owner string, 
 	rolling, free, err := r.runnerRollPlace(ctx, owner, dep.Name, handoffWaitsForPlace, true)
 	if err != nil || !free {
 		r.runnerRollMu.Unlock()
+		if err == nil {
+			r.recheckOwner(owner, ownerSlowRecheck)
+		}
 		return err
 	}
 	live, err := r.runnerDeployment(ctx, dep.Name, false)
@@ -326,13 +337,16 @@ func (r *AgentReconciler) stallRunnerHandoff(ctx context.Context, dep *appsv1.De
 	slog.Error("vm runner: the hand-off to a new release is in trouble; the release is halted until a newer one is configured or the stall annotation is removed from the runner's Deployment",
 		"owner", dep.Labels[envoyOwnerLabel], "release", dep.Annotations[annRunnerRelease], "handoffAt", dep.Annotations[annRunnerHandoffAt], "trouble", trouble, "annotation", annRunnerHandoffStalled)
 	telemetry.RunnerHandoffStalled(ctx)
-	delete(dep.Annotations, annRunnerHandoffAt)
-	delete(dep.Annotations, annRunnerHandoffAwaiting)
-	dep.Annotations[annRunnerHandoffStalled] = time.Now().UTC().Format(time.RFC3339)
-	if err := r.updateRunnerDeployment(ctx, dep); err != nil {
+	// UNIT_BOUNDARY_DESCRIPTION: the stall is written from a copy, so a refused write leaves the caller's copy still holding the hand-off, and the caller keeps asking the owner to look again rather than taking it for stalled.
+	stalled := dep.DeepCopy()
+	delete(stalled.Annotations, annRunnerHandoffAt)
+	delete(stalled.Annotations, annRunnerHandoffAwaiting)
+	stalled.Annotations[annRunnerHandoffStalled] = time.Now().UTC().Format(time.RFC3339)
+	if err := r.updateRunnerDeployment(ctx, stalled); err != nil {
 		slog.Warn("vm runner: marking a stalled hand-off", "runner", dep.Name, "error", err)
 		return
 	}
+	*dep = *stalled
 	r.forgetRunnerHandoffUnstaged(dep.Name)
 }
 

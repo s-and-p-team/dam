@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes/fake"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -39,7 +39,6 @@ type fakeNode struct {
 	specs       map[string]vmrunner.MachineSpec
 	statuses    map[string]vmrunner.MachineStatus
 	deleted     []string
-	seedGone    []string
 	puts        []vmrunner.MachineSpec
 	version     uint64
 	waits       int
@@ -64,8 +63,6 @@ type fakeNode struct {
 	// UNIT_BOUNDARY_DESCRIPTION: what the controller this test builds asked the runner, so a test can hold a reconcile or a memory pass to the reads it costs: one status read per machine is work a usage read that lists every machine already answers.
 	statusReads int
 	usageReads  int
-	// UNIT_BOUNDARY_DESCRIPTION: answers the usage read a runner release older than the per-machine memory figures did, which lists each machine without them and without the mark that says they are there.
-	legacyUsage bool
 	// UNIT_BOUNDARY_DESCRIPTION: a status read holds the runner's lock nowhere while it runs, so a test can hold one answer back and let a reconcile record the runner's next answer meanwhile.
 	onGet func(id string)
 	// UNIT_BOUNDARY_DESCRIPTION: the usage read answers from the machines it listed before the test was told, so a test can hold the answer back and let a reconcile record the runner's next answer meanwhile.
@@ -140,7 +137,7 @@ func newFakeNode(t *testing.T) (*fakeNode, *httptest.Server) {
 			}
 			usage := n.usage
 			usage.Machines = n.usageMachines()
-			usage.MachineFigures = !n.legacyUsage
+			usage.MachineFigures = true
 			if hook := n.usageHook; hook != nil {
 				n.mu.Unlock()
 				hook()
@@ -180,11 +177,6 @@ func newFakeNode(t *testing.T) (*fakeNode, *httptest.Server) {
 			return
 		}
 		id := r.URL.Path[len("/machines/"):]
-		if seeded, ok := strings.CutSuffix(id, "/seed"); ok && r.Method == http.MethodDelete {
-			n.seedGone = append(n.seedGone, seeded)
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
 		switch r.Method {
 		case http.MethodPut:
 			if n.refusesEnsures {
@@ -272,18 +264,29 @@ func newFakeNode(t *testing.T) (*fakeNode, *httptest.Server) {
 	return n, srv
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the machines a usage read lists, built from the statuses the runner holds as its own read builds them from what it recorded, without their memory figures when the runner is older than them.
+// UNIT_BOUNDARY_DESCRIPTION: the machines a usage read lists, built from the statuses the runner holds as its own read builds them from what it recorded.
 func (n *fakeNode) usageMachines() []vmrunner.MachineUsage {
 	out := []vmrunner.MachineUsage{}
 	for id, st := range n.statuses {
-		m := vmrunner.MachineUsage{ID: id, State: st.State, UsedMiB: st.UsedMiB, DiskGiB: st.DiskGiB}
-		if !n.legacyUsage {
-			m.CPUs, m.MemoryMiB, m.Warming = st.CPUs, st.MemoryMiB, st.Warming
-		}
-		out = append(out, m)
+		out = append(out, vmrunner.MachineUsage{
+			ID:        id,
+			State:     st.State,
+			CPUs:      st.CPUs,
+			MemoryMiB: st.MemoryMiB,
+			UsedMiB:   st.UsedMiB,
+			Warming:   st.Warming,
+			DiskGiB:   st.DiskGiB,
+		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+func (r *AgentReconciler) watchingMachine(name string) bool {
+	r.machineWatchMu.Lock()
+	defer r.machineWatchMu.Unlock()
+	_, ok := r.machineWatches[name]
+	return ok
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: whether a machine the fake runner holds is one a boot replaces rather than one asking for new room.
@@ -375,11 +378,6 @@ func (n *fakeNode) set(id string, st vmrunner.MachineStatus) {
 	n.statuses[id] = st
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: makes the node an older runner that already holds the machine and reports no disk size, so the disk is sized from the Agent's spec.
-func (n *fakeNode) holdsOnAnOlderRelease(id string) {
-	n.set(id, vmrunner.MachineStatus{State: vmrunner.StateStopped})
-}
-
 func (n *fakeNode) current(id string) uint64 {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -437,7 +435,7 @@ const testOwner = "owner-1"
 // UNIT_BOUNDARY_DESCRIPTION: the controller creates an owner's runner itself, so the tests hand it one already reporting a ready pod — the creating path is the same code with an empty cluster.
 func runnerSecret() *corev1.Secret {
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "platform-vm-runner-" + runnerSuffix(testOwner), Namespace: "test-agents"},
+		ObjectMeta: metav1.ObjectMeta{Name: "platform-vm-runner-" + runnerSuffix(testOwner), Namespace: "test-agents", UID: "runner-token-uid", ResourceVersion: "1"},
 		Data:       map[string][]byte{"token": []byte("node-token")},
 	}
 }
@@ -449,20 +447,6 @@ func runnerTLSSecret() *corev1.Secret {
 	}
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the reason on the agent's PodReady condition, as an operator reads it.
-func podReadyReason(t *testing.T, r *AgentReconciler) string {
-	t.Helper()
-	u, err := r.dynamic.Resource(AgentsGVR).Namespace("test-agents").Get(context.Background(), "my-agent", metav1.GetOptions{})
-	require.NoError(t, err)
-	conds, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
-	reason := ""
-	for _, c := range conds {
-		if m, ok := c.(map[string]interface{}); ok && m["type"] == apiv1.ConditionAgentPodReady {
-			reason, _ = m["reason"].(string)
-		}
-	}
-	return reason
-}
 func readyRunnerDeployment() *appsv1.Deployment {
 	return &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
@@ -683,11 +667,42 @@ func startCaches(t *testing.T, r *AgentReconciler) {
 	}
 	agents, runners := selected(LabelAgent), selected("app.kubernetes.io/component="+vmRunnerComponent)
 	pods, statefulSets := agents.Core().V1().Pods(), agents.Apps().V1().StatefulSets().Informer()
+	services, accounts := agents.Core().V1().Services(), agents.Core().V1().ServiceAccounts()
+	policiesFactory := informers.NewSharedInformerFactoryWithOptions(client, 0, informers.WithNamespace("test-agents"))
+	policies := policiesFactory.Networking().V1().NetworkPolicies()
 	deployments, runnerPods := runners.Apps().V1().Deployments().Informer(), runners.Core().V1().Pods()
-	r.WithPodCache(pods.Lister()).WithStatefulSetCache(statefulSets).WithRunnerCaches(deployments, runnerPods.Lister())
+	secrets := func(selector string) informers.SharedInformerFactory {
+		return informers.NewSharedInformerFactoryWithOptions(client, 0, informers.WithNamespace("test-agents"),
+			informers.WithTweakListOptions(func(opts *metav1.ListOptions) { opts.LabelSelector = selector }),
+			informers.WithTransform(StripAgentSecret))
+	}
+	leafSecrets, runnerSecrets := secrets(LeafSecretSelector).Core().V1().Secrets(), secrets(RunnerSecretSelector).Core().V1().Secrets()
+	r.WithSecretCaches(leafSecrets.Informer(), runnerSecrets.Informer())
+	runnerServices := runners.Core().V1().Services()
+	configMapsFactory := informers.NewSharedInformerFactoryWithOptions(client, 0, informers.WithNamespace("test-agents"),
+		informers.WithTweakListOptions(func(opts *metav1.ListOptions) { opts.LabelSelector = LabelAgent }),
+		informers.WithTransform(DigestConfigMapData))
+	configMaps := configMapsFactory.Core().V1().ConfigMaps()
+	certificatesFactory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(r.dynamic, 0, "test-agents", nil)
+	certificates := certificatesFactory.ForResource(CertificateGVR)
+	releasePoliciesFactory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(r.dynamic, 0, r.config.ReleaseNamespace, func(opts *metav1.ListOptions) {
+		opts.LabelSelector = LabelAgent
+	})
+	releasePolicies := releasePoliciesFactory.ForResource(AuthzPolicyGVR)
+	r.WithPodCache(pods.Lister()).WithStatefulSetCache(statefulSets).WithRunnerCaches(deployments, runnerPods.Lister()).
+		WithChildCaches(configMaps.Informer(), services.Informer(), runnerServices.Informer(), accounts.Informer(), policies.Informer(), certificates.Informer()).
+		WithAuthzPolicyCache(releasePolicies.Informer())
 	agents.Start(t.Context().Done())
 	runners.Start(t.Context().Done())
-	require.True(t, cache.WaitForCacheSync(t.Context().Done(), pods.Informer().HasSynced, statefulSets.HasSynced, deployments.HasSynced, runnerPods.Informer().HasSynced))
+	go leafSecrets.Informer().RunWithContext(t.Context())
+	go runnerSecrets.Informer().RunWithContext(t.Context())
+	configMapsFactory.Start(t.Context().Done())
+	policiesFactory.Start(t.Context().Done())
+	certificatesFactory.Start(t.Context().Done())
+	releasePoliciesFactory.Start(t.Context().Done())
+	require.True(t, cache.WaitForCacheSync(t.Context().Done(), pods.Informer().HasSynced, statefulSets.HasSynced, deployments.HasSynced, runnerPods.Informer().HasSynced,
+		services.Informer().HasSynced, accounts.Informer().HasSynced, policies.Informer().HasSynced, configMaps.Informer().HasSynced,
+		runnerServices.Informer().HasSynced, certificates.Informer().HasSynced, leafSecrets.Informer().HasSynced, runnerSecrets.Informer().HasSynced, releasePolicies.Informer().HasSynced))
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: an informer that is never started, so a test puts in it exactly the stale view it needs.

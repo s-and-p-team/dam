@@ -27,6 +27,8 @@ interface Props {
   companyOf?: (operation: string) => readonly ShownCompanyRule[];
   sourceOf: (operation: string) => RuleSource;
   openAtOnce?: boolean;
+  /* UNIT_BOUNDARY_DESCRIPTION: the rules each operation offers; all four when absent. An operation of a Restricted Agent's write tool is offered no Allow. */
+  rules?: readonly ToolRule[];
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: the operations of one tool that does several things through its arguments, under that tool's row in the tool access dialog, such as close, reopen, assign, label, edit and create for `issue_write`. Each has the same mode control as a tool; an operation without its own rule follows its tool's rule, which its fifth choice, "Default (<its tool's rule>)", shows and selects; choosing it removes the operation's own rule. Under the control, a rule a person set shows who changed it and when, and an Ask once rule its remembered answer with Ask again; a rule a person set where the description has a rule of its own has "Reset to the description". An operation a policy rule covers, where the rule matters (see `rulesThatMatter`), shows a lock beside its control, whose tooltip gives the company rule and what is in effect, and its control is named "Your rule for <tool> <operation>". The list opens at once where an operation already has its own rule, so none is hidden, and where the caller asks, as for an operation a company rule names.
@@ -42,6 +44,7 @@ export function ToolOperationRows({
   companyOf = () => [],
   sourceOf,
   openAtOnce = false,
+  rules,
 }: Props) {
   const exceptions = operations.filter((operation) => operation.exception);
   const [open, setOpen] = useState(exceptions.length > 0 || openAtOnce);
@@ -118,6 +121,7 @@ export function ToolOperationRows({
                     selected: !exception,
                     onSelect: () => onDefault(name),
                   }}
+                  {...(rules ? { rules } : {})}
                   testId={`tool-operation-${tool}-${name}-rule`}
                 />
                 {mark && <div className="basis-full">{mark}</div>}

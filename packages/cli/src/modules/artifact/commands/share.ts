@@ -5,17 +5,21 @@ import {
   type ArtifactVisibility,
   type LibraryArtifact,
 } from "api-server-api";
-import type { CompatService, ConfigService } from "../../cli/index.js";
 import { EXIT_INVALID_INPUT, EXIT_SUCCESS } from "../../shared/exit-codes.js";
-import { resolveActiveHost } from "../../shared/preflight.js";
+import {
+  resolveActiveHost,
+  type TrpcCommandDeps,
+} from "../../shared/preflight.js";
 import { writeStdoutAndExit } from "../../shared/stdout.js";
+import { trpcCall } from "../../shared/trpc/classify.js";
 import { exitOnServiceError } from "../../shared/trpc/print.js";
-import type { ArtifactService } from "../services/artifact-service.js";
 
 interface ShareOptions {
   add: string[];
   remove: string[];
   private?: boolean;
+  public?: boolean;
+  expiresInHours?: number;
   server?: string;
   json?: boolean;
 }
@@ -33,20 +37,42 @@ function emailsOf(values: string[], flag: string): string[] {
   });
 }
 
+function hoursOf(value: string): number {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0)
+    fail(`--expires-in-hours takes a whole number of hours, not "${value}"`);
+  return n;
+}
+
 function sharingOf(opts: ShareOptions): ArtifactSharingInput | null {
   if (opts.private && opts.add.length > 0)
     fail("--private cannot be used with --add");
+  if (opts.public && (opts.private || opts.add.length > 0))
+    fail("--public cannot be used with --private or --add");
   const add = emailsOf(opts.add, "--add");
   const remove = emailsOf(opts.remove, "--remove");
-  if (!opts.private && add.length === 0 && remove.length === 0) return null;
+  const expires = opts.expiresInHours;
+  if (
+    !opts.private &&
+    !opts.public &&
+    add.length === 0 &&
+    remove.length === 0 &&
+    expires === undefined
+  )
+    return null;
   return {
     ...(opts.private
       ? { visibility: "private" as const }
-      : add.length > 0
-        ? { visibility: "restricted" as const }
-        : {}),
+      : opts.public
+        ? { visibility: "public" as const }
+        : add.length > 0
+          ? { visibility: "restricted" as const }
+          : {}),
     ...(add.length > 0 ? { addViewers: add } : {}),
     ...(remove.length > 0 ? { removeViewers: remove } : {}),
+    ...(expires === undefined
+      ? {}
+      : { expiresInHours: expires === 0 ? null : expires }),
   };
 }
 
@@ -66,11 +92,7 @@ function renderSharing(artifact: LibraryArtifact): string {
   return `${artifact.title} is ${level}.\n${viewers}`;
 }
 
-export function buildShareCommand(deps: {
-  compatService: CompatService;
-  configService: ConfigService;
-  createArtifactService: (host: string) => ArtifactService;
-}): Command {
+export function buildShareCommand(deps: TrpcCommandDeps): Command {
   return new Command("share")
     .description(
       "Show who can open an artifact, or share it with named people by email and change who is on the list. Without flags it only shows",
@@ -93,25 +115,37 @@ export function buildShareCommand(deps: {
       "make a public artifact private: only you, in the app; a restricted one stays restricted until you change it in the web app's Share dialog",
     )
     .option(
+      "--public",
+      "open it to anyone with the link, with no sign-in; only when the user asked for a link anyone can open",
+    )
+    .option(
+      "--expires-in-hours <hours>",
+      "permanently delete the artifact this many hours from now, whatever its visibility; 0 removes the date",
+      hoursOf,
+    )
+    .option(
       "--server <url>",
       "override the configured server URL for this call",
     )
     .option("--json", "emit the artifact's sharing as JSON")
     .addHelpText(
       "after",
-      "\nA restricted artifact stays restricted here: only the web app's Share dialog makes it private or public.\nAn interactive page's viewers can send its agent prompts, so you add them in the web app's Share dialog; here you can only remove them.\n" +
+      "\nA restricted artifact stays restricted here: only the web app's Share dialog makes it private or public.\nAn interactive page's viewers can send its agent prompts, so you add them in the web app's Share dialog; here you can only remove them.\nOnly the Share dialog makes an interactive page public, and anyone with the link then gets a snapshot of it, never the live page.\nViewers are named by a person signed in with `dam login`: an API key, an agent's own key included, makes an artifact private or public, and leaves a restricted one alone.\n" +
         "\nExamples:\n" +
         "  dam artifact share 3f2a9c --add ada@example.com --add bob@example.com\n" +
         "  dam artifact share 3f2a9c --remove bob@example.com\n" +
+        "  dam artifact share 3f2a9c --public\n" +
         "  dam artifact share 3f2a9c\n",
     )
     .action(async (id: string, opts: ShareOptions) => {
       const sharing = sharingOf(opts);
       const host = await resolveActiveHost(deps, opts.server);
-      const service = deps.createArtifactService(host);
+      const trpc = deps.buildTrpc(host);
       const result = await (sharing === null
-        ? service.get(id)
-        : service.setSharing(id, sharing));
+        ? trpcCall(() => trpc.artifactLibrary.get.query({ id }))
+        : trpcCall(() =>
+            trpc.artifactLibrary.setSharing.mutate({ id, ...sharing }),
+          ));
       exitOnServiceError(result, host);
       const artifact = result.value;
       if (opts.json) {

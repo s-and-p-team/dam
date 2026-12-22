@@ -1,7 +1,6 @@
 package reconciler
 
 import (
-	"cmp"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -17,10 +16,9 @@ import (
 type ev = map[string]any
 
 const (
-	attributionAgentHeader      = "x-platform-agent-id"
-	sessionRefHeader            = "x-platform-session-ref"
-	sessionTokenHeader          = "x-platform-session-token"
-	attributionInvocationHeader = "x-platform-invocation-id"
+	attributionAgentHeader = "x-platform-agent-id"
+	sessionRefHeader       = "x-platform-session-ref"
+	sessionTokenHeader     = "x-platform-session-token"
 
 	// UNIT_BOUNDARY_DESCRIPTION: the path prefix on the gateway's own address that takes an agent's OTLP export over plain HTTP, with no CONNECT. Claude Code sends its three OTLP exporters through one proxy agent that holds one socket, and requests that start together wait behind each other until the export times out, so most of its log records, the per-call spend, never arrive. A request to the gateway's address with no proxy uses a plain agent instead. The prefix is stripped before the collector, and the Claude Code image reads this same literal in model-gateway.sh.
 	gatewayOTLPPathPrefix = "/__platform_otlp/"
@@ -50,9 +48,7 @@ type bootstrapParams struct {
 	TelemetryCollectorHost string
 	TelemetryCollectorPort int
 	InstanceID             string
-	AttributionID          string
 	AnyUpgrades            bool
-	AnyMetered             bool
 	Transparent            bool
 	OTel                   envoyOTelView
 	UpstreamTrustedCA      string
@@ -68,6 +64,10 @@ type bootstrapParams struct {
 	// UNIT_BOUNDARY_DESCRIPTION: whether the outer listener admits only connections from outside the pod. Every agent of an owner shares the pod's loopback and its own address, so a connection from either is a sibling re-entering through the forward proxy, never a machine.
 	ExternalSourceOnly bool
 	AccessLog          bool
+	// UNIT_BOUNDARY_DESCRIPTION: how long the DNS cache keeps an address nobody dials, 0 for Envoy's defaults. The forward proxy looks a name up when the connection arrives but dials only once the egress check allows, and a lookup of a cached name does not refresh it, so a hold that outlives the keep ends in a failed dial after the owner allowed it. It is never shorter than Envoy's default of 5 minutes, whatever hold the install sets. Only a per-agent gateway sets it: an owner gateway fixes its cache when Envoy starts, Envoy refuses a listener whose cache settings differ from the running one, and nothing restarts an owner gateway for a bootstrap change.
+	DNSKeepSeconds int
+	// UNIT_BOUNDARY_DESCRIPTION: whether the gateway decrypts every host: a Restricted Agent's does. The chain that passes an unknown host through undecrypted is then replaced by one that terminates it.
+	DecryptEveryHost bool
 }
 
 // UNIT_BOUNDARY_DESCRIPTION: a Lua filter's script is its parameters followed by a fixed body. An owner gateway renders every metered chain of every agent, and the bodies are most of each chain's size, so there the body is a file of the gateway's own directory, read once per Lua state, and the parameters become that state's globals. Every Lua filter has a state of its own, so one chain's globals never reach another's.
@@ -88,16 +88,22 @@ func (p bootstrapParams) credentialFile(volume, key string) (file, dir string) {
 	return dir + "/" + key, dir
 }
 
-func renderEnvoyBootstrap(instanceID, attributionID string, cfg *config.Config, chains []envoyHostChain, transparent bool) (string, error) {
-	doc := buildEnvoyBootstrap(newBootstrapParams(instanceID, attributionID, cfg, chains, transparent))
-	out, err := sigsyaml.Marshal(doc)
+func renderEnvoyBootstrap(instanceID string, cfg *config.Config, chains []envoyHostChain, transparent bool) (string, error) {
+	return renderEnvoyBootstrapFor(instanceID, cfg, chains, transparent, gatewayChoices{})
+}
+
+func renderEnvoyBootstrapFor(instanceID string, cfg *config.Config, chains []envoyHostChain, transparent bool, choices gatewayChoices) (string, error) {
+	p := newBootstrapParams(instanceID, cfg, chains, transparent)
+	p.DecryptEveryHost = choices.DecryptEveryHost
+	p.DNSKeepSeconds = max(p.ExtAuthzTimeoutSeconds, 300)
+	out, err := sigsyaml.Marshal(buildEnvoyBootstrap(p))
 	if err != nil {
 		return "", fmt.Errorf("marshaling envoy bootstrap: %w", err)
 	}
 	return string(out), nil
 }
 
-func newBootstrapParams(instanceID, attributionID string, cfg *config.Config, chains []envoyHostChain, transparent bool) bootstrapParams {
+func newBootstrapParams(instanceID string, cfg *config.Config, chains []envoyHostChain, transparent bool) bootstrapParams {
 	extAuthzTimeoutSeconds := cfg.ExtAuthzHoldSeconds + 60
 	harnessAuthority := fmt.Sprintf("%s:%d", cfg.HarnessHost(), cfg.HarnessServerPort)
 	objectStoreAuthority := ""
@@ -108,10 +114,9 @@ func newBootstrapParams(instanceID, attributionID string, cfg *config.Config, ch
 	if telemetry {
 		chains = chainsWithoutHost(instanceID, chains, cfg.TelemetryCollectorHost)
 	}
-	anyUpgrades, anyMetered := false, false
+	anyUpgrades := false
 	for _, c := range chains {
 		anyUpgrades = anyUpgrades || c.Upgrades
-		anyMetered = anyMetered || c.Metered()
 	}
 	return bootstrapParams{
 		UpstreamTrustedCA:      gatewayUpstreamTrustedCA(cfg),
@@ -138,9 +143,7 @@ func newBootstrapParams(instanceID, attributionID string, cfg *config.Config, ch
 		TelemetryCollectorHost: cfg.TelemetryCollectorHost,
 		TelemetryCollectorPort: cfg.TelemetryCollectorPort,
 		InstanceID:             instanceID,
-		AttributionID:          attributionID,
 		AnyUpgrades:            anyUpgrades,
-		AnyMetered:             anyMetered,
 		Transparent:            transparent,
 		OTel:                   newEnvoyOTelView(instanceID, cfg),
 		AccessLog:              cfg.GatewayAccessLog,
@@ -181,7 +184,7 @@ func buildEnvoyBootstrap(p bootstrapParams) ev {
 		},
 		"static_resources": ev{
 			"listeners": listeners,
-			"clusters":  buildClusters(p),
+			"clusters":  gatewayClusters(p, true),
 		},
 	}
 	addStatsSink(doc, p)
@@ -213,7 +216,7 @@ func buildOuterListener(p bootstrapParams) ev {
 			ev{"upgrade_type": "CONNECT"},
 			ev{"upgrade_type": "websocket"},
 		},
-		"http_filters": []any{extAuthzHTTPFilter(p), dynamicForwardProxyHTTPFilter(), routerHTTPFilter()},
+		"http_filters": []any{extAuthzHTTPFilter(p), dynamicForwardProxyHTTPFilter(p), routerHTTPFilter()},
 		"route_config": buildOuterRouteConfig(p),
 	}
 	if p.HealthBody == "" {
@@ -267,10 +270,11 @@ func buildOuterRouteConfig(p bootstrapParams) ev {
 			ev{"name": "connect", "domains": []any{"*"}, "routes": buildOuterRoutes(p)},
 		},
 	}
-	remove := []any{attributionAgentHeader, attributionInvocationHeader}
+	var remove []any
 	if p.Telemetry {
-		applyAttributionMutations(routeConfig, p)
-		remove, _ = routeConfig["request_headers_to_remove"].([]any)
+		routeConfig["request_headers_to_add"] = attributionStamp(p)
+	} else {
+		remove = append(remove, attributionAgentHeader)
 	}
 	remove = append(remove, sessionStampHeader, harnessStampHeader, callStampHeader)
 	if p.HarnessGuardAgent != "" {
@@ -325,16 +329,9 @@ func buildOuterRoutes(p bootstrapParams) []any {
 	if p.Telemetry {
 		routes = append(routes, gatewayOTLPRoute(p))
 	}
-	genericRoute := ev{"cluster": p.named("tls_inspect_internal"), "upgrade_configs": connectUpgrade}
-	switch {
-	case p.AnyUpgrades:
-		genericRoute["idle_timeout"] = "14400s"
-	case p.AnyMetered:
-		genericRoute["idle_timeout"] = modelCallIdleTimeout
-	}
 	routes = append(routes, ev{
 		"match":                   ev{"connect_matcher": ev{}},
-		"route":                   genericRoute,
+		"route":                   ev{"cluster": p.named("tls_inspect_internal"), "upgrade_configs": connectUpgrade, "idle_timeout": connectTunnelIdleTimeout(p)},
 		"typed_per_filter_config": extAuthzDisabledPerRoute(),
 	})
 	if c := p.agentKeyChain(); c != nil {
@@ -410,7 +407,11 @@ func buildInternalListener(p bootstrapParams) ev {
 	if p.Telemetry {
 		chains = append(chains, buildCollectorChain(p))
 	}
-	chains = append(chains, buildL4CatchAllChain(p))
+	if p.DecryptEveryHost {
+		chains = append(chains, buildDecryptAnyChain(p))
+	} else {
+		chains = append(chains, buildL4CatchAllChain(p))
+	}
 	out := ev{
 		"name":              p.named("tls_inspect_internal"),
 		"internal_listener": ev{},
@@ -530,6 +531,9 @@ func chainHeadersToRemoveFor(p bootstrapParams, c envoyHostChain) []any {
 	if c.InCluster {
 		headers = append(headers, "x-forwarded-for", "x-real-ip")
 	}
+	if p.DecryptEveryHost {
+		headers = append(headers, decryptAnyGatewayHeaders...)
+	}
 	return headers
 }
 
@@ -547,16 +551,21 @@ func buildChainHTTPFilters(p bootstrapParams, c envoyHostChain) []any {
 	if p.checksAnyBody() {
 		extAuthz = withServerName(extAuthz)
 	}
+	if p.DecryptEveryHost {
+		extAuthz = handsOverWholeRequest(extAuthz)
+	}
 	if c.Metered() {
 		filters = append(filters, spendMeterHTTPFilter(p, c), withSpendMetadata(extAuthz))
 	} else {
 		filters = append(filters, extAuthz)
 	}
+	if p.DecryptEveryHost {
+		filters = append(filters, noRequestTrailersHTTPFilter())
+	}
 	for _, cred := range c.Credentials {
 		sdsFile, sdsDir := p.credentialFile(cred.VolumeName, cred.SDSFileKey)
-		rivals := c.RivalsOf(cred)
-		gate := func(filter ev, innerName string) ev { return skippedForRivals(filter, innerName, rivals) }
-		if c.RequireAddress && cred.ConnectionID != "" {
+		gate := func(filter ev, _ string) ev { return filter }
+		if cred.ConnectionID != "" {
 			gate = func(filter ev, innerName string) ev {
 				return skippedUnlessAddressed(filter, innerName, cred.ConnectionID)
 			}
@@ -600,7 +609,7 @@ func buildChainHTTPFilters(p bootstrapParams, c envoyHostChain) []any {
 			skippedUnlessAddressed(requestSigningHTTPFilter(p, c, signer), "envoy.filters.http.aws_request_signing", signer.ConnectionID),
 		)
 	}
-	filters = append(filters, dynamicForwardProxyHTTPFilter(), routerHTTPFilter())
+	filters = append(filters, dynamicForwardProxyHTTPFilter(p), routerHTTPFilter())
 	return filters
 }
 
@@ -803,13 +812,6 @@ func buildUnaddressedRoutes(c envoyHostChain) []any {
 	emitted := map[string]bool{}
 	var routes []any
 	for _, scope := range c.PathScopes() {
-		if c.RefusesUnaddressedAt(scope) {
-			if !emitted[scope] {
-				emitted[scope] = true
-				routes = append(routes, buildRefusedRoute(c, scope))
-			}
-			continue
-		}
 		for _, r := range c.PathRewrites {
 			if !scopeCovers(scope, r.Prefix) || emitted[r.Prefix] {
 				continue
@@ -844,35 +846,17 @@ func filterDisabledPerRoute() ev {
 	}
 }
 
-func buildRefusedRoute(c envoyHostChain, scope string) ev {
-	return ev{
-		"match": ev{"prefix": scope},
-		"direct_response": ev{
-			"status": 403,
-			"body":   ev{"inline_string": refusedBody(c, scope)},
-		},
-	}
-}
-
-func refusedBody(c envoyHostChain, scope string) string {
-	claimants := map[string]bool{}
-	var ids []string
-	for _, cred := range c.credentialsAt(scope) {
-		if cred.ConnectionID == "" || claimants[cred.ConnectionID] {
-			continue
-		}
-		claimants[cred.ConnectionID] = true
-		ids = append(ids, cred.ConnectionID)
-	}
-	return fmt.Sprintf(
-		"More than one connection injects the same credential header on %s%s, so this request names no account. "+
-			"Prefix the request path with /%s/<connection-id>/, or send the connection's token placeholder %s<connection-id> where the credential goes, to choose one. "+
-			"Connections here: %s.\n",
-		c.Host, scope, connectionEgressPathSegment, connectionEgressPlaceholderPrefix, strings.Join(ids, ", "))
-}
-
-/* UNIT_BOUNDARY_DESCRIPTION: how long a model call may send nothing in either direction before the gateway ends it, on a metered chain and on the CONNECT tunnel that carries it. Envoy's default of 5 minutes cut calls whose model had not answered yet. Claude Code and the provider SDKs give up after 10 minutes themselves, so a longer wait helps no client and only delays the error of a provider that hangs. */
+/* UNIT_BOUNDARY_DESCRIPTION: how long a model call may send nothing in either direction before the gateway ends it, on a metered chain. Envoy's default of 5 minutes cut calls whose model had not answered yet. Claude Code and the provider SDKs give up after 10 minutes themselves, so a longer wait helps no client and only delays the error of a provider that hangs. */
 const modelCallIdleTimeout = "600s"
+
+/* UNIT_BOUNDARY_DESCRIPTION: how long a CONNECT tunnel may send nothing before the gateway ends it. Machines send HTTPS through the proxy, and a request the egress check holds sends nothing through its tunnel until the owner answers, so the tunnel lasts as long as the check may. It never ends before a model call or an upgraded stream inside it may stay quiet, whatever hold the install sets: those routes keep their own limits, and the tunnel must not cut them short. */
+func connectTunnelIdleTimeout(p bootstrapParams) string {
+	floor := 600
+	if p.AnyUpgrades {
+		floor = 14400
+	}
+	return fmt.Sprintf("%ds", max(p.ExtAuthzTimeoutSeconds, floor))
+}
 
 func buildChainRouteAction(c envoyHostChain) ev {
 	route := ev{"timeout": "0s"}
@@ -891,29 +875,12 @@ func buildChainRouteAction(c envoyHostChain) ev {
 	return route
 }
 
-func (p bootstrapParams) PayerID() string { return cmp.Or(p.AttributionID, p.InstanceID) }
-
-func attributionHeaderMutations(p bootstrapParams) (add []any, remove []any) {
-	add = []any{
+func attributionStamp(p bootstrapParams) []any {
+	return []any{
 		ev{
-			"header":        ev{"key": attributionAgentHeader, "value": p.PayerID()},
+			"header":        ev{"key": attributionAgentHeader, "value": p.InstanceID},
 			"append_action": "OVERWRITE_IF_EXISTS_OR_ADD",
 		},
-	}
-	if p.AttributionID == "" || p.AttributionID == p.InstanceID {
-		return add, []any{attributionInvocationHeader}
-	}
-	return append(add, ev{
-		"header":        ev{"key": attributionInvocationHeader, "value": p.InstanceID},
-		"append_action": "OVERWRITE_IF_EXISTS_OR_ADD",
-	}), nil
-}
-
-func applyAttributionMutations(target ev, p bootstrapParams) {
-	add, remove := attributionHeaderMutations(p)
-	target["request_headers_to_add"] = add
-	if len(remove) > 0 {
-		target["request_headers_to_remove"] = remove
 	}
 }
 
@@ -926,7 +893,7 @@ func buildCollectorChain(p bootstrapParams) ev {
 			"timeout":              "0s",
 		},
 	}
-	applyAttributionMutations(route, p)
+	route["request_headers_to_add"] = attributionStamp(p)
 	hcm := ev{
 		"@type":        "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
 		"stat_prefix":  p.named("terminate_otel_collector"),
@@ -1071,11 +1038,14 @@ func agentKeyAuthorityRegex(host string) string {
 	return `^[a-z0-9-]+` + regexp.QuoteMeta(strings.TrimPrefix(host, "*")) + `(:[0-9]+)?$`
 }
 
+/* UNIT_BOUNDARY_DESCRIPTION: the chain for a server name no other chain serves, checked on its name alone. The egress check holds the client's TLS hello while the owner decides, so the tcp_proxy dials the site only when that hello passes the check: a site dialed at once closes a connection that sends no hello within its own handshake limit, often well under a minute, and a denied request never reaches the site. `max_early_data_bytes` is where Envoy stops reading until the dial completes, not a cap, and fits a large hello with post-quantum key shares. Envoy has this connect mode since 1.37. */
 func buildL4CatchAllChain(p bootstrapParams) ev {
 	tcpProxy := ev{
-		"@type":       "type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy",
-		"stat_prefix": p.named("l4_authz_forward"),
-		"cluster":     "dynamic_forward_proxy_tcp",
+		"@type":                 "type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy",
+		"stat_prefix":           p.named("l4_authz_forward"),
+		"cluster":               "dynamic_forward_proxy_tcp",
+		"upstream_connect_mode": "ON_DOWNSTREAM_DATA",
+		"max_early_data_bytes":  65536,
 	}
 	if p.OTel.AccessLogs {
 		tcpProxy["access_log"] = l4AccessLog(p)
@@ -1102,7 +1072,7 @@ func buildL4CatchAllChain(p bootstrapParams) ev {
 				"typed_config": ev{
 					"@type":            "type.googleapis.com/envoy.extensions.filters.network.sni_dynamic_forward_proxy.v3.FilterConfig",
 					"port_value":       443,
-					"dns_cache_config": dnsCacheConfig(),
+					"dns_cache_config": p.dnsCacheConfig(),
 				},
 			},
 			ev{"name": "envoy.filters.network.tcp_proxy", "typed_config": tcpProxy},
@@ -1110,27 +1080,141 @@ func buildL4CatchAllChain(p bootstrapParams) ev {
 	}
 }
 
-func buildClusters(p bootstrapParams) []any {
-	clusters := []any{
-		internalListenerCluster("tls_inspect_internal"),
-		dynamicForwardProxyCluster("dynamic_forward_proxy_https", true, p.UpstreamTrustedCA),
-		dynamicForwardProxyCluster("dynamic_forward_proxy_tcp", false, ""),
-		dynamicForwardProxyCluster("dynamic_forward_proxy_http", false, ""),
-		pinnedTCPCluster("harness_passthrough", p.HarnessHost, p.HarnessPort),
+// UNIT_BOUNDARY_DESCRIPTION: the server name a handshake without one is given, when the gateway asks for its certificate. It has one label, which the api-server refuses, so a client that sends no server name gets no certificate and no request of its reaches the check.
+const decryptAnyNoServerName = "no-server-name"
+
+// UNIT_BOUNDARY_DESCRIPTION: how long a handshake on the decrypt-any chain may take. The gateway asks the api-server for a certificate inside the handshake, and a request the api-server refuses is never answered, so without this deadline that connection would stay open for as long as the agent holds it.
+const decryptAnyHandshakeTimeout = "15s"
+
+// UNIT_BOUNDARY_DESCRIPTION: the most of a request's body the decrypt-any chain sends to the egress check. A person approves an outside request by reading it whole, so the check gets the start of the body and is told when there was more; it then refuses an outside request it cannot show whole, with its own message, and still lets a larger upload to a host inside the organization through. Sending a part, where the other body checks refuse, is safe here because the check never allows an outside request on a part.
+const decryptAnyBodyLimitBytes = 64 << 10
+
+// UNIT_BOUNDARY_DESCRIPTION: the headers the gateway writes itself before the check, which the check therefore does not show to the owner. The chain removes them from the request it sends on, so a value the agent wrote under one of these names never reaches the upstream.
+var decryptAnyGatewayHeaders = []any{"x-envoy-auth-partial-body", "x-request-id", "x-forwarded-proto"}
+
+// UNIT_BOUNDARY_DESCRIPTION: makes a check hand over the whole request, as the decrypt-any chain does: the server name, every header line as the agent sent it, and the body. A Restricted Agent's Connection chains do this too, since a Connection's host that the Connection does not open for it waits for its owner like any outside host, and the api-server holds a request only when it got it whole. A chain that already sends its whole body for another check keeps that body limit; any other sends the start of the body, marked when there was more.
+func handsOverWholeRequest(extAuthz ev) ev {
+	extAuthz = withServerName(extAuthz)
+	config := extAuthz["typed_config"].(ev)
+	config["encode_raw_headers"] = true
+	if _, set := config["with_request_body"]; !set {
+		config["with_request_body"] = ev{
+			"max_request_bytes":     decryptAnyBodyLimitBytes,
+			"allow_partial_message": true,
+			"pack_as_bytes":         true,
+		}
 	}
+	return extAuthz
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: the chain of a Restricted Agent's gateway for every host no other chain names. It terminates TLS with a certificate for the server name the agent asked for, which the gateway fetches from the api-server the first time that name is seen, and then checks and forwards each request like any other terminating chain: the check gets the server name, so a Host header that names another host is refused, and the upstream is dialled over TLS and verified. Envoy takes the on-demand certificate selector only with both kinds of session resumption off.
+func buildDecryptAnyChain(p bootstrapParams) ev {
+	// UNIT_BOUNDARY_DESCRIPTION: the check gets every header line as the agent sent it, bytes that are not text included. The api-server takes this as the mark of a chain that hands over the whole request, and holds a request for its owner only with it.
+	extAuthz := handsOverWholeRequest(extAuthzHTTPFilter(p))
+	hcm := ev{
+		"@type":           "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+		"stat_prefix":     p.named("terminate_any"),
+		"http_filters":    []any{extAuthz, noRequestTrailersHTTPFilter(), dynamicForwardProxyHTTPFilter(p), routerHTTPFilter()},
+		"upgrade_configs": []any{ev{"upgrade_type": "websocket"}},
+		"route_config": ev{
+			"name": "forward_any",
+			"virtual_hosts": []any{
+				ev{
+					"name":                      "default",
+					"domains":                   []any{"*"},
+					"routes":                    []any{ev{"match": ev{"prefix": "/"}, "route": ev{"cluster": "dynamic_forward_proxy_https", "timeout": "0s"}}},
+					"request_headers_to_remove": append(chainHeadersToRemove(p), decryptAnyGatewayHeaders...),
+				},
+			},
+		},
+	}
+	if p.OTel.Traces {
+		hcm["tracing"] = otelTracing(p, 1)
+	}
+	if p.OTel.AccessLogs || p.AccessLog {
+		hcm["access_log"] = hcmAccessLog(p, "*", "terminate_any", "terminate_any", "chains")
+	}
+	return ev{
+		"name":                             "terminate_any",
+		"transport_socket_connect_timeout": decryptAnyHandshakeTimeout,
+		"transport_socket": ev{
+			"name": "envoy.transport_sockets.tls",
+			"typed_config": ev{
+				"@type":                                "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext",
+				"disable_stateless_session_resumption": true,
+				"disable_stateful_session_resumption":  true,
+				"common_tls_context": ev{
+					"alpn_protocols": []any{"h2", "http/1.1"},
+					"custom_tls_certificate_selector": ev{
+						"name": "envoy.tls.certificate_selectors.on_demand_secret",
+						"typed_config": ev{
+							"@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.cert_selectors.on_demand_secret.v3.Config",
+							"config_source": ev{
+								"resource_api_version": "V3",
+								"api_config_source": ev{
+									"api_type":              "GRPC",
+									"transport_api_version": "V3",
+									"grpc_services": []any{ev{
+										"envoy_grpc": ev{"cluster_name": p.named("certificate_cluster"), "authority": p.ExtAuthzHost},
+									}},
+								},
+							},
+							"certificate_mapper": ev{
+								"name": "envoy.tls.certificate_mappers.sni",
+								"typed_config": ev{
+									"@type":         "type.googleapis.com/envoy.extensions.transport_sockets.tls.cert_mappers.sni.v3.SNI",
+									"default_value": decryptAnyNoServerName,
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		"filters": []any{ev{"name": "envoy.filters.network.http_connection_manager", "typed_config": hcm}},
+	}
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: where a Restricted Agent's gateway asks for certificates: the api-server's gateway-facing port, at the address that names this Agent, as the egress check is. It is a cluster of its own so that the one open request per host name never takes a place from the egress checks.
+func certificateCluster(p bootstrapParams) ev {
+	c := extAuthzCluster(p)
+	name := p.named("certificate_cluster")
+	c["name"] = name
+	c["load_assignment"] = socketLoadAssignment(name, p.ExtAuthzHost, p.ExtAuthzPort)
+	return c
+}
+
+func gatewayClusters(p bootstrapParams, perAgent bool) []any {
+	var clusters []any
+	if perAgent {
+		clusters = append(clusters, internalListenerCluster("tls_inspect_internal"))
+	}
+	clusters = append(clusters,
+		dynamicForwardProxyCluster("dynamic_forward_proxy_https", p.dnsCacheConfig(), true, p.UpstreamTrustedCA),
+		dynamicForwardProxyCluster("dynamic_forward_proxy_tcp", p.dnsCacheConfig(), false, ""),
+		dynamicForwardProxyCluster("dynamic_forward_proxy_http", p.dnsCacheConfig(), false, ""),
+		pinnedTCPCluster("harness_passthrough", p.HarnessHost, p.HarnessPort),
+	)
 	if p.ObjectStoreAuthority != "" {
 		clusters = append(clusters, pinnedTCPCluster("objectstore_passthrough", p.ObjectStoreHost, p.ObjectStorePort))
 	}
-	for _, c := range p.Chains {
-		if c.Credentialed() {
-			clusters = append(clusters, buildUpstreamCluster(c, p.UpstreamTrustedCA, p.APIServerHost, p.APIServerPort))
+	if perAgent {
+		for _, c := range p.Chains {
+			if c.Credentialed() {
+				clusters = append(clusters, buildUpstreamCluster(c, p.UpstreamTrustedCA, p.APIServerHost, p.APIServerPort))
+			}
 		}
 	}
 	if p.Telemetry {
 		clusters = append(clusters, pinnedTCPCluster("otel_collector", p.TelemetryCollectorHost, p.TelemetryCollectorPort))
 	}
-	clusters = append(clusters, agentKeyClusters(p)...)
-	clusters = append(clusters, extAuthzCluster(p))
+	if perAgent {
+		clusters = append(clusters, agentKeyClusters(p)...)
+		clusters = append(clusters, extAuthzCluster(p))
+		if p.DecryptEveryHost {
+			clusters = append(clusters, certificateCluster(p))
+		}
+	}
 	if p.OTel.Collector {
 		clusters = append(clusters, buildOTelExportCluster(p))
 	}
@@ -1169,7 +1253,7 @@ func extAuthzCluster(p bootstrapParams) ev {
 	}
 }
 
-func dynamicForwardProxyCluster(name string, withTLS bool, trustedCA string) ev {
+func dynamicForwardProxyCluster(name string, dnsCache ev, withTLS bool, trustedCA string) ev {
 	c := ev{
 		"name":            name,
 		"connect_timeout": "5s",
@@ -1178,7 +1262,7 @@ func dynamicForwardProxyCluster(name string, withTLS bool, trustedCA string) ev 
 			"name": "envoy.clusters.dynamic_forward_proxy",
 			"typed_config": ev{
 				"@type":            "type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig",
-				"dns_cache_config": dnsCacheConfig(),
+				"dns_cache_config": dnsCache,
 			},
 		},
 	}
@@ -1188,12 +1272,18 @@ func dynamicForwardProxyCluster(name string, withTLS bool, trustedCA string) ev 
 			"typed_config": ev{
 				"@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext",
 				"common_tls_context": ev{
+					"tls_params":         upstreamTLSParams(),
 					"validation_context": ev{"trusted_ca": ev{"filename": trustedCA}},
 				},
 			},
 		}
 	}
 	return c
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: what every TLS connection the gateway dials offers the site. Envoy's client default stops at TLS 1.2, where BoringSSL accepts an ECDSA server certificate only on a curve the client offers for key exchange, and Envoy offers X25519 and P-256 alone, so a site whose certificate has a P-384 key, such as `mcp.figma.com` since December 2026, failed every handshake with `BAD_ECC_CERT` and every request with `503 UF`. TLS 1.3 judges the certificate by signature algorithm instead, where P-384 is offered, and it is what curl and browsers negotiate with the same sites.
+func upstreamTLSParams() ev {
+	return ev{"tls_maximum_protocol_version": "TLSv1_3"}
 }
 
 func pinnedTCPCluster(name, host string, port int) ev {
@@ -1229,6 +1319,7 @@ func buildUpstreamCluster(c envoyHostChain, trustedCA string, apiserverHost stri
 				"sni":           c.Host,
 				"auto_host_sni": false,
 				"common_tls_context": ev{
+					"tls_params": upstreamTLSParams(),
 					"validation_context": ev{
 						"trusted_ca":                    ev{"filename": trustedCA},
 						"match_typed_subject_alt_names": []any{ev{"san_type": "DNS", "matcher": ev{"exact": c.Host}}},
@@ -1275,6 +1366,7 @@ func buildOTelExportCluster(p bootstrapParams) ev {
 				"@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext",
 				"sni":   p.OTel.CollectorHost,
 				"common_tls_context": ev{
+					"tls_params":         upstreamTLSParams(),
 					"validation_context": ev{"trusted_ca": ev{"filename": p.UpstreamTrustedCA}},
 				},
 			},
@@ -1356,12 +1448,27 @@ func extAuthzDisabledPerRoute() ev {
 	}
 }
 
-func dynamicForwardProxyHTTPFilter() ev {
+func dynamicForwardProxyHTTPFilter(p bootstrapParams) ev {
 	return ev{
 		"name": "envoy.filters.http.dynamic_forward_proxy",
 		"typed_config": ev{
 			"@type":            "type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig",
-			"dns_cache_config": dnsCacheConfig(),
+			"dns_cache_config": p.dnsCacheConfig(),
+		},
+	}
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: removes every trailer of a request. The check sees a request's headers and body and never its trailers, so a trailer would leave unseen with a request its owner allowed.
+func noRequestTrailersHTTPFilter() ev {
+	return ev{
+		"name": "envoy.filters.http.header_mutation",
+		"typed_config": ev{
+			"@type": "type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation",
+			"mutations": ev{
+				"request_trailers_mutations": []any{
+					ev{"remove_on_match": ev{"key_matcher": ev{"safe_regex": ev{"regex": ".*"}}}},
+				},
+			},
 		},
 	}
 }
@@ -1373,8 +1480,15 @@ func routerHTTPFilter() ev {
 	}
 }
 
-func dnsCacheConfig() ev {
-	return ev{"name": "dns_cache", "dns_lookup_family": "V4_PREFERRED"}
+/* UNIT_BOUNDARY_DESCRIPTION: every forward proxy of one Envoy names this one cache, and Envoy refuses the whole configuration when two of them describe it differently. A longer keep holds more names at once, so the cache admits more of them, and refreshes a kept name at most once a minute so the keep does not multiply DNS queries. */
+func (p bootstrapParams) dnsCacheConfig() ev {
+	cache := ev{"name": "dns_cache", "dns_lookup_family": "V4_PREFERRED"}
+	if p.DNSKeepSeconds > 0 {
+		cache["host_ttl"] = fmt.Sprintf("%ds", p.DNSKeepSeconds)
+		cache["max_hosts"] = 8192
+		cache["dns_min_refresh_rate"] = "60s"
+	}
+	return cache
 }
 
 func otelTracing(p bootstrapParams, maxPathTagLength int) ev {
@@ -1512,51 +1626,62 @@ func otelAccessLogLogger(tc ev, filter ev) ev {
 	return logger
 }
 
-func hcmAccessLog(p bootstrapParams, host, fileChain, otlpChain, statPrefix string) []any {
+func dualAccessLog(p bootstrapParams, serviceName, agentID, fileChain, otlpChain, statPrefix, body string, fields [][2]string, filter ev, http bool) []any {
 	fileJSON := ev{
-		"service_name":   gatewayOTelServiceName,
-		"agent_id":       p.InstanceID,
-		"start_time":     "%START_TIME%",
-		"method":         "%REQ(:METHOD)%",
-		"authority":      "%REQ(:AUTHORITY)%",
-		"path":           "%REQ_WITHOUT_QUERY(:PATH)%",
-		"response_code":  "%RESPONSE_CODE%",
-		"response_flags": "%RESPONSE_FLAGS%",
-		"duration_ms":    "%DURATION%",
-		"upstream_host":  "%UPSTREAM_HOST%",
-		"bytes_received": "%BYTES_RECEIVED%",
-		"bytes_sent":     "%BYTES_SENT%",
+		"service_name": serviceName,
+		"agent_id":     agentID,
+		"start_time":   "%START_TIME%",
 	}
 	if fileChain != "" {
 		fileJSON["chain"] = fileChain
 	}
-	if !p.OTel.AccessLogs {
-		delete(fileJSON, "authority")
-		if host != "" {
-			fileJSON["host"] = host
-		}
-		fileJSON["response_duration_ms"] = "%RESPONSE_DURATION%"
-		fileJSON["upstream_local_address"] = "%UPSTREAM_LOCAL_ADDRESS%"
-		return []any{fileAccessLog(fileJSON, nil, true)}
-	}
-	fileJSON["x_request_id"] = "%REQ(X-REQUEST-ID)%"
-	attrs := []any{
-		alAttr("chain", otlpChain),
-		alAttr("method", "%REQ(:METHOD)%"),
-		alAttr("authority", "%REQ(:AUTHORITY)%"),
-		alAttr("path", "%REQ_WITHOUT_QUERY(:PATH)%"),
-		alAttr("response_code", "%RESPONSE_CODE%"),
-		alAttr("response_flags", "%RESPONSE_FLAGS%"),
-		alAttr("duration_ms", "%DURATION%"),
-		alAttr("upstream_host", "%UPSTREAM_HOST%"),
-		alAttr("bytes_received", "%BYTES_RECEIVED%"),
-		alAttr("bytes_sent", "%BYTES_SENT%"),
-		alAttr("x_request_id", "%REQ(X-REQUEST-ID)%"),
+	attrs := make([]any, 0, len(fields)+1)
+	attrs = append(attrs, alAttr("chain", otlpChain))
+	for _, f := range fields {
+		fileJSON[f[0]] = f[1]
+		attrs = append(attrs, alAttr(f[0], f[1]))
 	}
 	return []any{
-		fileAccessLog(fileJSON, nil, true),
-		otelAccessLogLogger(otelAccessLog(p, statPrefix, "%REQ(:METHOD)% %REQ_WITHOUT_QUERY(:PATH)% %RESPONSE_CODE%", attrs, true), nil),
+		fileAccessLog(fileJSON, filter, http),
+		otelAccessLogLogger(otelAccessLog(p, statPrefix, body, attrs, http), filter),
 	}
+}
+
+func hcmAccessLog(p bootstrapParams, host, fileChain, otlpChain, statPrefix string) []any {
+	fields := [][2]string{
+		{"method", "%REQ(:METHOD)%"},
+		{"authority", "%REQ(:AUTHORITY)%"},
+		{"path", "%REQ_WITHOUT_QUERY(:PATH)%"},
+		{"response_code", "%RESPONSE_CODE%"},
+		{"response_flags", "%RESPONSE_FLAGS%"},
+		{"duration_ms", "%DURATION%"},
+		{"upstream_host", "%UPSTREAM_HOST%"},
+		{"bytes_received", "%BYTES_RECEIVED%"},
+		{"bytes_sent", "%BYTES_SENT%"},
+	}
+	if p.OTel.AccessLogs {
+		fields = append(fields, [2]string{"x_request_id", "%REQ(X-REQUEST-ID)%"})
+		return dualAccessLog(p, gatewayOTelServiceName, p.InstanceID, fileChain, otlpChain, statPrefix, "%REQ(:METHOD)% %REQ_WITHOUT_QUERY(:PATH)% %RESPONSE_CODE%", fields, nil, true)
+	}
+	fileJSON := ev{
+		"service_name":           gatewayOTelServiceName,
+		"agent_id":               p.InstanceID,
+		"start_time":             "%START_TIME%",
+		"response_duration_ms":   "%RESPONSE_DURATION%",
+		"upstream_local_address": "%UPSTREAM_LOCAL_ADDRESS%",
+	}
+	if fileChain != "" {
+		fileJSON["chain"] = fileChain
+	}
+	if host != "" {
+		fileJSON["host"] = host
+	}
+	for _, f := range fields {
+		if f[0] != "authority" {
+			fileJSON[f[0]] = f[1]
+		}
+	}
+	return []any{fileAccessLog(fileJSON, nil, true)}
 }
 
 func collectorAccessLog(p bootstrapParams) []any {
@@ -1571,60 +1696,27 @@ func collectorAccessLog(p bootstrapParams) []any {
 			},
 		},
 	}
-	fileJSON := ev{
-		"service_name":   p.OTel.ServiceName,
-		"agent_id":       p.OTel.AgentID,
-		"chain":          "terminate_otel_collector",
-		"start_time":     "%START_TIME%",
-		"method":         "%REQ(:METHOD)%",
-		"path":           "%REQ_WITHOUT_QUERY(:PATH)%",
-		"response_code":  "%RESPONSE_CODE%",
-		"response_flags": "%RESPONSE_FLAGS%",
-		"duration_ms":    "%DURATION%",
-		"upstream_host":  "%UPSTREAM_HOST%",
+	fields := [][2]string{
+		{"method", "%REQ(:METHOD)%"},
+		{"path", "%REQ_WITHOUT_QUERY(:PATH)%"},
+		{"response_code", "%RESPONSE_CODE%"},
+		{"response_flags", "%RESPONSE_FLAGS%"},
+		{"duration_ms", "%DURATION%"},
+		{"upstream_host", "%UPSTREAM_HOST%"},
 	}
-	attrs := []any{
-		alAttr("chain", "terminate_otel_collector"),
-		alAttr("method", "%REQ(:METHOD)%"),
-		alAttr("path", "%REQ_WITHOUT_QUERY(:PATH)%"),
-		alAttr("response_code", "%RESPONSE_CODE%"),
-		alAttr("response_flags", "%RESPONSE_FLAGS%"),
-		alAttr("duration_ms", "%DURATION%"),
-		alAttr("upstream_host", "%UPSTREAM_HOST%"),
-	}
-	otel := otelAccessLog(p, "otel_transit", "telemetry delivery failure %REQ(:METHOD)% %REQ_WITHOUT_QUERY(:PATH)% %RESPONSE_CODE% %RESPONSE_FLAGS%", attrs, true)
-	return []any{
-		fileAccessLog(fileJSON, errFilter, true),
-		otelAccessLogLogger(otel, errFilter),
-	}
+	return dualAccessLog(p, p.OTel.ServiceName, p.OTel.AgentID, "terminate_otel_collector", "terminate_otel_collector", "otel_transit", "telemetry delivery failure %REQ(:METHOD)% %REQ_WITHOUT_QUERY(:PATH)% %RESPONSE_CODE% %RESPONSE_FLAGS%", fields, errFilter, true)
 }
 
 func l4AccessLog(p bootstrapParams) []any {
-	fileJSON := ev{
-		"service_name":          p.OTel.ServiceName,
-		"agent_id":              p.OTel.AgentID,
-		"chain":                 "l4_authz_passthrough",
-		"start_time":            "%START_TIME%",
-		"requested_server_name": "%REQUESTED_SERVER_NAME%",
-		"upstream_host":         "%UPSTREAM_HOST%",
-		"response_flags":        "%RESPONSE_FLAGS%",
-		"duration_ms":           "%DURATION%",
-		"bytes_received":        "%BYTES_RECEIVED%",
-		"bytes_sent":            "%BYTES_SENT%",
+	fields := [][2]string{
+		{"requested_server_name", "%REQUESTED_SERVER_NAME%"},
+		{"upstream_host", "%UPSTREAM_HOST%"},
+		{"response_flags", "%RESPONSE_FLAGS%"},
+		{"duration_ms", "%DURATION%"},
+		{"bytes_received", "%BYTES_RECEIVED%"},
+		{"bytes_sent", "%BYTES_SENT%"},
 	}
-	attrs := []any{
-		alAttr("chain", "l4_authz_passthrough"),
-		alAttr("requested_server_name", "%REQUESTED_SERVER_NAME%"),
-		alAttr("upstream_host", "%UPSTREAM_HOST%"),
-		alAttr("response_flags", "%RESPONSE_FLAGS%"),
-		alAttr("duration_ms", "%DURATION%"),
-		alAttr("bytes_received", "%BYTES_RECEIVED%"),
-		alAttr("bytes_sent", "%BYTES_SENT%"),
-	}
-	return []any{
-		fileAccessLog(fileJSON, nil, false),
-		otelAccessLogLogger(otelAccessLog(p, "l4", "SNI %REQUESTED_SERVER_NAME%", attrs, false), nil),
-	}
+	return dualAccessLog(p, p.OTel.ServiceName, p.OTel.AgentID, "l4_authz_passthrough", "l4_authz_passthrough", "l4", "SNI %REQUESTED_SERVER_NAME%", fields, nil, false)
 }
 
 func luaQueryParamScript(header, param string) string {

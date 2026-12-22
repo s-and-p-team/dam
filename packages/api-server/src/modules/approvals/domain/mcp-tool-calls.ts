@@ -1,17 +1,19 @@
 import { createHash } from "node:crypto";
+import { hasRepeatedKey } from "./repeated-key.js";
 
 export type JsonRpcId = string | number | null;
 
 export interface McpMessage {
   readonly id?: JsonRpcId;
   readonly request: boolean;
+  readonly method?: string;
   readonly toolCall?: {
     readonly name: string | null;
     readonly arguments: unknown;
   };
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: what the body of a request to an MCP server says about tool calls. `messages` holds one entry per JSON-RPC message, `batch` says the body was an array of them, and an entry has `toolCall` when its method is `tools/call`; the name is null when the call names no tool as a string, and `arguments` is the call's `params.arguments` as sent, undefined when it has none. `request` says the message has a method, so it is a request or a notification and not the client's answer to the server. Keys are read in any letter case, and two keys of one object that differ only in case count as repeated, since a server may match keys either way. `unreadable` is a body that is not one strict JSON document with unique keys whose messages are all objects: a server could read such a body another way, and find a tool call this reader missed.
+// UNIT_BOUNDARY_DESCRIPTION: what the body of a request to an MCP server says about tool calls. `messages` holds one entry per JSON-RPC message, `batch` says the body was an array of them, and an entry has `toolCall` when its method is `tools/call`; the name is null when the call names no tool as a string, and `arguments` is the call's `params.arguments` as sent, undefined when it has none. An entry whose message has a method also has that `method`, trimmed and in lower case, so a check can tell a `tools/call` from the `resources/` and `prompts/` reads it may also refuse. `request` says the message has a method, so it is a request or a notification and not the client's answer to the server. Keys are read in any letter case, and two keys of one object that differ only in case count as repeated, since a server may match keys either way. `unreadable` is a body that is not one strict JSON document with unique keys whose messages are all objects: a server could read such a body another way, and find a tool call this reader missed.
 export type McpRequestBody =
   | { readonly kind: "unreadable" }
   | {
@@ -21,50 +23,6 @@ export type McpRequestBody =
     };
 
 const TOOL_CALL_METHOD = "tools/call";
-
-function stringEnd(text: string, start: number): number {
-  let i = start + 1;
-  while (text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
-  return i + 1;
-}
-
-function nextToken(text: string, from: number): string | undefined {
-  let i = from;
-  while (
-    text[i] === " " ||
-    text[i] === "\t" ||
-    text[i] === "\n" ||
-    text[i] === "\r"
-  )
-    i++;
-  return text[i];
-}
-
-function hasRepeatedKey(validJson: string): boolean {
-  const open: (Set<string> | null)[] = [];
-  let i = 0;
-  while (i < validJson.length) {
-    const c = validJson[i];
-    if (c === "{") open.push(new Set());
-    else if (c === "[") open.push(null);
-    else if (c === "}" || c === "]") open.pop();
-    else if (c === '"') {
-      const end = stringEnd(validJson, i);
-      const keys = open[open.length - 1];
-      if (keys && nextToken(validJson, end) === ":") {
-        const key = (
-          JSON.parse(validJson.slice(i, end)) as string
-        ).toLowerCase();
-        if (keys.has(key)) return true;
-        keys.add(key);
-      }
-      i = end;
-      continue;
-    }
-    i++;
-  }
-  return false;
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -85,14 +43,16 @@ function idOf(value: Record<string, unknown>): { id?: JsonRpcId } {
 
 function messageOf(value: Record<string, unknown>): McpMessage {
   const method = field(value, "method");
-  const request = typeof method === "string";
-  if (!request || method.trim().toLowerCase() !== TOOL_CALL_METHOD)
-    return { ...idOf(value), request };
+  if (typeof method !== "string") return { ...idOf(value), request: false };
+  const methodName = method.trim().toLowerCase();
+  if (methodName !== TOOL_CALL_METHOD)
+    return { ...idOf(value), request: true, method: methodName };
   const params = field(value, "params");
   const name = isRecord(params) ? field(params, "name") : undefined;
   return {
     ...idOf(value),
-    request,
+    request: true,
+    method: methodName,
     toolCall: {
       name: typeof name === "string" ? name : null,
       arguments: isRecord(params) ? field(params, "arguments") : undefined,

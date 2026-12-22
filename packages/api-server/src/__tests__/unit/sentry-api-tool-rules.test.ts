@@ -145,6 +145,7 @@ async function world(opts: { sentry?: boolean } = {}) {
       {
         "agent-1": [
           {
+            channels: null,
             connection: h.rows.get(id)!,
             toolAccess: held,
             answers: (h.grantAnswers.get(`${id}|agent-1`) ?? []).flatMap(

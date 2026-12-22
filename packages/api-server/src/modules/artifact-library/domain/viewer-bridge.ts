@@ -16,7 +16,7 @@ export type ViewerBridgeDenial =
   | "no-relay-token"
   | "not-html"
   | "not-interactive"
-  | "not-restricted"
+  | "private"
   | "not-agent-published";
 
 export type ViewerBridgeAccess =
@@ -54,8 +54,8 @@ export function viewerBridgeAccess(row: {
 }): ViewerBridgeAccess {
   if (row.kind !== "html") return { allowed: false, denial: "not-html" };
   if (!row.interactive) return { allowed: false, denial: "not-interactive" };
-  if (row.visibility !== "restricted")
-    return { allowed: false, denial: "not-restricted" };
+  if (row.visibility === "private")
+    return { allowed: false, denial: "private" };
   if (row.agentId === null)
     return { allowed: false, denial: "not-agent-published" };
   return { allowed: true, agentId: row.agentId };
@@ -93,11 +93,22 @@ export function viewerSessionKey(
     : `artifact-conversation:${artifactId}:${conversation}:${viewerSub}`;
 }
 
-function sessionTitle(base: string, conversation?: string): string {
-  const suffix = conversation === undefined ? "" : ` · ${conversation}`;
+/**
+ * UNIT_BOUNDARY_DESCRIPTION: a page Session's title within the title limit:
+ * the suffix, which tells the page's Sessions apart, stays whole, and the
+ * page's title is shortened to fit.
+ */
+export function shortenedSessionTitle(base: string, suffix: string): string {
   const room = SESSION_TITLE_MAX_LENGTH - suffix.length;
   const head = base.length <= room ? base : `${base.slice(0, room - 1)}…`;
   return `${head}${suffix}`;
+}
+
+function sessionTitle(base: string, conversation?: string): string {
+  return shortenedSessionTitle(
+    base,
+    conversation === undefined ? "" : ` · ${conversation}`,
+  );
 }
 
 export function viewerSessionTitle(

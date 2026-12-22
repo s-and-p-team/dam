@@ -15,7 +15,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
-	apiv1 "github.com/dam-agents/dam/packages/controller/api/v1"
 	"github.com/dam-agents/dam/packages/controller/pkg/vmrunner"
 )
 
@@ -62,17 +61,13 @@ func (r *AgentReconciler) scaleDownIdleRunner(ctx context.Context, owner string,
 	if dep.Annotations[annRunnerRolledAt] != "" || dep.Annotations[annRunnerHandoffAt] != "" || dep.Annotations[annRunnerHandoffStalled] != "" {
 		return 0
 	}
-	items, err := r.ownerAgents(ctx, owner)
-	if err != nil || len(items) == 0 {
+	agents, err := r.ownerAgents(ctx, owner, false)
+	if err != nil || len(agents) == 0 {
 		return 0
 	}
 	var newest time.Time
 	claimed := map[string]bool{}
-	for _, obj := range items {
-		agent, err := FromCacheObject[apiv1.Agent](obj)
-		if err != nil {
-			return 0
-		}
+	for _, agent := range agents {
 		claimed[agent.Name] = true
 		if r.specFromCustomResources() && !agent.Spec.IsVM() {
 			continue
@@ -120,13 +115,9 @@ func (r *AgentReconciler) scaleDownIdleRunner(ctx context.Context, owner string,
 		updated.Annotations[annRunnerLastNode] = node
 	}
 	updated.Annotations[annRunnerScaledDownAt] = time.Now().UTC().Format(time.RFC3339)
-	updated, err = r.client.AppsV1().Deployments(updated.Namespace).Update(ctx, updated, metav1.UpdateOptions{})
-	if err != nil {
+	if err := r.updateRunnerDeployment(ctx, updated); err != nil {
 		slog.Warn("vm runner: scaling the idle owner's runner to zero", "owner", owner, "error", err)
 		return 0
-	}
-	if r.runnerDeploys != nil {
-		r.runnerDeploys.Mutation(updated)
 	}
 	r.unwatchRunnerPressure(owner)
 	// UNIT_BOUNDARY_DESCRIPTION: the old pod drains for up to its grace period and refuses every start meanwhile; a kept connection would reach it after a wake scaled the runner up, where a new dial skips a terminating pod.
@@ -143,6 +134,8 @@ func (r *AgentReconciler) scaleDownIdleRunner(ctx context.Context, owner string,
 var reclaimSpaceJobGVR = schema.GroupVersionResource{Group: "csiaddons.openshift.io", Version: "v1alpha1", Resource: "reclaimspacejobs"}
 
 const (
+	// UNIT_BOUNDARY_DESCRIPTION: how often the orphan sweep visits every owner's runner, which is also when an idle runner's scale-down is found due.
+	OwnerSweepInterval = 10 * time.Minute
 	// UNIT_BOUNDARY_DESCRIPTION: how often a scale-down that waits for its trim looks again. A trim of a claim whose machines are stopped takes seconds.
 	runnerTrimPoll = 15 * time.Second
 	// UNIT_BOUNDARY_DESCRIPTION: the longest a scale-down waits for its trim, csi-addons' own default retry deadline. A trim that has not finished by then does not keep the pod up.
@@ -279,13 +272,9 @@ func (r *AgentReconciler) dropRunnerPresize(ctx context.Context, owner string) {
 	if equality.Semantic.DeepEqual(shrunk.Spec.Template, dep.Spec.Template) {
 		return
 	}
-	updated, err := r.client.AppsV1().Deployments(shrunk.Namespace).Update(ctx, shrunk, metav1.UpdateOptions{})
-	if err != nil {
+	if err := r.updateRunnerDeployment(ctx, shrunk); err != nil {
 		slog.Warn("vm runner: dropping the pre-size of a runner pod no node has room for", "owner", owner, "error", err)
 		return
-	}
-	if r.runnerDeploys != nil {
-		r.runnerDeploys.Mutation(updated)
 	}
 	slog.Info("vm runner: no node has room for the pre-sized runner pod, it starts at the install's request instead", "owner", owner)
 }

@@ -37,6 +37,7 @@ export const agentSetEditorsInputSchema = z.object({
     .transform((emails) => [...new Set(emails)]),
 });
 export const agentLeaveInputSchema = idSchema;
+export const agentRemovedEditorsInputSchema = idSchema;
 export const agentBackgroundWorkInputSchema = idSchema;
 export const agentDeleteInputSchema = idSchema;
 export const agentRestartInputSchema = idSchema;
@@ -46,6 +47,7 @@ export const agentRetryWorkspaceInputSchema = z.object({
   kind: z.enum(["workspace-seed", "workspace-command"]),
 });
 export const agentSleepInputSchema = idSchema;
+export const agentLinkTicketInputSchema = idSchema;
 export const agentSetDisabledInputSchema = idSchema.extend({
   disabled: z.boolean(),
 });
@@ -70,7 +72,6 @@ export const agentNameSchema = z
   });
 
 export const agentCreateInputSchema = z.object({
-  kbShareRoots: z.array(z.string().min(1)).min(1).max(20).optional(),
   name: agentNameSchema,
   templateId: z.string().optional(),
   image: z.string().optional(),
@@ -107,9 +108,27 @@ export const agentCreateInputSchema = z.object({
   // UNIT_BOUNDARY_DESCRIPTION: kept only so a create that still asks for a container Agent is refused with a reason. Every Agent is a machine; the field is not written to the spec.
   vm: z.boolean().optional(),
   storage: storageQuantitySchema.optional(),
-  sweepable: z.boolean().optional(),
-  lifetimeMs: z.number().int().min(0).optional(),
+  // UNIT_BOUNDARY_DESCRIPTION: the new Agent is a Restricted Agent. Only its creation can say so: no later call sets or clears it.
+  restricted: z.boolean().optional(),
 });
+/**
+ * UNIT_BOUNDARY_DESCRIPTION: What making a sub-agent takes, for every caller:
+ * the parent, a name, a description, an avatar, a harness and a model, and
+ * nothing else. An Agent may make one with its own key, so this is its own
+ * closed list, never the owner's create input: an unknown field is refused,
+ * and a field added to the owner's create never reaches here. Everything
+ * else an Agent can hold is given afterwards, through the call and the
+ * permission that part already has.
+ */
+export const subAgentCreateInputSchema = z.strictObject({
+  parentId: z.string().min(1),
+  name: agentNameSchema,
+  description: z.string().optional(),
+  avatar: avatarSchema.optional(),
+  harness: harnessFamilySchema.optional(),
+  model: z.string().min(1).optional(),
+});
+
 export const agentPatchSchema = z.object({
   id: z.string().min(1),
   name: agentNameSchema.max(255).optional(),
@@ -134,11 +153,6 @@ export const agentUpdateInputSchema = agentPatchSchema.pick({
 export const agentSetEnvInputSchema = z.object({
   id: z.string().min(1),
   env: z.array(envVarSchema).max(64),
-});
-
-export const agentSetSecretRefInputSchema = z.object({
-  id: z.string().min(1),
-  secretRef: z.string(),
 });
 
 export const agentSetCredentialInjectionInputSchema = z.object({

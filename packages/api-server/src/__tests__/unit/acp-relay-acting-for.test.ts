@@ -14,6 +14,11 @@ import {
 import type { IncomingMessage } from "node:http";
 import { PassThrough } from "node:stream";
 import { createActingFor } from "../../modules/tool-policy/domain/acting-for.js";
+import {
+  noAccessChanges,
+  signedIn,
+  worldEnforcement,
+} from "../helpers/caller-context.js";
 
 const runtime = vi.hoisted(() => ({ port: 0 }));
 
@@ -39,28 +44,19 @@ const approvals = {
 
 const presence = { acquire: () => () => {} } as unknown as SessionPresence;
 
-type Person = Pick<
-  RelayActor,
-  "sub" | "username" | "roles" | "email" | "editor"
->;
+type Person = Pick<RelayActor, "sub" | "username" | "roles" | "email">;
 
 const alice: Person = {
   sub: "alice-sub",
   username: "alice",
   roles: ["developer"],
   email: "alice@platform.local",
-  editor: null,
 };
 const bob: Person = {
   sub: "bob-sub",
   username: "bob",
   roles: ["tester"],
-  email: "Bob@Platform.local",
-  editor: {
-    email: "bob@platform.local",
-    ownerSub: "alice-sub",
-    permissions: ["sessions"],
-  },
+  email: "bob@platform.local",
 };
 
 const closers: (() => void)[] = [];
@@ -97,6 +93,7 @@ async function world() {
     presence,
     async () => null,
     undefined,
+    undefined,
     actingFor,
   );
   let nextPerson: Person = alice;
@@ -105,8 +102,9 @@ async function world() {
     relay.handleUpgrade(req, socket, head, "agent-1", {
       ...nextPerson,
       surface: "ui",
+      mayCall: () => true,
+      marksSeen: true,
       attached: () => {},
-      opened: () => {},
     });
   });
   const port = await listen(front);
@@ -251,22 +249,17 @@ describe("the person the relay records", () => {
   it("takes the username and realm roles of the verified sign-in", async () => {
     const actors: RelayActor[] = [];
     const admission = createRelayAdmission({
-      authenticate: async () =>
-        ({
-          ok: true,
-          principal: {
-            user: {
-              sub: "alice-sub",
-              preferredUsername: "alice",
-              scopes: ["agents:operate"],
-              agentIds: "*",
-            },
-            azp: "platform-ui",
-            roles: ["developer", "offline_access"],
-          },
-        }) as never,
-      standingOf: async () => ({ role: "owner" }),
-      editorSockets: { track: () => {}, close: () => {} },
+      authenticate: async () => ({
+        ok: true,
+        principal: {
+          caller: signedIn("alice-sub"),
+          azp: "platform-ui",
+          username: "alice",
+          roles: ["developer", "offline_access"],
+        },
+      }),
+      ...worldEnforcement("alice-sub"),
+      accessChanges: noAccessChanges,
       isTermsAccepted: async () => true,
       surfaceAttribution: { uiClientId: "platform-ui", cliClientId: "cli" },
     });
@@ -280,7 +273,7 @@ describe("the person the relay records", () => {
         },
       },
       "acp",
-      "sessions",
+      "sessions:manage",
     )(
       {
         headers: {},

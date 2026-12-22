@@ -11,7 +11,6 @@ import type {
   starterKitEntryPublisherSchema,
   starterKitEgressRuleSchema,
   onboardingStepSchema,
-  starterKitResourcesSchema,
   starterKitScheduleOverrideSchema,
   starterKitScheduleSchema,
   starterKitSchema,
@@ -29,7 +28,6 @@ export type StarterKitScheduleOverride = z.infer<
 >;
 export type OnboardingStep = z.infer<typeof onboardingStepSchema>;
 export type StarterKitEgressRule = z.infer<typeof starterKitEgressRuleSchema>;
-export type StarterKitResources = z.infer<typeof starterKitResourcesSchema>;
 export type StarterKit = z.infer<typeof starterKitSchema>;
 
 export type ResolvedStarterKit = Omit<StarterKit, "seed" | "avatar"> & {
@@ -121,8 +119,14 @@ export interface KitUpdateChanges {
   totalCommits: number | null;
 }
 
+export interface FeaturedKitAddress {
+  catalog: string;
+  id: string;
+}
+
 export interface StarterKitsService {
   list: () => Promise<StarterKitView[]>;
+  featured: () => Promise<FeaturedKitAddress[]>;
   get: (catalog: string, id: string) => Promise<StarterKitView | null>;
   inspect: (url: string) => Promise<StarterKitView>;
   apply: (input: StarterKitApplyInput) => Promise<StarterKitApplyResult>;
@@ -134,6 +138,28 @@ export interface StarterKitsService {
   updateChanges: (agentId: string) => Promise<KitUpdateChanges | null>;
   startUpdate: (agentId: string) => Promise<KitUpdateStatus>;
   skipUpdate: (agentId: string) => Promise<KitUpdateStatus>;
+}
+
+/**
+ * UNIT_BOUNDARY_DESCRIPTION: What is reported of the kit work the platform
+ * gave an Agent made from a Starter Kit, each on that one Agent: the checklist of
+ * what its onboarding needs from the person, each step the person has done,
+ * the end of its onboarding, which lets its schedules run, and the end of a
+ * Kit Update the person started, done or cancelled. Each refuses an Agent
+ * with no such work pending.
+ */
+export interface KitReportsService {
+  setOnboardingChecklist: (
+    agentId: string,
+    steps: readonly { id: string; label: string }[],
+  ) => Promise<OnboardingStep[]>;
+  completeOnboardingStep: (
+    agentId: string,
+    id: string,
+  ) => Promise<OnboardingStep[]>;
+  completeOnboarding: (agentId: string) => Promise<void>;
+  reportUpdated: (agentId: string, commit: string) => Promise<void>;
+  cancelUpdate: (agentId: string) => Promise<void>;
 }
 
 export function requirementAccepts(

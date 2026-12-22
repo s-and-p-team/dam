@@ -1,6 +1,6 @@
 # Usage tracking
 
-Last verified: 2026-12-02
+Last verified: 2026-12-10
 
 **Usage tracking** records what people do on the platform as **Activity Events** in Postgres, and shapes them into SQL views.
 It answers operator questions, such as turns per Agent or schedule fires, and adoption questions, such as who comes back each week.
@@ -24,12 +24,12 @@ Three choices shape it:
 ### Recording
 
 Other modules raise domain events on the `api-server`'s event bus as people work.
-Examples are signing in, chat and channel turns, opening a shell, schedule fires, connecting a provider and publishing an artifact.
+Examples are signing in, chat and channel turns, schedule fires, connecting a provider and publishing an artifact.
 Usage sagas subscribe and write one Activity Event per interaction, with its actor, Agent, **Surface** and outcome.
 The generated [activity events](../activity-events.md) page lists every event and where it fires.
 Other sagas keep a few projections beside the log:
 
-- the **Agent Mirror**, which records each Agent, its owner, its Starter Kit and the Agent that spawned it, and outlives the Agent's deletion;
+- the **Agent Mirror**, which records each Agent, its owner and its Starter Kit, and outlives the Agent's deletion;
 - the actor roles, which record whether a user carries the core-team role and when they first signed in;
 - the links between a Slack or Telegram user and the platform user they linked to, both sides hashed.
 
@@ -47,7 +47,7 @@ That state holds raw user ids, and the activity log holds pseudonymized ones, wh
 A check in `mise run check` fails when an event type has no place that raises it, or nothing that consumes it.
 
 Activity writes run only while `apiServer.activityTracking.enabled` is on, which is the default.
-The Agent Mirror and the actor roles are written either way, because other readers use them too.
+The Agent Mirror and the actor roles are written either way.
 
 ### Pseudonymization
 
@@ -115,7 +115,6 @@ A user's first sign-in lives on the actor roles, which are never pruned, so rete
 ## Related
 
 - [activity events](../activity-events.md): every recorded event and where it fires.
-- [case-studies](case-studies.md): the inspector gate that the actor roles serve.
 - [metrics](metrics.md) and [spend-limits](spend-limits.md): spend, a different question from activity.
 - [logging](logging.md): the audit trail, which keeps raw identities for investigations.
 - [security-and-credentials](security-and-credentials.md): identity and the GDPR framing.

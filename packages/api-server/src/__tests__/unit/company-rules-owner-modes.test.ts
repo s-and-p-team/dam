@@ -150,6 +150,7 @@ describe("an owner's rule on a scope a company rule covers", () => {
       expect(saved).toEqual(accessWith(step.rule));
       held = [
         {
+          channels: null,
           connection: h.rows.get(notes.id)!,
           toolAccess: saved!,
           ...(step.answers ? { answers: step.answers } : {}),

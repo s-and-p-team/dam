@@ -57,6 +57,11 @@ The owner answers approve once or deny once.
 Under ask always nothing is remembered, and the next call asks again.
 No answer within the hold window refuses the call.
 
+Before the policy, a grant limited to some Slack channels ([connections](connections.md#channel-limit)) refuses every call that is not a read of one of its channels, with a text that says so; a call it lets through is decided by the policy, with the rules of that grant among those of the host.
+After the policy, on a [Restricted Agent](restricted-agent-connections.md#every-write-through-a-tool-asks) a call of a tool that is not a read tool asks where the policy allows it, also where an Ask once rule remembers an allow: every write waits for the owner.
+On such an Agent an MCP server without a Secret is read too, so its calls are decided the same way.
+A request an approval released is checked again whole before it goes, so a rule, a limit or a grant that changed while it waited holds.
+
 ### Ask once
 
 An ask once rule asks on its first call, and its answer becomes the rule's **remembered answer**: the verdict, who gave it and when.
@@ -112,6 +117,7 @@ On an Agent with Sentry on, the company security policy and the Agent's own poli
 - The gateway reads which grants limit a request on every request, with no cache; an access it cannot read blocks every tool.
 - A tool call the policy cannot decide is refused with a retry: the sidecar unreachable, no decision, or a decision from data older than the last change.
 - Approve once sends exactly one call.
+- A channel limit, and a Restricted Agent's every write asking, hold whatever the policy decides.
 
 ## Related
 

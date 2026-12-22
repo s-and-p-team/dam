@@ -10,6 +10,7 @@ import {
   TESTIMONIAL_PHOTO_PATHS,
   type TestimonialPhotos,
 } from "../../modules/login-testimonials/infrastructure/testimonial-photos.js";
+import { signedIn, signedInRequest } from "../helpers/caller-context.js";
 
 function world(isOperator = true) {
   const saved = new Map<string, Buffer>();
@@ -21,14 +22,7 @@ function world(isOperator = true) {
   };
   const routes = createTestimonialPhotoRoutes(photos);
   const app = new Hono<{ Variables: ApiVariables }>();
-  app.use("*", async (c, next) => {
-    c.set("user", {
-      sub: "u1",
-      scopes: ["agents:manage"],
-      isOperator,
-    } as never);
-    await next();
-  });
+  app.use("*", signedInRequest(signedIn("u1", { operator: isOperator })));
   for (const path of TESTIMONIAL_PHOTO_PATHS.upload)
     app.route(path, routes.upload);
   for (const path of TESTIMONIAL_PHOTO_PATHS.serve)
@@ -50,7 +44,7 @@ const jpeg = async (width: number, height: number) =>
   );
 
 describe("testimonial photo paths", () => {
-  // TEST_SCENARIO: the release after this one switches every emitter and client to the paths named for the testimonials, and the old ones answer until the release after that. A path removed from this list is a bundle, a CLI or a replica that loses the photos.
+  // TEST_SCENARIO: every emitter and client asks for the paths named for the testimonials, and the old ones answer for one more release, for a bundle, a login page or a CLI from before the switch. A path removed from this list is a bundle, a CLI or a replica that loses the photos.
   it("answers on the new paths and, for one release, the old ones", () => {
     expect(TESTIMONIAL_PHOTO_PATHS).toEqual({
       upload: ["/api/login-testimonials/photos", "/api/avatars"],

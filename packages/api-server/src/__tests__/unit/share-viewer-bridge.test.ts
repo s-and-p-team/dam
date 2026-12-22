@@ -9,9 +9,14 @@
  * Agent's Artifact API server; a prompt starts or continues the viewer's own
  * Session on that Agent. Every call is in the security log under the viewer.
  */
+import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ARTIFACT_TITLE_MAX_LENGTH } from "api-server-api";
+import {
+  ARTIFACT_CONVERSATION_TYPE,
+  ARTIFACT_RESPONSE_TYPE,
+  ARTIFACT_TITLE_MAX_LENGTH,
+} from "api-server-api";
 
 import type { AcpClient, SendPromptOpts } from "../../core/acp-client.js";
 import { AcpSessionLoadError } from "../../core/acp-client.js";
@@ -25,8 +30,10 @@ import {
 import type { ArtifactRow } from "../../modules/artifact-library/infrastructure/artifact-library-repository.js";
 import { createViewerPromptDelivery } from "../../modules/artifact-library/infrastructure/viewer-prompt-delivery.js";
 import type { ArtifactPromptPair } from "../../modules/artifact-library/infrastructure/artifact-prompt-profile.js";
-import { createRelayTokenService } from "../../modules/artifact-library/services/relay-token-service.js";
-import { createRenderTokenService } from "../../modules/artifact-library/services/render-token-service.js";
+import {
+  createRelayTokenService,
+  createRenderTokenService,
+} from "../../modules/artifact-library/services/grant-token-service.js";
 import {
   createShareBridgeService,
   type ViewerPromptDelivery,
@@ -41,6 +48,7 @@ import {
 } from "../../modules/artifact-library/viewer/renderer.js";
 import { createShareViewerApp } from "../../modules/artifact-library/viewer/viewer-app.js";
 import { createMemoryTtlStore } from "../../core/ttl-store.js";
+import { pageDataStub } from "../helpers/page-data-stub.js";
 
 const securityLog = vi.hoisted(() => vi.fn());
 vi.mock("../../core/security-log.js", () => ({ securityLog }));
@@ -184,7 +192,10 @@ function world(overrides: Partial<World> = {}) {
     contentBaseUrl: "https://content.example.com",
     shareBaseUrl: SHARE,
     bridge,
+    pageData: pageDataStub(),
+    agentState: () => Promise.resolve("live" as const),
     agentFavicon: () => Promise.resolve(null),
+    sealed: () => Promise.resolve(false),
   });
   return { w, app };
 }
@@ -361,13 +372,18 @@ describe("a viewer's request on a shared interactive page", () => {
     expect(w.appRequests).toEqual([]);
   });
 
-  it("never relays for a public page", async () => {
+  /**
+   * TEST_SCENARIO: The owner made the page public and kept its viewer list.
+   * Someone on the list who signed in gets the live page, so their requests
+   * are relayed as on a restricted page; the public gets only the snapshot.
+   */
+  it("relays for a public page to a signed-in invited viewer", async () => {
     const { w, app } = world({
       artifact: artifactRow({ visibility: "public" }),
     });
     const res = await call(app, "/a/slug-a/request", getState);
-    expect(res.status).toBe(404);
-    expect(w.appRequests).toEqual([]);
+    expect(res.status).toBe(200);
+    expect(w.appRequests).toHaveLength(1);
   });
 
   it("answers invalid-request for a malformed request", async () => {
@@ -686,6 +702,7 @@ describe("the share page relay", () => {
       slug: "slug-a",
       version: 1,
       downloadName: "dashboard.html",
+      sealed: false,
       ...(relay
         ? {
             relay: {
@@ -707,6 +724,57 @@ describe("the share page relay", () => {
     expect(html).toContain("event.source !== page");
     expect(html).toContain('credentials: "same-origin"');
     expect(html).toContain('authorization: "Bearer relay-token-1234567890"');
+  });
+
+  /**
+   * TEST_SCENARIO: A page's chat is for its owner in the app only, so on a
+   * share link every conversation call is answered at once with share-link,
+   * under the call's id, and nothing is sent to the share host.
+   */
+  it("answers a conversation call at once with share-link", () => {
+    const relayScript = page(true)
+      .split("<script>")
+      .slice(1)
+      .map((part) => part.split("</script>")[0] ?? "")
+      .find((script) => script.includes("relay-status"));
+    const pagePost = vi.fn();
+    const pageWindow = { postMessage: pagePost };
+    const frame = { contentWindow: pageWindow };
+    const fetch = vi.fn();
+    let receive: (event: { source: unknown; data: unknown }) => void = () => {};
+    runInNewContext(relayScript ?? "", {
+      document: {
+        querySelector: () => frame,
+        getElementById: () => ({ hidden: true, textContent: "" }),
+      },
+      window: {
+        addEventListener: (_type: string, listener: typeof receive) => {
+          receive = listener;
+        },
+      },
+      fetch,
+      setTimeout,
+      clearTimeout,
+    });
+    receive({
+      source: pageWindow,
+      data: {
+        type: ARTIFACT_CONVERSATION_TYPE,
+        id: "c1",
+        op: "open",
+        conversation: "main",
+      },
+    });
+    expect(pagePost).toHaveBeenCalledExactlyOnceWith(
+      {
+        type: ARTIFACT_RESPONSE_TYPE,
+        id: "c1",
+        ok: false,
+        reason: "share-link",
+      },
+      "*",
+    );
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   /**

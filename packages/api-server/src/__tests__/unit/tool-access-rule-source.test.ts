@@ -54,6 +54,7 @@ const ACCESS: GrantToolAccess = {
 
 function gateOf(opa: RunningOpa, origins: readonly TestToolOrigin[]) {
   const grant: AnsweredGrant = {
+    channels: null,
     connection: CONNECTION,
     toolAccess: ACCESS,
     origins,

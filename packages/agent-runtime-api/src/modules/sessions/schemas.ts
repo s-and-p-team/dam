@@ -13,6 +13,7 @@ export const sessionTypeSchema = z.enum([
   "cli_run",
   "invocation",
   "artifact",
+  "page_conversation",
 ]);
 
 export const sessionPurposeSchema = z.enum(["cost-review"]);
@@ -31,6 +32,7 @@ export const sessionSchema = z.object({
   title: z.string().nullable(),
   customTitle: z.string().nullable().optional(),
   autoTitle: z.string().nullable().optional(),
+  promptTitle: z.string().nullable().optional(),
   scheduleId: z.string().nullable(),
   continuedScheduleIds: z.array(z.string().min(1)).optional(),
   initialization: z.boolean().optional(),
@@ -48,6 +50,10 @@ export const sessionSchema = z.object({
   follows: z.enum(["chat", "channel", "scheduled"]).nullable().optional(),
   repositories: z.array(sessionRepositorySchema).optional(),
   startedBy: senderSchema.optional(),
+  failed: z.boolean().optional(),
+  lastPrompts: z
+    .array(z.object({ sub: z.string().min(1), at: z.string() }))
+    .optional(),
 });
 
 export const SESSION_CATEGORIES = [
@@ -75,6 +81,8 @@ export const SESSION_LIST_STATUSES = ["running", "unread"] as const;
 
 export const SESSION_LIST_MAX_LIMIT = 200;
 
+export const SESSION_TITLE_MAX_LENGTH = 200;
+
 export const sessionListCursorSchema = z.object({
   activityAt: z.string(),
   sessionId: z.string().min(1),
@@ -87,12 +95,11 @@ export const sessionListInputSchema = z
     status: z.enum(SESSION_LIST_STATUSES).optional(),
     sessionId: z.string().min(1).optional(),
     scheduleId: z.string().min(1).optional(),
+    title: z.string().trim().min(1).max(SESSION_TITLE_MAX_LENGTH).optional(),
     after: sessionListCursorSchema.optional(),
     limit: z.number().int().min(1).max(SESSION_LIST_MAX_LIMIT).optional(),
   })
   .optional();
-
-export const SESSION_TITLE_MAX_LENGTH = 200;
 
 export const sessionTitleSchema = z
   .string()
@@ -108,10 +115,6 @@ export const setSessionTitleInputSchema = z.union([
   z.object({ ref: z.string().min(1), title: sessionTitleSchema.nullable() }),
 ]);
 
-export const sessionSettingsInputSchema = z.object({
-  ref: z.string().min(1),
-});
-
 export const sessionByRefInputSchema = z.object({ ref: z.string().min(1) });
 
 const SESSION_HISTORY_TAIL_MAX = 10_000;
@@ -124,21 +127,6 @@ export const sessionHistoryInputSchema = z.object({
 export const sessionHistorySchema = z.object({
   frames: z.array(z.string()),
   truncated: z.boolean(),
-});
-
-export const delegationIdSchema = z.string().regex(/^agent-[a-z0-9]+$/);
-
-export const delegationFramesInputSchema = z.object({
-  invocationId: delegationIdSchema,
-});
-
-export const storeDelegationFramesInputSchema = z.object({
-  invocationId: delegationIdSchema,
-  frames: z.array(z.string()),
-});
-
-export const delegationFramesSchema = z.object({
-  frames: z.array(z.string()),
 });
 
 export const sessionNoticeSchema = z.object({

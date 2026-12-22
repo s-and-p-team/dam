@@ -1,5 +1,5 @@
 import { securityLog } from "../../../core/security-log.js";
-import { decodedUtf8 } from "../domain/check-body.js";
+import { readGatewayBody, type GatewayBody } from "../domain/check-body.js";
 import {
   readMcpRequestBody,
   type JsonRpcId,
@@ -7,6 +7,7 @@ import {
 import {
   batchedToolCalls,
   bodyNotCheckedRefusal,
+  channelLimitRefusal,
   dataRefusedToolCall,
   dataUncheckedToolCalls,
   methodRefusal,
@@ -18,7 +19,6 @@ import {
   type ToolAccessRefusal,
 } from "../domain/tool-access-refusal.js";
 import type { AgentIdentityResolver } from "./ext-authz-gate.js";
-import type { ModelCallBody } from "./web-search-gate.js";
 
 export interface ToolAccessConnection {
   readonly connectionId: string;
@@ -26,10 +26,14 @@ export interface ToolAccessConnection {
   readonly templateId: string;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: what limits the tool calls of one request. The fields name the Connection a refusal names when it is about no single tool. `subject` answers one of the Connections whose grants decide the request's tool calls, by id, or null when that Connection is not one of them. `operationsOfCall` reads the operations of one call from its arguments as those Connections read them, each with its Template's own operations over the shipped ones.
+// UNIT_BOUNDARY_DESCRIPTION: what limits the tool calls of one request. The fields name the Connection a refusal names when it is about no single tool. `channelLimited` says a channel limit limits the request, which also refuses its resources and prompts requests. `subject` answers one of the Connections whose grants decide the request's tool calls, by id, or null when that Connection is not one of them. `operationsOfCall` reads the operations of one call from its arguments as those Connections read them, each with its Template's own operations over the shipped ones. `channelLimitOf` answers the channel-limited grant that refuses one call under its limit, or null when none does. `writeAsks` says a call of the tool asks on a Restricted Agent even where its rule allows it, since it is not a read tool of every grant that decides it. `addressed` is the Connection the request addressed, when the Agent holds it: an allowed or asked call is attributed to it, since the gateway adds its credential.
 export interface ToolAccessRules extends ToolAccessConnection {
+  readonly channelLimited: boolean;
+  readonly addressed: ToolAccessConnection | null;
   subject(connectionId: string): ToolAccessConnection | null;
   operationsOfCall(tool: string, args: unknown): readonly string[];
+  channelLimitOf(tool: string, args: unknown): ToolAccessConnection | null;
+  writeAsks(tool: string): boolean;
 }
 
 /* UNIT_BOUNDARY_DESCRIPTION: one person an Agent acts for, as the policy reads them: their Keycloak username and the realm roles of their sign-in. */
@@ -38,9 +42,10 @@ export interface ToolAccessPerson {
   readonly roles: readonly string[];
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the question the tool-access policy answers for one tool call: the Agent, the Connection the gateway says the request names or null, the host the limit was found on, the tool, the operations the call does as the Connections that decide it read them from its arguments (`ToolAccessRules.operationsOfCall`; none for a tool that does one thing), and the people the Agent acts for, or null when nobody is behind the call (a scheduled run, a channel turn without a signed-in Sender). */
+/* UNIT_BOUNDARY_DESCRIPTION: the question the tool-access policy answers for one tool call: the Agent, whether it is Restricted (whose gateway reads the MCP servers without a Secret too), the Connection the gateway says the request names or null, the host the limit was found on, the tool, the operations the call does as the Connections that decide it read them from its arguments (`ToolAccessRules.operationsOfCall`; none for a tool that does one thing), and the people the Agent acts for, or null when nobody is behind the call (a scheduled run, a channel turn without a signed-in Sender). */
 export interface ToolAccessQuery {
   readonly agent: string;
+  readonly restricted?: boolean;
   readonly connection: string | null;
   readonly host: string;
   readonly tool: string;
@@ -131,8 +136,9 @@ export interface ToolAccessConnections {
   forAgent(agentId: string): Promise<ToolAccessLimits>;
 }
 
-// UNIT_BOUNDARY_DESCRIPTION: the Agent's grants as one read saw them. `limiting` answers what limits the tool calls of a request to a host, where `connectionId` is the Connection the gateway says the request names, or null; null as the answer means nothing limits the request. `held` answers a Connection whose grant has a rule other than allow, on any host, or null when the Agent holds none. `granted` answers whether the Agent holds a grant of one Connection, by id.
+// UNIT_BOUNDARY_DESCRIPTION: the Agent's grants as one read saw them. `limiting` answers what limits the tool calls of a request to a host, where `connectionId` is the Connection the gateway says the request names, or null; null as the answer means nothing limits the request. `held` answers a Connection whose grant has a rule other than allow, on any host, or null when the Agent holds none. `granted` answers whether the Agent holds a grant of one Connection, by id. `restricted` says the Agent is Restricted.
 export interface ToolAccessLimits {
+  readonly restricted?: boolean;
   limiting(request: {
     host: string;
     connectionId: string | null;
@@ -157,7 +163,7 @@ export interface ToolAccessGateInput {
   method: string;
   path: string;
   connectionId: string | null;
-  body: ModelCallBody | undefined;
+  body: GatewayBody | undefined;
   /* UNIT_BOUNDARY_DESCRIPTION: the Session token the request carried in the header every Connection's MCP entry of the runtime writes, or null when it carried none. The gateway removes the header before the request goes upstream. */
   sessionToken?: string | null;
 }
@@ -174,19 +180,24 @@ export interface HeldToolCall {
 }
 
 export type ToolAccessGateOutcome =
-  | { readonly kind: "pass" }
+  | { readonly kind: "pass"; readonly connectionIds: readonly string[] }
   | { readonly kind: "refuse"; readonly response: ToolAccessRefusal }
   | { readonly kind: "hold"; readonly toolCall: HeldToolCall };
 
 export interface ToolAccessGate {
   check(input: ToolAccessGateInput): Promise<ToolAccessGateOutcome>;
-  /* UNIT_BOUNDARY_DESCRIPTION: whether the Connection a request names is still one the Agent holds a grant of, read again after an approval released the request it was filed for. */
-  stillHeld(
-    input: Pick<ToolAccessGateInput, "agentId" | "identity" | "connectionId">,
-  ): Promise<boolean>;
+  /**
+   * UNIT_BOUNDARY_DESCRIPTION: whether a request an approval released may still go: every Connection it names is still one the Agent holds a grant of, and, when the caller passes the request's own input, the whole check still passes. A channel limit, a tool rule, a company rule or a data rule that changed while the call waited is then refused, and the refusal of that check is the one the caller reads. A check that now holds the request passes only when the caller says the request's tool call was approved, since no second approval may be filed for a released request.
+   */
+  stillHeld(input: {
+    agentId: string;
+    connectionIds: readonly string[];
+    input?: ToolAccessGateInput;
+    toolCallApproved?: boolean;
+  }): Promise<boolean>;
 }
 
-const PASS: ToolAccessGateOutcome = { kind: "pass" };
+const PASS: ToolAccessGateOutcome = { kind: "pass", connectionIds: [] };
 
 const RULE_OF_VERDICT = {
   allow: "allow",
@@ -250,8 +261,17 @@ const BODILESS_METHODS: ReadonlySet<string> = new Set([
 const NO_CHAIN_METHODS: ReadonlySet<string> = new Set(["CONNECT", "*"]);
 
 const MAX_LOGGED_NAME = 100;
+const MAX_LOGGED_TOOLS = 5;
 
-// UNIT_BOUNDARY_DESCRIPTION: the tool access step of the ext_authz gate, which holds an Agent to the tool access of its grant of an MCP Connection. The tool-access policy in the OPA sidecar decides each tool: allow passes, ask holds the call as a tool-call approval, and deny refuses it at once as a blocked tool. An Ask once rule with a remembered answer follows it: a remembered deny is refused with a text that says the call was denied before, by whom and when, and a call held for an Ask once rule names the rules its answer is remembered for. For an Agent with Sentry on, every call the policy allowed or asks about is then put to Sentry's data check, before any approval is asked for, so an approval never releases data the check refuses: a call that carries data a rule of the company security policy refuses is refused with the policy's sentence, and a call the check gives no verdict for is refused with a retry. A tool the policy cannot decide (the sidecar unreachable, an answer that is not a decision, a decision from data older than the last change, or one that names no Connection the database shows limiting the request) refuses the whole body with a retry, so the step fails closed. The database still says which grants limit a request; the policy says what each tool call gets. For a request that a grant limits, it reads the whole body the gateway sent. A body with a `tools/call` of a blocked tool is refused, also in a batch. A body of one `tools/call` of a tool that asks is answered with a hold, which the gate files as a tool-call approval; a batch that holds such a call is refused, since one approval answers one call. A call that names no tool is refused, since its rule cannot be told. A body whose tool calls are all allowed passes, also in a batch. A refusal is an error the agent can read, and it answers every request of a batch, since no part of a refused body is sent. The limit is looked up for the TLS server name as well as for the Host header, so a forged Host does not skip it. A request that the gateway's address step names a Connection for, one this Agent holds no grant of, is refused rather than sent: the gateway may still carry that Connection's credential until it reloads, and spending it is what no grant rules. The grant is the Agent's own, which is the one its gateway mounts the credential from. A gateway that has not yet restarted onto the body check sends no server name, so the Host header alone could hide the Connection's MCP host: while the Agent holds a limiting grant, a TLS request that can carry a body and comes without a server name is refused with the restart's retry. A POST with no body in the check is refused too, even when its headers declare none, because an HTTP/2 request can carry a body without a length header; so is a body read in part or one that is not strict JSON, since a call could hide in it. Every other request passes on to the gate's other checks.
+// UNIT_BOUNDARY_DESCRIPTION: the JSON-RPC methods a channel-limited grant sends, besides notifications. Every other method is refused under the limit, because its answer is not a read of one of the picked channels.
+const CHANNEL_LIMIT_METHODS: ReadonlySet<string> = new Set([
+  "initialize",
+  "ping",
+  "tools/list",
+  "tools/call",
+]);
+
+// UNIT_BOUNDARY_DESCRIPTION: the tool access step of the ext_authz gate, which holds an Agent to the tool access of its grant of an MCP Connection. The tool-access policy in the OPA sidecar decides each tool: allow passes, ask holds the call as a tool-call approval, and deny refuses it at once as a blocked tool. On a Restricted Agent a call of a tool that is not a read tool asks even where the policy allows it, so no write goes without its owner's approval. A grant its owner limited to some Slack channels limits more, before the policy is asked: only a tool call whose channel argument is one of those channel ids is put to the policy, every other tool call is refused under the channel limit, and so is any JSON-RPC method other than `initialize`, `ping`, `tools/list`, `tools/call` and a notification, while a client's own answer to the server passes. An Ask once rule with a remembered answer follows it: a remembered deny is refused with a text that says the call was denied before, by whom and when, and a call held for an Ask once rule names the rules its answer is remembered for. For an Agent with Sentry on, every call the policy allowed or asks about is then put to Sentry's data check, before any approval is asked for, so an approval never releases data the check refuses: a call that carries data a rule of the company security policy refuses is refused with the policy's sentence, and a call the check gives no verdict for is refused with a retry. A tool the policy cannot decide (the sidecar unreachable, an answer that is not a decision, a decision from data older than the last change, or one that names no Connection the database shows limiting the request) refuses the whole body with a retry, so the step fails closed. The database still says which grants limit a request; the policy says what each tool call gets. For a request that a grant limits, it reads the whole body the gateway sent. A body with a `tools/call` of a blocked tool is refused, also in a batch. A body of one `tools/call` of a tool that asks is answered with a hold, which the gate files as a tool-call approval; a batch that holds such a call is refused, since one approval answers one call. A call that names no tool is refused, since its rule cannot be told. A body whose tool calls are all allowed passes, also in a batch, and names the Connections whose grants gave those rules, so the gate checks them again before it releases the request. A refusal is an error the agent can read, and it answers every request of a batch, since no part of a refused body is sent. The limit is looked up for the TLS server name as well as for the Host header, so a forged Host does not skip it. A request that the gateway's address step names a Connection for, one this Agent holds no grant of, is refused rather than sent: the gateway may still carry that Connection's credential until it reloads, and spending it is what no grant rules. The grant is the Agent's own, which is the one its gateway mounts the credential from. A gateway that has not yet restarted onto the body check sends no server name, so the Host header alone could hide the Connection's MCP host: while the Agent holds a limiting grant, a TLS request that can carry a body and comes without a server name is refused with the restart's retry. A POST with no body in the check is refused too, even when its headers declare none, because an HTTP/2 request can carry a body without a length header; so is a body read in part or one that is not strict JSON, since a call could hide in it. Every other request passes on to the gate's other checks.
 export function createToolAccessGate(deps: {
   connections: ToolAccessConnections;
   decisions: ToolAccessDecisions;
@@ -334,6 +354,9 @@ export function createToolAccessGate(deps: {
     return null;
   }
 
+  /* UNIT_BOUNDARY_DESCRIPTION: the calls of one request the data check already allowed, by the request's own input. A request is checked again whole before it is released (`stillHeld`), and the data a call carries cannot change between the two checks, so an allow is not asked for twice; a deny or no verdict is never kept, and every other answer is asked again. */
+  const dataAllowed = new WeakMap<ToolAccessGateInput, Set<string>>();
+
   async function dataVerdictsOf(
     input: ToolAccessGateInput,
     calls: readonly {
@@ -371,24 +394,36 @@ export function createToolAccessGate(deps: {
     }
     if (!agent) return { kind: "unchecked" };
     const named = agent;
+    const allowed = dataAllowed.get(input) ?? new Set<string>();
+    dataAllowed.set(input, allowed);
     const verdicts = await Promise.all(
       calls.map(async (call) => {
+        const key = JSON.stringify([
+          named.name,
+          call.connection.connectionId,
+          call.name,
+          call.operations,
+          call.arguments,
+          people,
+          host,
+        ]);
+        if (allowed.has(key))
+          return { call, verdict: { kind: "allow" as const } };
         try {
-          return {
-            call,
-            verdict: await check.check({
-              agent: { id: input.agentId, name: named.name },
-              connection: {
-                id: call.connection.connectionId,
-                name: call.connection.connectionName,
-              },
-              host,
-              tool: call.name,
-              operations: call.operations,
-              people,
-              arguments: call.arguments,
-            }),
-          };
+          const verdict = await check.check({
+            agent: { id: input.agentId, name: named.name },
+            connection: {
+              id: call.connection.connectionId,
+              name: call.connection.connectionName,
+            },
+            host,
+            tool: call.name,
+            operations: call.operations,
+            people,
+            arguments: call.arguments,
+          });
+          if (verdict.kind === "allow") allowed.add(key);
+          return { call, verdict };
         } catch (error) {
           return {
             call,
@@ -403,265 +438,340 @@ export function createToolAccessGate(deps: {
     return { kind: "checked", verdicts };
   }
 
-  return {
-    async stillHeld(input) {
-      return (await limitsOf(input)) !== null;
-    },
-    async check(input) {
-      const limits = await limitsOf(input);
-      if (!limits)
-        return refuse(
-          input,
-          { connectionId: input.connectionId! },
-          "tool-access-connection-unheld",
-          unheldConnectionRefusal({ host: input.host }),
-        );
-      const found = limitOf(input, limits);
-      if (!found) return gatewayNotRestarted(input, limits);
-      const { limit } = found;
-      const shown = { ...limit, host: found.host };
-
-      if (BODILESS_METHODS.has(input.method)) return PASS;
-      if (input.method !== "POST")
-        return refuse(
-          input,
-          limit,
-          "tool-access-method",
-          methodRefusal(shown, input.method),
-        );
-
-      const body = input.body;
-      if (!body || !body.sent) {
-        return body && !body.declared
-          ? refuse(
-              input,
-              limit,
-              "tool-access-body-missing",
-              unreadableRequestRefusal(shown),
-            )
-          : refuse(
-              input,
-              limit,
-              "tool-access-body-not-sent",
-              bodyNotCheckedRefusal(shown),
-            );
-      }
-      const text = body.partial ? null : decodedUtf8(body.bytes);
-      const request =
-        text === null
-          ? { kind: "unreadable" as const }
-          : readMcpRequestBody(text);
-      if (request.kind === "unreadable")
-        return refuse(
-          input,
-          limit,
-          "tool-access-body-unreadable",
-          unreadableRequestRefusal(shown),
-        );
-
-      const calls = request.messages.flatMap((message) =>
-        message.toolCall ? [{ ...message.toolCall, id: message.id }] : [],
+  async function check(
+    input: ToolAccessGateInput,
+  ): Promise<ToolAccessGateOutcome> {
+    const limits = await limitsOf(input);
+    if (!limits)
+      return refuse(
+        input,
+        { connectionId: input.connectionId! },
+        "tool-access-connection-unheld",
+        unheldConnectionRefusal({ host: input.host }),
       );
-      if (calls.length === 0) return PASS;
-      const ids = request.messages.flatMap((message) =>
-        message.request && message.id !== undefined ? [message.id] : [],
-      );
-      const logged = {
-        tools: calls.map(
-          (call) => call.name?.slice(0, MAX_LOGGED_NAME) ?? null,
-        ),
-      };
+    const found = limitOf(input, limits);
+    if (!found) return gatewayNotRestarted(input, limits);
+    const { limit } = found;
+    const shown = { ...limit, host: found.host };
 
-      const named = calls.flatMap((call) => {
-        if (call.name === null) return [];
-        const operations = limit.operationsOfCall(call.name, call.arguments);
-        return [
-          {
-            ...call,
-            name: call.name,
-            operations,
-            asked: JSON.stringify([call.name, operations]),
-          },
-        ];
-      });
-      const questions = new Map(
-        named.map((call) => [
-          call.asked,
-          { tool: call.name, operations: call.operations },
-        ]),
+    if (BODILESS_METHODS.has(input.method)) return PASS;
+    if (input.method !== "POST")
+      return refuse(
+        input,
+        limit,
+        "tool-access-method",
+        methodRefusal(shown, input.method),
       );
-      const actingFor = (
-        await deps.people.of(input.agentId, input.sessionToken ?? null)
-      ).map(({ username, roles }) => ({ username, roles }));
-      const people = actingFor.length === 0 ? null : actingFor;
-      const decided = new Map(
-        await Promise.all(
-          [...questions].map(
-            async ([asked, { tool, operations }]) =>
-              [
-                asked,
-                ruleOfDecision(
-                  limit,
-                  await deps.decisions.decide({
-                    agent: input.agentId,
-                    connection: input.connectionId,
-                    host: found.host,
-                    tool,
-                    operations,
-                    people,
-                  }),
-                ),
-              ] as const,
-          ),
-        ),
-      );
-      const ruled = named.map((call) => ({
-        ...call,
-        ...decided.get(call.asked)!,
-      }));
 
-      const [undecided] = ruled.filter((call) => call.rule === "undecided");
-      if (undecided)
+    const body = readGatewayBody(input.body);
+    if (body.kind === "absent" || body.kind === "unsent") {
+      return body.kind === "unsent" && !body.declared
+        ? refuse(
+            input,
+            limit,
+            "tool-access-body-missing",
+            unreadableRequestRefusal(shown),
+          )
+        : refuse(
+            input,
+            limit,
+            "tool-access-body-not-sent",
+            bodyNotCheckedRefusal(shown),
+          );
+    }
+    const request =
+      body.kind === "unreadable" ? body : readMcpRequestBody(body.text);
+    if (request.kind === "unreadable")
+      return refuse(
+        input,
+        limit,
+        "tool-access-body-unreadable",
+        unreadableRequestRefusal(shown),
+      );
+
+    const calls = request.messages.flatMap((message) =>
+      message.toolCall ? [{ ...message.toolCall, id: message.id }] : [],
+    );
+    const ids = request.messages.flatMap((message) =>
+      message.request && message.id !== undefined ? [message.id] : [],
+    );
+    const logged = {
+      tools: calls.map((call) => call.name?.slice(0, MAX_LOGGED_NAME) ?? null),
+    };
+
+    if (limit.channelLimited) {
+      const refusedMethods = request.messages.flatMap((message) =>
+        message.method !== undefined &&
+        !CHANNEL_LIMIT_METHODS.has(message.method) &&
+        !message.method.startsWith("notifications/")
+          ? [message.method]
+          : [],
+      );
+      if (refusedMethods.length > 0)
         return refuse(
           input,
           limit,
-          "tool-access-undecided",
-          undecidedToolCalls(shown, {
+          "tool-access-channel-limit",
+          channelLimitRefusal(shown, {
+            refused: refusedMethods,
             ids,
             batch: request.batch,
-            call: { tool: undecided.name, operations: undecided.operations },
           }),
-          { ...logged, why: undecided.reason },
+          { basis: "channel-limit", methods: refusedMethods },
         );
+    }
 
-      const blocked = ruled.filter((call) => call.rule === "block");
-      const [firstBlocked] = blocked;
-      if (firstBlocked) {
-        const tools = blocked.map((call) => call.name);
-        const refused = blocked.map((call) => ({
-          tool: call.name,
-          ...(call.operation !== undefined
-            ? { operation: call.operation }
-            : {}),
-        }));
+    if (calls.length === 0) return PASS;
+
+    const limited = calls.flatMap((call) => {
+      if (call.name === null) return [];
+      const connection = limit.channelLimitOf(call.name, call.arguments);
+      return connection ? [{ name: call.name, connection }] : [];
+    });
+    const [firstLimited] = limited;
+    if (firstLimited) {
+      const refused = limited.map((call) => call.name);
+      return refuse(
+        input,
+        firstLimited.connection,
+        "tool-access-channel-limit",
+        channelLimitRefusal(
+          { ...firstLimited.connection, host: found.host },
+          { refused, ids, batch: request.batch },
+        ),
+        {
+          basis: "channel-limit",
+          tools: refused
+            .slice(0, MAX_LOGGED_TOOLS)
+            .map((name) => name.slice(0, MAX_LOGGED_NAME)),
+        },
+      );
+    }
+
+    const named = calls.flatMap((call) => {
+      if (call.name === null) return [];
+      const operations = limit.operationsOfCall(call.name, call.arguments);
+      return [
+        {
+          ...call,
+          name: call.name,
+          operations,
+          asked: JSON.stringify([call.name, operations]),
+        },
+      ];
+    });
+    const questions = new Map(
+      named.map((call) => [
+        call.asked,
+        { tool: call.name, operations: call.operations },
+      ]),
+    );
+    const actingFor = (
+      await deps.people.of(input.agentId, input.sessionToken ?? null)
+    ).map(({ username, roles }) => ({ username, roles }));
+    const people = actingFor.length === 0 ? null : actingFor;
+    const decided = new Map(
+      await Promise.all(
+        [...questions].map(
+          async ([asked, { tool, operations }]) =>
+            [
+              asked,
+              ruleOfDecision(
+                limit,
+                await deps.decisions.decide({
+                  agent: input.agentId,
+                  restricted: limits.restricted === true,
+                  connection: input.connectionId,
+                  host: found.host,
+                  tool,
+                  operations,
+                  people,
+                }),
+              ),
+            ] as const,
+        ),
+      ),
+    );
+    const ruled = named.map((call) => {
+      const decision = decided.get(call.asked)!;
+      const writeAsks = decision.rule === "allow" && limit.writeAsks(call.name);
+      const passes = decision.rule === "allow" || decision.rule === "ask";
+      return {
+        ...call,
+        ...decision,
+        ...(writeAsks ? { rule: "ask" as const, remember: [] } : {}),
+        connection: passes
+          ? (limit.addressed ?? decision.connection)
+          : decision.connection,
+      };
+    });
+
+    const [undecided] = ruled.filter((call) => call.rule === "undecided");
+    if (undecided)
+      return refuse(
+        input,
+        limit,
+        "tool-access-undecided",
+        undecidedToolCalls(shown, {
+          ids,
+          batch: request.batch,
+          call: { tool: undecided.name, operations: undecided.operations },
+        }),
+        { ...logged, why: undecided.reason },
+      );
+
+    const blocked = ruled.filter((call) => call.rule === "block");
+    const [firstBlocked] = blocked;
+    if (firstBlocked) {
+      const tools = blocked.map((call) => call.name);
+      const refused = blocked.map((call) => ({
+        tool: call.name,
+        ...(call.operation !== undefined ? { operation: call.operation } : {}),
+      }));
+      return refuse(
+        input,
+        firstBlocked.connection,
+        "tool-access-blocked",
+        refusedToolCalls(
+          { ...firstBlocked.connection, host: found.host },
+          {
+            refused,
+            ids,
+            batch: request.batch,
+            ...(tools.length === 1 && firstBlocked.answer
+              ? { deniedBefore: firstBlocked.answer }
+              : {}),
+            ...(firstBlocked.setFrom ? { setFrom: firstBlocked.setFrom } : {}),
+            ...(firstBlocked.company ? { company: firstBlocked.company } : {}),
+            ...(firstBlocked.agentPolicy
+              ? { agentPolicy: firstBlocked.agentPolicy }
+              : {}),
+          },
+        ),
+        {
+          tools: tools.map((name) => name.slice(0, MAX_LOGGED_NAME)),
+          why: firstBlocked.reason,
+          ...(firstBlocked.answer ? { remembered: true } : {}),
+          ...(firstBlocked.company ? { source: "company" } : {}),
+          ...(firstBlocked.agentPolicy ? { source: "agent-policy" } : {}),
+        },
+      );
+    }
+
+    if (ruled.length < calls.length)
+      return refuse(
+        input,
+        limit,
+        "tool-access-unnamed",
+        unnamedToolCall(shown, { ids, batch: request.batch }),
+        logged,
+      );
+
+    const data = await dataVerdictsOf(input, ruled, found.host, people);
+    if (data.kind === "checked") {
+      const denied = data.verdicts.find(
+        ({ verdict }) => verdict.kind === "deny",
+      );
+      if (denied && denied.verdict.kind === "deny")
         return refuse(
           input,
-          firstBlocked.connection,
-          "tool-access-blocked",
-          refusedToolCalls(
-            { ...firstBlocked.connection, host: found.host },
+          denied.call.connection,
+          "tool-access-data-denied",
+          dataRefusedToolCall(
+            { ...denied.call.connection, host: found.host },
             {
-              refused,
+              refused: {
+                tool: denied.call.name,
+                ...(denied.call.operations.length === 1
+                  ? { operation: denied.call.operations[0]! }
+                  : {}),
+              },
+              policy: denied.verdict.policy,
+              carries: denied.verdict.carries,
               ids,
               batch: request.batch,
-              ...(tools.length === 1 && firstBlocked.answer
-                ? { deniedBefore: firstBlocked.answer }
-                : {}),
-              ...(firstBlocked.setFrom
-                ? { setFrom: firstBlocked.setFrom }
-                : {}),
-              ...(firstBlocked.company
-                ? { company: firstBlocked.company }
-                : {}),
-              ...(firstBlocked.agentPolicy
-                ? { agentPolicy: firstBlocked.agentPolicy }
-                : {}),
             },
           ),
           {
-            tools: tools.map((name) => name.slice(0, MAX_LOGGED_NAME)),
-            why: firstBlocked.reason,
-            ...(firstBlocked.answer ? { remembered: true } : {}),
-            ...(firstBlocked.company ? { source: "company" } : {}),
-            ...(firstBlocked.agentPolicy ? { source: "agent-policy" } : {}),
+            ...logged,
+            source: "company-data",
+            why: denied.verdict.policy.join(" "),
           },
         );
-      }
-
-      if (ruled.length < calls.length)
+      const unchecked = data.verdicts.find(
+        ({ verdict }) => verdict.kind === "undecided",
+      );
+      if (unchecked && unchecked.verdict.kind === "undecided")
         return refuse(
           input,
-          limit,
-          "tool-access-unnamed",
-          unnamedToolCall(shown, { ids, batch: request.batch }),
-          logged,
+          unchecked.call.connection,
+          "tool-access-data-undecided",
+          dataUncheckedToolCalls(
+            { ...unchecked.call.connection, host: found.host },
+            { ids, batch: request.batch },
+          ),
+          {
+            ...logged,
+            source: "company-data",
+            why: unchecked.verdict.reason,
+          },
         );
+    }
 
-      const data = await dataVerdictsOf(input, ruled, found.host, people);
-      if (data.kind === "checked") {
-        const denied = data.verdicts.find(
-          ({ verdict }) => verdict.kind === "deny",
-        );
-        if (denied && denied.verdict.kind === "deny")
-          return refuse(
-            input,
-            denied.call.connection,
-            "tool-access-data-denied",
-            dataRefusedToolCall(
-              { ...denied.call.connection, host: found.host },
-              {
-                refused: {
-                  tool: denied.call.name,
-                  ...(denied.call.operations.length === 1
-                    ? { operation: denied.call.operations[0]! }
-                    : {}),
-                },
-                policy: denied.verdict.policy,
-                carries: denied.verdict.carries,
-                ids,
-                batch: request.batch,
-              },
-            ),
-            {
-              ...logged,
-              source: "company-data",
-              why: denied.verdict.policy.join(" "),
-            },
-          );
-        const unchecked = data.verdicts.find(
-          ({ verdict }) => verdict.kind === "undecided",
-        );
-        if (unchecked && unchecked.verdict.kind === "undecided")
-          return refuse(
-            input,
-            unchecked.call.connection,
-            "tool-access-data-undecided",
-            dataUncheckedToolCalls(
-              { ...unchecked.call.connection, host: found.host },
-              { ids, batch: request.batch },
-            ),
-            {
-              ...logged,
-              source: "company-data",
-              why: unchecked.verdict.reason,
-            },
-          );
-      }
-
-      const asked = ruled.find((call) => call.rule === "ask");
-      if (!asked) return PASS;
-      if (request.batch)
-        return refuse(
-          input,
-          asked.connection,
-          "tool-access-ask-batch",
-          batchedToolCalls({ ...asked.connection, host: found.host }, { ids }),
-          logged,
-        );
+    const asked = ruled.find((call) => call.rule === "ask");
+    if (!asked)
       return {
-        kind: "hold",
-        toolCall: {
-          connection: asked.connection,
-          host: found.host,
-          tool: asked.name,
-          arguments: asked.arguments,
-          id: asked.id,
-          askOnceRules: asked.remember,
-          ...(asked.operation !== undefined
-            ? { operation: asked.operation }
-            : {}),
-        },
+        kind: "pass",
+        connectionIds: [
+          ...new Set(
+            ruled
+              .map((call) => call.connection.connectionId)
+              .filter((id) => limits.granted(id)),
+          ),
+        ],
       };
+    if (request.batch)
+      return refuse(
+        input,
+        asked.connection,
+        "tool-access-ask-batch",
+        batchedToolCalls({ ...asked.connection, host: found.host }, { ids }),
+        logged,
+      );
+    return {
+      kind: "hold",
+      toolCall: {
+        connection: asked.connection,
+        host: found.host,
+        tool: asked.name,
+        arguments: asked.arguments,
+        id: asked.id,
+        askOnceRules: asked.remember,
+        ...(asked.operation !== undefined
+          ? { operation: asked.operation }
+          : {}),
+      },
+    };
+  }
+
+  return {
+    async stillHeld({
+      agentId,
+      connectionIds,
+      input,
+      toolCallApproved = false,
+    }) {
+      if (connectionIds.length > 0) {
+        const limits = await deps.connections.forAgent(agentId);
+        if (!connectionIds.every((id) => limits.granted(id))) return false;
+      }
+      if (input) {
+        const outcome = await check(input);
+        if (outcome.kind === "refuse") return false;
+        if (outcome.kind === "hold" && !toolCallApproved) return false;
+      }
+      return true;
     },
+    check,
   };
 }

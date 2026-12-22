@@ -1,3 +1,4 @@
+import { platformOwnScope } from "api-server-api";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   GrantScope,
@@ -25,14 +26,18 @@ import { refreshOAuthAccessToken } from "../../modules/connections/services/oaut
 import {
   createOAuthFlowService,
   type OAuthFlowPendingCtx,
-  type OAuthFlowService,
 } from "../../modules/connections/services/oauth-flow.js";
+import type { XactLock } from "../../core/xact-lock.js";
 import type { ConnectionsRepository } from "../../modules/connections/infrastructure/connections-repository.js";
 import type { SecretStore } from "../../modules/secret-store/index.js";
 import type { RuntimeMutator } from "../../modules/runtime-delivery/index.js";
 import {
   fakeMcpToolLister,
+  memorySecretStore,
   noConnectionsParent,
+  type StoredSecret,
+  unused,
+  ownerGrantCheck,
 } from "../helpers/connections-service.js";
 
 /**
@@ -164,33 +169,49 @@ function makeGitHub() {
 }
 
 function makeSecretStore() {
-  const stored = new Map<string, Record<string, string>>([
-    [PARENT_SECRET, { access_token: "ghu_user", refresh_token: "ghr_1" }],
+  const secrets = new Map<string, StoredSecret>([
+    [
+      PARENT_SECRET,
+      {
+        fields: { access_token: "ghu_user", refresh_token: "ghr_1" },
+        annotations: {},
+        purpose: "connection",
+      },
+    ],
   ]);
-  const annotations = new Map<string, Record<string, string>>();
   const deleted: string[] = [];
-  let minted = 0;
-  const store: SecretStore = {
-    storeId: "test",
-    mintRef: () => ({ storeId: "test", path: `secret-${++minted}`, field: "" }),
-    put: async (r, fields, meta) => {
-      stored.set(r.path, { ...fields });
-      annotations.set(r.path, meta.extraAnnotations ?? {});
-    },
-    putFields: async (r, fields) => {
-      stored.set(r.path, { ...(stored.get(r.path) ?? {}), ...fields });
-    },
-    get: async (r) => stored.get(r.path) ?? null,
-    getField: async (r) => stored.get(r.path)?.[r.field] ?? null,
+  const base = memorySecretStore(secrets);
+  const store = unused<SecretStore>({
+    ...base,
+    put: async (r, fields, meta) => base.put(r, { ...fields }, meta),
     delete: async (r) => {
       deleted.push(r.path);
-      stored.delete(r.path);
+      await base.delete(r);
     },
+  });
+  const stored = {
+    get: (path: string) => secrets.get(path)?.fields,
+    has: (path: string) => secrets.has(path),
+    set: (path: string, fields: Record<string, string>) =>
+      void secrets.set(path, {
+        fields: { ...fields },
+        annotations: secrets.get(path)?.annotations ?? {},
+        purpose: secrets.get(path)?.purpose ?? "connection",
+      }),
+    get size() {
+      return secrets.size;
+    },
+  };
+  const annotations = {
+    get: (path: string) => secrets.get(path)?.annotations,
   };
   return { store, stored, annotations, deleted };
 }
 
-function makeRepo(initial: Connection[]) {
+function makeRepo(
+  initial: Connection[],
+  opts: { grantSetFails?: (connectionIds: readonly string[]) => boolean } = {},
+) {
   const rows = new Map(initial.map((c) => [c.id, c]));
   const grants = new Set<string>();
   const own = new Map<
@@ -202,7 +223,7 @@ function makeRepo(initial: Connection[]) {
       const [c, a] = g.split("|");
       return c === id ? [a!] : [];
     });
-  const repo: ConnectionsRepository = {
+  const repo = unused<ConnectionsRepository>({
     insert: async (input) => {
       if (
         [...rows.values()].some(
@@ -224,18 +245,14 @@ function makeRepo(initial: Connection[]) {
       return c && c.ownerId === ownerId ? c : null;
     },
     getById: async (id) => rows.get(id) ?? null,
-    listDue: async () => [],
     updateAuth: async (id, auth) => {
       const c = rows.get(id);
       if (c) rows.set(id, { ...c, auth });
     },
-    updateToolList: async () => {},
-    setToolMode: async () => {},
     updateContributions: async (id, contributions) => {
       const c = rows.get(id);
       if (c) rows.set(id, { ...c, contributions });
     },
-    adoptDamKey: async () => {},
     mergeInputs: async (id, inputs) => {
       const c = rows.get(id);
       if (c) rows.set(id, { ...c, inputs: { ...c.inputs, ...inputs } });
@@ -255,11 +272,27 @@ function makeRepo(initial: Connection[]) {
       grants.add(`${c}|${a}`);
       if (held) own.set(`${c}|${a}`, held);
     },
+    grantSet: async (a, { grants: wanted, rescopes }) => {
+      if (opts.grantSetFails?.(wanted.map((row) => row.connectionId)))
+        throw new Error("grant failed");
+      for (const row of wanted) {
+        if (grants.has(`${row.connectionId}|${a}`)) continue;
+        grants.add(`${row.connectionId}|${a}`);
+        if (row.own) own.set(`${row.connectionId}|${a}`, row.own);
+      }
+      for (const rescope of rescopes)
+        if (grants.has(`${rescope.connectionId}|${a}`))
+          own.set(`${rescope.connectionId}|${a}`, {
+            scope: rescope.scope,
+            derivedKey: rescope.derivedKey,
+          });
+    },
     revoke: async (c, a) => {
       grants.delete(`${c}|${a}`);
       own.delete(`${c}|${a}`);
     },
-    setPreferred: async () => {},
+    listToolAnswers: async () => [],
+    listToolRuleOrigins: async () => [],
     listAgentGrants: async (agentId) =>
       [...grants].flatMap((g) => {
         const [c, a] = g.split("|");
@@ -270,6 +303,7 @@ function makeRepo(initial: Connection[]) {
                 grantedAt: new Date(0),
                 preferred: false,
                 toolAccess: null,
+                channels: null,
                 scope: own.get(g)?.scope ?? null,
                 derivedKey: own.get(g)?.derivedKey ?? null,
               },
@@ -278,24 +312,12 @@ function makeRepo(initial: Connection[]) {
       }),
     listConnectionsForAgent: async (agentId) =>
       [...rows.values()].filter((c) => grants.has(`${c.id}|${agentId}`)),
-    setGrantToolAccess: async () => false,
     setGrantScope: async (c, a, scope, derivedKey) => {
       if (!grants.has(`${c}|${a}`)) return false;
       if (derivedKey === null) own.delete(`${c}|${a}`);
       else own.set(`${c}|${a}`, { scope, derivedKey });
       return true;
     },
-    listGrantedConnections: async () => [],
-    listToolAnswers: async () => [],
-    writeDescriptionToolRules: async () => null,
-    listToolRuleOrigins: async () => [],
-    rememberToolAnswers: async () => [],
-    resetToolAnswer: async () => null,
-    readToolAccessSnapshot: async () => ({
-      connections: [],
-      grants: [],
-      rules: [],
-    }),
     listAgentsForConnection: async (id) => agentsOf(id),
     listGrantKeys: async (c) => [
       ...new Set(
@@ -304,11 +326,7 @@ function makeRepo(initial: Connection[]) {
           .map(([, v]) => v.derivedKey),
       ),
     ],
-    revokeAllForAgent: async () => {},
-    listDistinctGrantAgentIds: async () => [],
-    updateName: async () => {},
-    listOwnersOfTemplate: async () => [],
-  };
+  });
   return { repo, rows, grants, own };
 }
 
@@ -316,59 +334,52 @@ const templates = createConnectionTemplateRegistry(
   buildCatalog({ github: { clientId: "Iv1.client", clientSecret: "shh" } }),
 );
 
-const unusedOAuthFlow: OAuthFlowService = {
-  startOAuth: async () => {
-    throw new Error("startOAuth must not be called");
-  },
-  completeOAuth: async () => {
-    throw new Error("completeOAuth must not be called");
-  },
-  finishOAuth: async () => {
-    throw new Error("finishOAuth must not be called");
-  },
-};
-
-function makeService(initial: Connection[] = [signIn()]) {
-  const { repo, rows, grants, own } = makeRepo(initial);
+function makeService(
+  initial: Connection[] = [signIn()],
+  opts: {
+    grantSetFails?: (connectionIds: readonly string[]) => boolean;
+    lock?: XactLock;
+  } = {},
+) {
+  const { repo, rows, grants, own } = makeRepo(initial, opts);
   const secrets = makeSecretStore();
   const github = makeGitHub();
   const fannedOut: string[] = [];
   const svc = createConnectionsService({
+    agentHasEditors: async () => false,
+    signedIn: true,
     parentOf: noConnectionsParent,
     mcpToolLister: fakeMcpToolLister(),
+    slackChannelLister: unused(),
     harnesses: { default: "claude-code", harnesses: [] },
+    isRestrictedAgent: async () => false,
     isOwnedAgent: async () => true,
     ownerId: OWNER,
+    grantCheck: ownerGrantCheck(OWNER),
     templates,
     repo,
     secretStore: secrets.store,
     fanOut: {
       project: async (input) => void fannedOut.push(input.agentId),
       publish: async () => {},
+      relist: async () => {},
       apply: async (input) => void fannedOut.push(input.agentId),
     },
-    oauthFlow: unusedOAuthFlow,
+    oauthFlow: unused(),
     oauthEngine: createOAuthEngine({
       pendingStore: createMemoryTtlStore(600_000),
       now: () => NOW_MS,
     }),
     githubAppEngine: github.engine,
-    s3CredentialProbe: {
-      probe: async () => {
-        throw new Error("Unexpected dependency: s3CredentialProbe");
-      },
-    },
-    providerBalance: {
-      lookup: async () => {
-        throw new Error("Unexpected dependency: providerBalance");
-      },
-    },
+    s3CredentialProbe: unused(),
+    providerModelCatalog: unused(),
+    providerBalance: unused(),
     credentialProbe: { probe: async () => ({ status: "passed" }) },
     providerKeyProbe: { probe: async () => ({ ok: true }) },
     oauthCallbackUrl: "https://cb.example/oauth/callback",
     brandName: "Test",
-    connectionLock: <T>(_key: string, fn: () => Promise<T>): Promise<T> => fn(),
-    resolveKbShare: async () => null,
+    connectionLock:
+      opts.lock ?? (<T>(_key: string, fn: () => Promise<T>) => fn()),
   });
   return { svc, repo, rows, grants, own, fannedOut, ...secrets, github };
 }
@@ -407,6 +418,20 @@ const FULL: LeftOver = {
 };
 
 const secretOf = (left: LeftOver) => `secret-of-${left.id}`;
+
+function secondSignIn(): Connection {
+  const second = signIn();
+  return {
+    ...second,
+    id: "conn-signin-2",
+    name: "github-2",
+    auth: {
+      ...oauthAuthOf(second),
+      refreshTokenRef: ref("secret-signin-2", "refresh_token"),
+      accessTokenRef: ref("secret-signin-2", "access_token"),
+    },
+  };
+}
 
 function serviceWith(...left: LeftOver[]) {
   const parent = signIn();
@@ -471,6 +496,76 @@ describe("GitHub sign-in — given to an agent", () => {
   };
   const derivedOf = (rows: Map<string, Connection>) =>
     oauthAuthOf(rows.get("conn-signin")).derived ?? [];
+
+  // TEST_SCENARIO: a set names two scopes and the second does not fit its Connection, so the set fails after the first scope's token was issued. The failure collects that token: the sign-in keeps no token that no grant names.
+  it("collects a token it issued when a later scope is refused", async () => {
+    const t = makeService([signIn(), secondSignIn()]);
+    t.stored.set("secret-signin-2", {
+      access_token: "ghu_user",
+      refresh_token: "ghr_2",
+    });
+    await expect(
+      t.svc.setAgentConnections("agent-a", ["conn-signin", "conn-signin-2"], {
+        scopes: new Map<string, GrantScope>([
+          ["conn-signin", SCOPE],
+          ["conn-signin-2", platformOwnScope()],
+        ]),
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(derivedOf(t.rows)).toEqual([]);
+  });
+
+  // TEST_SCENARIO: another writer creates and grants a sign-in after the set prepared its keys and before it takes the lock, and the set asks for a narrower scope on it. The set has no token for that scope, so it refuses and writes nothing rather than report a success that left the broader grant in place.
+  it("refuses a scope whose key the write did not prepare", async () => {
+    let grantOnLock: (() => void) | null = null;
+    const lock: XactLock = async (key, fn) => {
+      if (grantOnLock && key.startsWith("agent:connections:")) {
+        const write = grantOnLock;
+        grantOnLock = null;
+        write();
+      }
+      return fn();
+    };
+    const t = makeService([signIn()], { lock });
+    t.stored.set("secret-signin-2", {
+      access_token: "ghu_user",
+      refresh_token: "ghr_2",
+    });
+    await t.svc.setAgentConnections("agent-a", ["conn-signin"]);
+
+    const made = secondSignIn();
+    grantOnLock = () => {
+      t.rows.set(made.id, made);
+      t.grants.add("conn-signin-2|agent-a");
+    };
+    await expect(
+      t.svc.setAgentConnections("agent-a", ["conn-signin", "conn-signin-2"], {
+        scopes: new Map<string, GrantScope>([["conn-signin-2", SCOPE]]),
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    expect(t.own.has("conn-signin-2|agent-a")).toBe(false);
+    expect(t.grants.has("conn-signin-2|agent-a")).toBe(true);
+  });
+
+  // TEST_SCENARIO: the set's write fails, so none of its rows landed. The rollback must write nothing back: the grant keeps the scope it had and no scope write runs.
+  it("compensates nothing when the set's write fails", async () => {
+    let fails = false;
+    const { svc, repo, own } = makeService([signIn()], {
+      grantSetFails: () => fails,
+    });
+    await svc.setAgentConnections("agent-a", ["conn-signin"]);
+    const before = own.get("conn-signin|agent-a")?.scope;
+    const written = vi.spyOn(repo, "setGrantScope");
+    fails = true;
+    await expect(
+      svc.setAgentConnections("agent-a", ["conn-signin"], {
+        scopes: new Map([["conn-signin", SCOPE]]),
+      }),
+    ).rejects.toThrow(/grant failed/);
+    expect(written).not.toHaveBeenCalled();
+    expect(own.get("conn-signin|agent-a")?.scope).toEqual(before);
+  });
 
   // TEST_SCENARIO: a grant of a sign-in with no scope reaches all the sign-in does. The grant names a token of its own, in a derived Secret with the sign-in's injection; the sign-in's own Secret, which holds the refresh token, is never named.
   it("gives an agent a token for all the sign-in reaches when it names no scope", async () => {
@@ -631,7 +726,7 @@ describe("GitHub sign-in — given to an agent", () => {
       svc.setGrantScope({
         agentId: "agent-a",
         connectionId: "conn-signin",
-        scope: { kind: "platform", reach: "own" },
+        scope: platformOwnScope(),
       }),
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });

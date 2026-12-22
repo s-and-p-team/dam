@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { contribution } from "agent-runtime-api";
+import { DEFAULT_KEY_SWITCH_IDS } from "../access/key-switches.js";
 import { secretRef, type SecretRef } from "../secret-store/types.js";
 import type { ProviderPresetType } from "./providers.js";
 import type { OwnerModelCatalogView } from "../model-catalog/types.js";
@@ -185,11 +186,28 @@ export const grantToolAccess = z.object({
 });
 export type GrantToolAccess = z.infer<typeof grantToolAccess>;
 
-// UNIT_BOUNDARY_DESCRIPTION: an Agent's own scope on the platform Connection, kept on its grant. Its derived credential is an API key that belongs to the Agent. Reach `own` is the Agent itself; the platform admits no call made with such a key.
+// UNIT_BOUNDARY_DESCRIPTION: an Agent's own scope on the platform Connection, kept on its grant. Its derived credential is an API key that belongs to the Agent. Reach `own` is the Agent itself. `switches` is the one list of what the owner granted that key, by switch id, as an OAuth grant lists its scopes: the key holds every read of its `agent` and `parentAgent` roles and the permissions of these switches. A grant written with no list gets the default switches, every one but making sub-agents and Apps; a switch added later reaches no grant until its owner grants it. The service refuses an id no switch has.
 export const platformGrantScope = z.strictObject({
   kind: z.literal("platform"),
   reach: z.literal("own"),
+  switches: z
+    .array(z.string().min(1))
+    .max(64)
+    .default(() => [...DEFAULT_KEY_SWITCH_IDS]),
 });
+
+/* UNIT_BOUNDARY_DESCRIPTION: the scope a new grant of the platform Connection held as the Agent itself is written with: the default switches, every one but making sub-agents and Apps. */
+export function platformOwnScope(): {
+  kind: "platform";
+  reach: "own";
+  switches: string[];
+} {
+  return {
+    kind: "platform",
+    reach: "own",
+    switches: [...DEFAULT_KEY_SWITCH_IDS],
+  };
+}
 
 // UNIT_BOUNDARY_DESCRIPTION: an Agent's own scope on a Connection, kept on its grant, in the shape of the Connection's kind. A grant with none uses the Connection's own credential. MCP tool access is the scope of an MCP grant and keeps its own field.
 // UNIT_BOUNDARY_DESCRIPTION: an Agent's own scope on its grant of a GitHub sign-in: the account, repositories and permissions its token reaches, the same scope a connection made from the sign-in holds. A grant of the sign-in with no scope reaches all the sign-in does. Either way the grant's token is one GitHub derives for that scope, shared by every grant with the same scope; the sign-in's own tokens never reach an Agent.
@@ -413,6 +431,8 @@ export const agentConnections = z.object({
       toolAnswers: z.array(grantToolAnswer).optional(),
       /* UNIT_BOUNDARY_DESCRIPTION: where each rule the grant stores came from. Absent where the grant has no tool access. */
       toolOrigins: z.array(grantToolOrigin).optional(),
+      /* UNIT_BOUNDARY_DESCRIPTION: the Slack channel ids the owner let this Agent read through the grant. Absent when the grant has no channel limit, which lets the grant's tool access decide alone. */
+      channels: z.array(z.string()).optional(),
       scope: grantScope.optional(),
       /* UNIT_BOUNDARY_DESCRIPTION: GitHub refused to renew the token this grant names for its scope, so the Agent's access through it has run out or soon will; the owner changes the scope or repairs the account. Absent while the token renews. */
       tokenRefused: z.literal(true).optional(),
@@ -469,11 +489,32 @@ export interface ProviderBalance {
   resetsAt: string | null;
 }
 
+export interface SlackChannelChoice {
+  id: string;
+  name: string;
+  isPrivate: boolean;
+  memberCount?: number;
+}
+
+export interface SlackChannelChoices {
+  channels: SlackChannelChoice[];
+  truncated?: true;
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: what the catalog offers a Restricted Agent: only Connections of these Templates, and of the owner's Connections only the ones listed as allowed. A Connection the list does not name is not offered, so one made or changed after the read is hidden until the next read.
+export interface RestrictedConnectionOffer {
+  templates: string[];
+  allowed: string[];
+}
+
 export interface ConnectionsService {
   listTemplates(): Promise<ConnectionTemplateView[]>;
 
   /** UNIT_BOUNDARY_DESCRIPTION: every provider Connection the owner holds, or with `agentId` only those granted to that agent. */
-  modelCatalog(agentId?: string): Promise<OwnerModelCatalogView>;
+  modelCatalog(
+    agentId?: string,
+    options?: { inHouseOnly?: boolean },
+  ): Promise<OwnerModelCatalogView>;
 
   listConnections(): Promise<ConnectionView[]>;
 
@@ -557,6 +598,18 @@ export interface ConnectionsService {
     scope: GrantScope | null;
   }): Promise<void>;
 
+  /** UNIT_BOUNDARY_DESCRIPTION: sets the Slack channels an Agent may read through its grant of a Slack Account, or clears the limit with null so the grant's tool access decides alone. Only the Connection's owner sets it, signed in, and only on a Connection that accepts a channel limit. The gateway reads it on every tool call, so it holds from the Agent's next call with no restart. */
+  setGrantChannels(input: {
+    agentId: string;
+    connectionId: string;
+    channels: string[] | null;
+  }): Promise<void>;
+
+  /** UNIT_BOUNDARY_DESCRIPTION: the Slack channels the owner of a Slack Account can pick a limit from, read with the Connection's own user token. */
+  listSlackChannels(input: {
+    connectionId: string;
+  }): Promise<SlackChannelChoices>;
+
   /** UNIT_BOUNDARY_DESCRIPTION: reads the tool list of an MCP Connection's server again, with the Connection's own credential, and returns its tool access. A list that came back replaces the stored tools and `listedAt`; a failure keeps the old tools and says why in `listError`. Only an MCP Connection with a credential has a list to read. */
   refreshTools(input: { id: string }): Promise<ConnectionToolAccess>;
 
@@ -582,7 +635,10 @@ export interface ConnectionsService {
   deleteConnection(id: string): Promise<void>;
 
   getAgentConnections(agentId: string): Promise<AgentConnections>;
-  /** UNIT_BOUNDARY_DESCRIPTION: sets the Connections an Agent holds. With `scopes`, a Connection it names is held with that scope, new or held. A set never takes a scope away: a grant it does not name a scope for keeps the scope it has. A grant of the platform Connection that the set adds is held as the Agent itself, unless `asOwner` names it, which only the platform's own provisioning and a child of an Agent that holds it as its owner pass; no API caller can. */
+
+  /** UNIT_BOUNDARY_DESCRIPTION: what a Restricted Agent is offered: the Templates whose Connections it may hold, and the ids of the owner's Connections it may hold. Null for any other Agent, which is offered everything. */
+  restrictedOffer(agentId: string): Promise<RestrictedConnectionOffer | null>;
+  /** UNIT_BOUNDARY_DESCRIPTION: sets the Connections an Agent holds. With `scopes`, a Connection it names is held with that scope, new or held. A set never takes a scope away: a grant it does not name a scope for keeps the scope it has. A grant of the platform Connection that the set adds is held as the Agent itself, unless `asOwner` names it, which only the platform's own provisioning of the assistant's Agent passes; no API caller can, and it is ignored for an Agent that took its connections from another. */
   setAgentConnections(
     agentId: string,
     connectionIds: string[],
@@ -591,13 +647,23 @@ export interface ConnectionsService {
       asOwner?: ReadonlySet<string>;
     },
   ): Promise<void>;
-  /** UNIT_BOUNDARY_DESCRIPTION: the Connections, among those asked about, that an Agent holds with no scope of its own. A child created from the Agent holds the platform Connection as its owner only when its parent does. */
-  unscopedGrantsOf(
+  /** UNIT_BOUNDARY_DESCRIPTION: writes a new Agent's first grants before the Agent is written, with every check a grant set makes and the credential of each scoped or account grant, so the Agent's first record already holds them and its gateway is built once. Only the create calls it, for the id it has just made for this owner, which is why it asks no one who owns that Agent; nothing is projected onto an Agent that does not exist yet, so the create sets the same Connections once the Agent exists, which writes nothing new and projects them. Answers the Connections granted and their derived credentials, in the order asked, for the Agent's first spec. */
+  grantNewAgent(
     agentId: string,
-    connectionIds: readonly string[],
-  ): Promise<string[]>;
-  /** UNIT_BOUNDARY_DESCRIPTION: the scopes an Agent holds its grants with, by Connection, for the Connections asked about; a grant with no scope of its own is absent. A child created from the Agent carries these on its grants of the same Connections, so it is never granted more than the Agent holds. */
-  grantScopesOf(
+    connectionIds: string[],
+    opts?: {
+      scopes?: ReadonlyMap<string, GrantScope>;
+      asOwner?: ReadonlySet<string>;
+      restricted?: boolean;
+    },
+  ): Promise<{
+    grantedConnectionIds: string[];
+    derivedCredentials: { connectionId: string; key: string }[];
+  }>;
+  /** UNIT_BOUNDARY_DESCRIPTION: takes back what `grantNewAgent` wrote, for a create that did not write its Agent: every grant, and each credential no other grant names. */
+  ungrantNewAgent(agentId: string): Promise<void>;
+  /** UNIT_BOUNDARY_DESCRIPTION: the scopes a child created from an Agent carries on its grants, by Connection, for the Connections asked about: the scope of each scoped grant of the Agent, so the child is held to what its parent reaches. The DAM Connection is always there with the child's own scope, also when the Agent holds it as its owner: owner access never passes to a child. A grant of any other Connection with no scope is absent. */
+  childScopesOf(
     agentId: string,
     connectionIds: readonly string[],
   ): Promise<Map<string, GrantScope>>;
@@ -679,6 +745,54 @@ export type SecretRequestSubmitResult =
       granted?: boolean;
     }
   | { status: "check-not-passed"; check: CredentialCheck };
+
+/* UNIT_BOUNDARY_DESCRIPTION: a template an Agent may ask its owner to make a Connection from: one whose secret goes only to the hosts it presets, with the inputs that are no secret. */
+export interface AgentSecretTemplate {
+  templateId: string;
+  name: string;
+  authKind: string;
+  description?: string;
+  hosts: string[];
+  inputs?: AgentSecretInput[];
+}
+
+export interface AgentSecretInput {
+  name: string;
+  label: string;
+  required?: true;
+  hint?: string;
+  values?: readonly string[];
+}
+
+/* UNIT_BOUNDARY_DESCRIPTION: a Connection granted to the Agent whose secret its owner may be asked to type again. */
+export interface AgentSecretConnection {
+  connectionId: string;
+  name: string;
+  templateId: string;
+  authKind: string;
+}
+
+export interface AgentSecretOptions {
+  templates: AgentSecretTemplate[];
+  connections: AgentSecretConnection[];
+}
+
+/**
+ * UNIT_BOUNDARY_DESCRIPTION: the Secret Requests made for one Agent, for its
+ * owner to answer on the secret page: what may be asked, the one-time link of
+ * a request, and the state of a request made for that Agent. Nothing here
+ * carries a secret; only the owner types it, on the page.
+ */
+export interface AgentSecretRequestsService {
+  options(agentId: string): Promise<AgentSecretOptions>;
+  request(
+    agentId: string,
+    input:
+      | { connectionId: string }
+      | { templateId: string; name: string; inputs?: Record<string, string> },
+  ): Promise<SecretRequestTicket>;
+  status(agentId: string, requestId: string): Promise<SecretRequestState>;
+}
 
 export interface SecretRequestsService {
   request(input: ConnectionRequestSecretInput): Promise<SecretRequestTicket>;

@@ -17,21 +17,24 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CardButton } from "@/components/ui/card-button";
 import { DisclosureToggle } from "@/components/ui/disclosure";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { ListGroup } from "@/components/ui/list-group";
 import { ListSection } from "@/components/ui/list-section";
 import { RemoveButton } from "@/components/ui/remove-button";
-import { SectionHeading } from "@/components/ui/section-heading";
 import { Select } from "@/components/ui/select";
 
 import { getUser } from "../../../auth.js";
 import { useStore } from "../../../store.js";
+import { useAgent } from "../../agents/api/queries.js";
+import { SubAgentCopyNotice } from "../../agents/components/sub-agent-copy-notice.js";
+import { SubAgentReachNotice } from "../../agents/components/sub-agent-parent-notice.js";
+import {
+  useIsSubAgent,
+  useParentAgent,
+  useSubAgents,
+} from "../../agents/hooks/use-sub-agents.js";
+import { holds } from "../../agents/lib/agent-permissions.js";
+import { RESTRICTED_AGENT_INSIDE } from "../../agents/lib/restricted-agent-copy.js";
 import { useAgentPageConnections } from "../../connections/api/queries.js";
 import type { SectionHeaderSlot } from "../../sandboxes/components/sandbox-home-header.js";
 import { useGuardedClose } from "../../sandboxes/hooks/use-guarded-close.js";
@@ -44,8 +47,10 @@ import {
 import {
   useCurrentPreset,
   useEgressRulesForAgent,
+  useInsideHosts,
   usePlatformRule,
 } from "../api/queries.js";
+import { denyRemovalQuestion, type SubAgentSide } from "../deny-removal.js";
 import {
   confirmStagedGatewayRestart,
   describeGatewayRestart,
@@ -59,7 +64,6 @@ import {
   RULE_GROUP_TITLE,
   type RuleGroupKey,
 } from "../rule-groups.js";
-import { ChildEgressToggle } from "./child-egress-toggle.js";
 
 const EMPTY: EgressRuleView[] = [];
 const ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
@@ -78,14 +82,46 @@ const EMPTY_DRAFT: RuleDraft = {
   verdict: "allow",
 };
 
+const EMPTY_HOSTS: readonly string[] = [];
+
+function InsideHostsNote({ hosts }: { hosts: readonly string[] }) {
+  return (
+    <div
+      className="mb-4 rounded-md border border-border bg-muted/40 px-4 py-3 text-sm"
+      data-testid="egress-inside-hosts"
+    >
+      <p className="text-foreground">
+        This agent is restricted. It reaches hosts {RESTRICTED_AGENT_INSIDE} and
+        the hosts of its connections. A request to any other host waits for your
+        approval, one request at a time. You can deny a host, but nobody can
+        allow one.
+      </p>
+      {hosts.length === 0 ? (
+        <p className="mt-2 text-muted-foreground">
+          This install lists no hosts {RESTRICTED_AGENT_INSIDE}.
+        </p>
+      ) : (
+        <>
+          <p className="mt-3 text-xs font-medium text-foreground">
+            Hosts {RESTRICTED_AGENT_INSIDE}, always trusted
+          </p>
+          <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-muted-foreground">
+            {hosts.map((host) => (
+              <li key={host}>{host}</li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function AgentEgressEditor({
   agentId,
   header,
-  compact = false,
 }: {
   agentId: string;
   header: SectionHeaderSlot;
-  compact?: boolean;
 }) {
   const {
     data: rules = EMPTY,
@@ -107,6 +143,16 @@ export function AgentEgressEditor({
     [connections],
   );
   const me = getUser()?.profile.sub;
+  const isSubAgent = useIsSubAgent(agentId);
+  const parent = useParentAgent(agentId);
+  const subAgents = useSubAgents(agentId);
+  const side: SubAgentSide =
+    isSubAgent || parent ? "sub-agent" : subAgents.length > 0 ? "parent" : null;
+  const agent = useAgent(agentId);
+  const restricted = agent?.restricted === true;
+  const opens =
+    agent !== null && holds(agent.access, "egressAllowances:manage");
+  const { data: insideHosts = EMPTY_HOSTS } = useInsideHosts(restricted);
 
   const revoke = async (rule: EgressRuleView) => {
     if (
@@ -115,6 +161,9 @@ export function AgentEgressEditor({
         agentId,
         { removeIds: [rule.id] },
         "Revoke and restart",
+        rule.verdict === "deny"
+          ? denyRemovalQuestion(formatHostPort(rule), side)
+          : undefined,
       )
     )
       revokeRule.mutate({ id: rule.id });
@@ -123,44 +172,27 @@ export function AgentEgressEditor({
   return (
     <>
       {header()}
-      {compact ? (
-        <SectionHeading
-          label="Network access"
-          count={isLoading || isError ? undefined : rules.length}
+      <SubAgentCopyNotice
+        agentId={agentId}
+        section="network"
+        className="mb-4"
+      />
+      <SubAgentReachNotice
+        agentId={agentId}
+        section="network"
+        className="mb-4"
+      />
+      <div className="mb-3 flex items-center gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setAdding(true)}
+          data-testid="egress-rule-new"
         >
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label="Add network access"
-                tooltip="Add network access"
-                data-testid="egress-add"
-              >
-                <Add size={16} />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => setAdding(true)}>
-                New rule…
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setChoosingPreset(true)}>
-                Apply preset…
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </SectionHeading>
-      ) : (
-        <div className="mb-3 flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setAdding(true)}
-            data-testid="egress-rule-new"
-          >
-            <Add size={16} />
-            Create rule
-          </Button>
+          <Add size={16} />
+          Create rule
+        </Button>
+        {opens && (
           <Button
             variant="outline"
             size="sm"
@@ -169,15 +201,18 @@ export function AgentEgressEditor({
           >
             Apply preset
           </Button>
-        </div>
-      )}
-      {!compact && <ChildEgressToggle agentId={agentId} />}
+        )}
+      </div>
+      {restricted && <InsideHostsNote hosts={insideHosts} />}
       <ListSection
-        className={compact ? "mb-0" : undefined}
         loading={isLoading}
         error={isError && "Couldn't load the rules."}
         isEmpty={rules.length === 0 && platformRule?.state !== "removed"}
-        empty="No rules yet. Every outbound request will need your approval."
+        empty={
+          restricted
+            ? "No rules. You can deny a host for this agent, and nothing else."
+            : "No rules yet. Every outbound request will need your approval."
+        }
       >
         {(rules.length > 10 || query !== "") && (
           <div className="px-4 py-2.5">
@@ -247,10 +282,10 @@ export function AgentEgressEditor({
                       className="px-4 pt-1 text-xs text-muted-foreground"
                       data-testid="egress-platform-note"
                     >
-                      Lets this agent open the Environments shared with it, from
-                      its sandbox. Its gateway sends its key with these
-                      requests, and each Environment decides whether to let it
-                      in. Remove it to turn that off; you can restore it here.
+                      Lets this agent open the Apps shared with it, from its
+                      sandbox. Its gateway sends its key with these requests,
+                      and each App decides whether to let it in. Remove it to
+                      turn that off; you can restore it here.
                     </p>
                   )}
                   {g.rules.map((r) => (
@@ -289,6 +324,7 @@ export function AgentEgressEditor({
         <NewRuleModal
           agentId={agentId}
           rules={rules}
+          denyOnly={!opens}
           onClose={() => setAdding(false)}
         />
       )}
@@ -400,14 +436,20 @@ function NewRuleModal({
   agentId,
   rules,
   onClose,
+  denyOnly,
 }: {
   agentId: string;
   rules: EgressRuleView[];
   onClose: () => void;
+  denyOnly: boolean;
 }) {
   const createRule = useCreateEgressRule();
   const showConfirm = useStore((s) => s.showConfirm);
-  const [draft, setDraft] = useState<RuleDraft>(EMPTY_DRAFT);
+  const initialVerdict = denyOnly ? "deny" : EMPTY_DRAFT.verdict;
+  const [draft, setDraft] = useState<RuleDraft>({
+    ...EMPTY_DRAFT,
+    verdict: initialVerdict,
+  });
   const hostError = egressHostError(draft.host);
   const complete =
     draft.host.trim().length > 0 &&
@@ -417,7 +459,7 @@ function NewRuleModal({
     draft.host.trim() !== "" ||
       draft.method !== EMPTY_DRAFT.method ||
       draft.pathPattern !== EMPTY_DRAFT.pathPattern ||
-      draft.verdict !== EMPTY_DRAFT.verdict,
+      draft.verdict !== initialVerdict,
     onClose,
   );
   const restart = stagedGatewayRestart({
@@ -497,7 +539,7 @@ function NewRuleModal({
                   })
                 }
               >
-                <option value="allow">Allow</option>
+                {!denyOnly && <option value="allow">Allow</option>}
                 <option value="deny">Deny</option>
               </Select>
             </FormField>
@@ -557,7 +599,7 @@ function RuleRow({
       : rule.source === "inbox"
         ? formatEgressRuleSource(rule.source)
         : group === "platform"
-          ? "for Environments"
+          ? "for Apps"
           : null;
   return (
     <div className="@container flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm">
@@ -627,8 +669,7 @@ function RemovedPlatformRule({ agentId }: { agentId: string }) {
       }
     >
       <p className="px-4 py-2.5 text-sm text-muted-foreground">
-        Removed: this agent cannot open Environments shared with it (
-        {platform.host}).
+        Removed: this agent cannot open Apps shared with it ({platform.host}).
       </p>
     </ListGroup>
   );

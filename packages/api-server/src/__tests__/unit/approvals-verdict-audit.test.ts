@@ -1,34 +1,25 @@
 // TEST_OVERVIEW: a permanent answer to a held network request writes the rule the owner chose, and the audit line of that answer names the rule without the query values the request carried. The rule keeps the whole path, because it matches it; the log keeps the path and the names of its query parameters.
 import { describe, expect, it, vi, type MockInstance } from "vitest";
 import type { PendingApprovalRow } from "../../modules/approvals/domain/types.js";
-import { createApprovalsService } from "../../modules/approvals/services/approvals-service.js";
 import * as securityLogModule from "../../core/security-log.js";
-import { makeFakeApprovalsRepo } from "../helpers/approvals-fakes.js";
+import {
+  makeFakeApprovalsRepo,
+  makePendingApprovalRow,
+  makeTestApprovalsService,
+} from "../helpers/approvals-fakes.js";
 
 const PATH = "/v1/x?X-Amz-Signature=s3cr3t&sig=a%20b";
 
 function row(overrides: Partial<PendingApprovalRow> = {}): PendingApprovalRow {
-  return {
-    id: "appr-1",
-    type: "ext_authz",
-    agentId: "agent-1",
-    ownerSub: "owner-1",
-    sessionId: null,
+  return makePendingApprovalRow({
     payload: {
       kind: "ext_authz",
       host: "api.example.com",
       method: "GET",
       path: PATH,
     },
-    createdAt: new Date(),
-    expiresAt: new Date(Date.now() + 60_000),
-    resolvedAt: null,
-    verdict: null,
-    decidedBy: null,
-    status: "pending",
-    deliveredAt: null,
     ...overrides,
-  };
+  });
 }
 
 function world(
@@ -38,9 +29,8 @@ function world(
   const repo = makeFakeApprovalsRepo();
   repo.setInitial(seed);
   const written: { pathPattern: string; verdict: string }[] = [];
-  const service = createApprovalsService({
+  const service = makeTestApprovalsService({
     repo: repo.repo,
-    webSearchRuleWriter: { write: async () => {} },
     egressRuleWriter: {
       insert: async (input) => {
         written.push({
@@ -62,13 +52,6 @@ function world(
         };
       },
     },
-    wrapperFrameSender: { send: async () => {} },
-    isAgentOwnedBy: async () => true,
-    ownerSub: "owner-1",
-    actor: "owner-1",
-    actorEmail: null,
-    agentBinding: "*",
-    childEgressSwitch: { turnOnForRootOf: async () => {} },
   });
   return { service, written };
 }
@@ -118,36 +101,6 @@ describe("the audit line of a permanent answer", () => {
     expect(auditLineOf(log, "approval.verdict")).toMatchObject({
       pathPattern: "/v1/x",
       queryParameters: ["X-Amz-Signature", "sig"],
-    });
-    expectNoQueryValue(log);
-    log.mockRestore();
-  });
-
-  // TEST_SCENARIO: the owner lets a driver's sub-agents have the same reach. The rule it writes keeps the whole path, and that answer's audit line keeps the names only, beside the note that it granted the reach.
-  it("names a rule granted to children without its query values", async () => {
-    const log = vi.spyOn(securityLogModule, "securityLog");
-    const w = world(
-      row({
-        type: "egress_proposal",
-        payload: {
-          kind: "egress_proposal",
-          host: "api.example.com",
-          method: "GET",
-          path: PATH,
-          reason: "the child needs this host",
-          forAgentId: "agent-child",
-          widerThanDriver: true,
-        },
-      }),
-    );
-
-    await w.service.approveForChildren("appr-1");
-
-    expect(w.written).toEqual([{ pathPattern: PATH, verdict: "allow" }]);
-    expect(auditLineOf(log, "approval.verdict")).toMatchObject({
-      pathPattern: "/v1/x",
-      queryParameters: ["X-Amz-Signature", "sig"],
-      childEgressGranted: true,
     });
     expectNoQueryValue(log);
     log.mockRestore();

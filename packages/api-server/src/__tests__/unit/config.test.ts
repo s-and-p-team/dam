@@ -129,6 +129,23 @@ describe("loadConfig — Connection setup", () => {
     process.env.CONNECTIONS_OUTBOUND_ALLOW_PRIVATE_TARGETS = "false";
     expect(loadConfig().connectionsOutboundAllowPrivateTargets).toBe(false);
   });
+
+  // TEST_SCENARIO: a local cluster install, an Environment's included, reaches private addresses in Connection setup, because outside names resolve to the gateway's private address there; every other install keeps the chart's default, off.
+  it("turns private targets on in the local overlay alone", () => {
+    const read = (file: string) =>
+      load(
+        readFileSync(
+          new URL(`../../../../../helm/${file}`, import.meta.url),
+          "utf8",
+        ),
+      ) as { connections?: { outbound?: { allowPrivateTargets?: boolean } } };
+    expect(read("values.yaml").connections?.outbound?.allowPrivateTargets).toBe(
+      false,
+    );
+    expect(
+      read("values-local.yaml").connections?.outbound?.allowPrivateTargets,
+    ).toBe(true);
+  });
 });
 
 describe("loadConfig — object storage", () => {
@@ -213,21 +230,30 @@ describe("agentsInstallSettings — what every agents module is built with", () 
     }
   });
 
-  // TEST_SCENARIO: the chart sets the disk default on the api-server. Every composition root takes the agents module's install facts from this one reading, so an Agent is stamped with the install's disk default rather than none.
-  it("carries the chart's disk default", () => {
+  // TEST_SCENARIO: the chart sets the disk default on the api-server. Every composition root takes the agents module's install facts from this one reading, so an Agent is stamped with the install's disk default rather than none, and holds at most ten sub-agents unless the operator says otherwise.
+  it("carries the chart's disk default and the limit of sub-agents", () => {
     process.env.AGENT_DEFAULT_STORAGE_SIZE = "20Gi";
-    expect(agentsInstallSettings(loadConfig())).toEqual({
+    expect(
+      agentsInstallSettings(loadConfig(), {
+        harnesses: [
+          { name: "claude-code", runsRestricted: true },
+          { name: "bob", runsRestricted: false },
+        ],
+      }),
+    ).toEqual({
       defaultHarness: "claude-code",
+      restrictedHarnesses: new Set(["claude-code"]),
       telemetry: false,
       agentDefaultStorageSize: "20Gi",
+      subAgentsMax: 10,
     });
   });
 
-  // TEST_SCENARIO: an operator sets the install's default mode off. No feature is experimental today, so the default reaches none of them: every feature left is internal, and internal always reads as each person's own switch.
-  it("leaves every feature internal, whatever the default mode says", () => {
+  // TEST_SCENARIO: an operator sets the install's default mode off. It reaches the experimental Apps feature, and an internal feature still reads as each person's own switch.
+  it("gives the default mode to an experimental feature and not to an internal one", () => {
     process.env.FEATURE_DEFAULT_MODE = "off";
     expect(loadConfig().featureModes).toMatchObject({
-      environments: "user",
+      apps: "off",
       processes: "user",
     });
   });
@@ -249,9 +275,9 @@ describe("agentsInstallSettings — what every agents module is built with", () 
   // TEST_SCENARIO: an internal feature is each person's own to switch, whatever the install says. The install's default mode does not reach it, and values that name one are refused, so an operator does not believe in a pin that does nothing.
   it("leaves an internal feature to each user and refuses a mode for one", () => {
     process.env.FEATURE_DEFAULT_MODE = "off";
-    expect(loadConfig().featureModes).toMatchObject({ environments: "user" });
-    process.env.FEATURE_MODES = JSON.stringify({ environments: "off" });
-    expect(() => loadConfig()).toThrow(/environments is an internal feature/);
+    expect(loadConfig().featureModes).toMatchObject({ hermes: "user" });
+    process.env.FEATURE_MODES = JSON.stringify({ hermes: "off" });
+    expect(() => loadConfig()).toThrow(/hermes is an internal feature/);
   });
 
   // TEST_SCENARIO: the per-user mode was named `experimental` before features had levels. Values written then still start the install and mean the same.
@@ -307,7 +333,9 @@ describe("agentsInstallSettings — what every agents module is built with", () 
         },
       },
     });
-    expect(agentsInstallSettings(loadConfig())).toMatchObject({
+    expect(
+      agentsInstallSettings(loadConfig(), { harnesses: [] }),
+    ).toMatchObject({
       defaultHarness: "codex",
       telemetry: true,
     });

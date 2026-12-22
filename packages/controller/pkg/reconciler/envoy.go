@@ -18,14 +18,16 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
+	corelisters "k8s.io/client-go/listers/core/v1"
 
 	apiv1 "github.com/dam-agents/dam/packages/controller/api/v1"
 	"github.com/dam-agents/dam/packages/controller/pkg/config"
 )
 
 const (
-	envoyOwnerLabel             = "agent-platform.ai/owner"
+	envoyOwnerLabel             = apiv1.LabelOwner
 	envoyManagedByLabel         = "agent-platform.ai/managed-by"
 	envoySecretTypeLabel        = "agent-platform.ai/secret-type"
 	envoyConnectionLabel        = "agent-platform.ai/connection"
@@ -113,7 +115,6 @@ type envoyPathRewrite struct {
 }
 
 type envoyHostChain struct {
-	RequireAddress bool
 	// UNIT_BOUNDARY_DESCRIPTION: set on every chain of an agent whose owner turned on web search control. A metered chain then sends each request's whole body to the ext_authz check, which holds a model call that declares a web search tool.
 	WebSearchControl bool
 	// UNIT_BOUNDARY_DESCRIPTION: set on a chain when a Connection on its host asks for its requests to be checked with their body. The chain then sends each request's whole body to the ext_authz check, whatever the agent's own choices are.
@@ -214,10 +215,6 @@ func scopeCovers(scope, route string) bool {
 	return strings.HasPrefix(route, scope)
 }
 
-func scopesOverlap(a, b string) bool {
-	return scopeCovers(a, b) || scopeCovers(b, a)
-}
-
 // UNIT_BOUNDARY_DESCRIPTION: the HCM settings a router that matches on a path prefix needs. Envoy routes on the raw `:path` unless told otherwise, so a dot segment or a doubled slash steps out of the prefix the route matched into a path that route's credential was kept off, and an escaped slash cannot be resolved at all. Merging the path and refusing an escaped slash happen before any filter or route reads it.
 func pathNormalizationHCM() ev {
 	return ev{
@@ -266,24 +263,6 @@ func (c envoyHostChain) credentialsAt(scope string) []envoyCredential {
 		}
 	}
 	return out
-}
-
-// UNIT_BOUNDARY_DESCRIPTION: whether two Connections inject one header on this scope. Header names ignore case in HTTP, so two spellings of one name are one header.
-func (c envoyHostChain) ContestedAt(scope string) bool {
-	owners := map[string]string{}
-	for _, cred := range c.credentialsAt(scope) {
-		name := strings.ToLower(cred.HeaderName)
-		if owner, seen := owners[name]; seen && owner != cred.ConnectionID {
-			return true
-		}
-		owners[name] = cred.ConnectionID
-	}
-	return false
-}
-
-// UNIT_BOUNDARY_DESCRIPTION: whether a request naming no Connection on this scope is refused at the gateway. A contested scope is refused, since serving it from whichever credential sorted first acts as the wrong account. On an Agent requiring addresses every injector skips such a request, so it goes upstream with no credential and nothing is refused.
-func (c envoyHostChain) RefusesUnaddressedAt(scope string) bool {
-	return !c.RequireAddress && c.ContestedAt(scope)
 }
 
 func (c envoyHostChain) ScopesOf(connectionID string) []string {
@@ -348,12 +327,59 @@ const agentKeyHeader = "x-platform-agent-key"
 
 const CredentialSecretSelector = envoyManagedByLabel + "=api-server"
 
-func listAgentCredentialSecrets(ctx context.Context, client kubernetes.Interface, namespace, agent, owner string, spec *apiv1.AgentSpec) ([]corev1.Secret, error) {
-	all, err := listOwnerCredentialSecrets(ctx, client, namespace, owner)
+func (r *AgentReconciler) listAgentCredentialSecrets(ctx context.Context, agent, owner string, spec *apiv1.AgentSpec) ([]corev1.Secret, error) {
+	var all []corev1.Secret
+	var err error
+	if r.credentialCache == nil {
+		all, err = listOwnerCredentialSecrets(ctx, r.client, r.config.Namespace, owner)
+	} else {
+		all, err = cachedOwnerCredentialSecrets(r.credentialCache.Secrets(r.config.Namespace), owner)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return filterByGrants(agent, all, spec.GrantedSecretIDs, spec.GrantedConnectionIDs, spec.DerivedCredentials), nil
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: the cache holds no credential bytes: StripCredentialSecret leaves each key with one byte for a value that is set, which is all an agent's gateway render reads of them — which files exist and whether each is empty. The owner gateway copies the bytes themselves, so it lists live.
+func cachedOwnerCredentialSecrets(lister corelisters.SecretNamespaceLister, owner string) ([]corev1.Secret, error) {
+	if owner == "" {
+		return nil, nil
+	}
+	selector, err := labels.Parse(fmt.Sprintf("%s=%s,%s", envoyOwnerLabel, owner, CredentialSecretSelector))
+	if err != nil {
+		return nil, err
+	}
+	cached, err := lister.List(selector)
+	if err != nil {
+		return nil, fmt.Errorf("listing owner credential secrets: %w", err)
+	}
+	items := make([]corev1.Secret, 0, len(cached))
+	for _, s := range cached {
+		items = append(items, *s.DeepCopy())
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+	return items, nil
+}
+
+// UNIT_BOUNDARY_DESCRIPTION: what the credential Secret cache keeps of a Secret: every key, its value replaced by one byte when it is set and left empty when it is not, so no credential sits in the controller's memory.
+func StripCredentialSecret(obj interface{}) (interface{}, error) {
+	s, ok := obj.(*corev1.Secret)
+	if !ok {
+		return obj, nil
+	}
+	if s.Data != nil {
+		keys := make(map[string][]byte, len(s.Data))
+		for k, v := range s.Data {
+			keys[k] = []byte{}
+			if len(v) > 0 {
+				keys[k] = []byte{1}
+			}
+		}
+		s.Data = keys
+	}
+	s.StringData = nil
+	return s, nil
 }
 
 type grantKind string
@@ -737,7 +763,7 @@ func parseConnectionHosts(s corev1.Secret) []connectionHostInjection {
 	return entries
 }
 
-/* UNIT_BOUNDARY_DESCRIPTION: the install's own Service carries one credential and no other. The api-server refuses a second Connection naming that host, but a Secret written before that rule — or by an operator — could still be mounted here, and a peer's host-wide scope or path rewrite would widen the chain past the API paths or add a credential to it. Such a peer is dropped and reported rather than merged. That chain always takes WebSocket upgrades, whatever its Secret says, so `dam run`, `dam chat` and `dam ssh` reach the relays from inside an Agent with the key in their upgrade's header. */
+/* UNIT_BOUNDARY_DESCRIPTION: the install's own Service carries one credential and no other. The api-server refuses a second Connection naming that host, but a Secret written before that rule — or by an operator — could still be mounted here, and a peer's host-wide scope or path rewrite would widen the chain past the API paths or add a credential to it. Such a peer is dropped and reported rather than merged. That chain always takes WebSocket upgrades, whatever its Secret says, so `dam run` and `dam chat` reach the relays from inside an Agent with the key in their upgrade's header. */
 func chainsFromSecrets(secrets []corev1.Secret, l7Hosts []string) []envoyHostChain {
 	type headerOwner struct{ connectionID, secretName string }
 	type bucket struct {
@@ -1030,25 +1056,30 @@ func newEnvoyOTelView(instanceName string, cfg *config.Config) envoyOTelView {
 
 // UNIT_BOUNDARY_DESCRIPTION: the owner's per-agent choices that change what the agent's gateway renders, so each one also moves the gateway's revision and rolls it. The address requirement is not one of them: every gateway adds a Connection's credential only to a request that names that Connection, by its placeholder or its path prefix, so a request that names none goes upstream with the credential it already carries. An Agent's spec still carries the setting, and the guests that read it keep their answer, but the gateway renders the same either way.
 type gatewayChoices struct {
-	RequireAddress   bool
 	WebSearchControl bool
+	// UNIT_BOUNDARY_DESCRIPTION: set for a Restricted Agent. Its gateway then decrypts every host, not only the hosts of its Connections, so the egress check reads each request whole. The Agent's mark never changes, so this never changes for a gateway either.
+	DecryptEveryHost bool
 }
 
-func gatewayChoicesOf(spec *apiv1.AgentSpec) gatewayChoices {
-	return gatewayChoices{RequireAddress: true, WebSearchControl: spec.WebSearchControl}
+// UNIT_BOUNDARY_DESCRIPTION: the annotation the api-server writes on a Restricted Agent when it is made.
+func agentRestricted(agent *apiv1.Agent) bool {
+	return agent.Annotations[apiv1.AnnRestricted] == "true"
+}
+
+func gatewayChoicesOf(agent *apiv1.Agent) gatewayChoices {
+	return gatewayChoices{WebSearchControl: agent.Spec.WebSearchControl, DecryptEveryHost: agentRestricted(agent)}
 }
 
 func (g gatewayChoices) applyTo(chains []envoyHostChain) {
 	for i := range chains {
-		chains[i].RequireAddress = g.RequireAddress
 		chains[i].WebSearchControl = g.WebSearchControl
 	}
 }
 
-func BuildEnvoyBootstrapConfigMap(instanceName, attributionID string, cfg *config.Config, ownerRef metav1.OwnerReference, secrets []corev1.Secret, l7Hosts []string, choices gatewayChoices) (*corev1.ConfigMap, error) {
+func BuildEnvoyBootstrapConfigMap(instanceName string, cfg *config.Config, ownerRef metav1.OwnerReference, secrets []corev1.Secret, l7Hosts []string, choices gatewayChoices) (*corev1.ConfigMap, error) {
 	chains := chainsFromSecrets(secrets, l7Hosts)
 	choices.applyTo(chains)
-	yaml, err := renderEnvoyBootstrap(instanceName, attributionID, cfg, chains, true)
+	yaml, err := renderEnvoyBootstrapFor(instanceName, cfg, chains, true, choices)
 	if err != nil {
 		return nil, err
 	}
@@ -1110,7 +1141,7 @@ func envoyVolumes(instanceName string, cfg *config.Config, secrets []corev1.Secr
 	return volumes
 }
 
-const envoyBootstrapTemplateRev = "v34-meter-bills-unknown-paths"
+const envoyBootstrapTemplateRev = "v36-connect-after-check"
 
 func envoySecretsRev(secrets []corev1.Secret, l7Hosts []string) string {
 	parts := []string{"tmpl=" + envoyBootstrapTemplateRev}
@@ -1154,11 +1185,11 @@ func envoyGatewayRev(cfg *config.Config, secrets []corev1.Secret, l7Hosts []stri
 	if cfg.GatewayAccessLog {
 		rev += "\naccess-log"
 	}
-	if choices.RequireAddress {
-		rev += "\nrequire-connection-address"
-	}
 	if choices.WebSearchControl {
 		rev += "\nweb-search-control"
+	}
+	if choices.DecryptEveryHost {
+		rev += "\ndecrypt-every-host"
 	}
 	sum := sha256.Sum256([]byte(rev))
 	return hex.EncodeToString(sum[:8])

@@ -78,8 +78,8 @@ export const SECTIONS: SectionEntry[] = [
     description: "Schedules let your agent run tasks periodically.",
   },
   {
-    section: "environments",
-    title: "Environments",
+    section: "apps",
+    title: "Apps",
     description:
       "Sandboxes this agent creates to run its work for you and others to open, such as one per pull request. It runs them; people, never the agent, decide who may open them.",
   },
@@ -87,7 +87,7 @@ export const SECTIONS: SectionEntry[] = [
     section: "usage",
     title: "Usage",
     description:
-      "What this agent spends on models, including the sub-agents it started, and its spend limit.",
+      "What this agent spends on models, including its sub-agents, and its spend limit.",
   },
 ];
 
